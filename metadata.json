@@ -1,0 +1,6 @@
+{
+  "name": "Lunea",
+  "description": "Lunea — Tempat aman untuk bercerita, berbagi, refleksi diri, dan menemukan ketenangan bersama dengan Elora AI Care, Diary Pribadi, Karaoke Room, Podcast, dan Pets Adoption.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

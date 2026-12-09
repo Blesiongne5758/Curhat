@@ -1,0 +1,581 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'gupistar.qris@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    // --- Entity Validation Blueprints (Create & Update Safe) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'username', 'displayName', 'avatarId', 'kindnessPoints', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'bio', 'avatarId', 'kindnessPoints', 'postsCount', 'followersCount', 'followingCount', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 200))
+        && data.avatarId in ['cat', 'calico', 'paw', 'milo']
+        && data.kindnessPoints is number && data.kindnessPoints >= 0 && data.kindnessPoints <= 1000000
+        && (!('postsCount' in data) || (data.postsCount is number && data.postsCount >= 0))
+        && (!('followersCount' in data) || (data.followersCount is number && data.followersCount >= 0))
+        && (!('followingCount' in data) || (data.followingCount is number && data.followingCount >= 0))
+        && data.role in ['user', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'notificationsEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'notificationsEnabled', 'communityNotificationsEnabled', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.notificationsEnabled is bool
+        && (!('communityNotificationsEnabled' in data) || data.communityNotificationsEnabled is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEloraMessage(data) {
+      return data.keys().hasAll(['uid', 'role', 'text', 'timeLabel', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'role', 'text', 'timeLabel', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.role in ['user', 'model']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 3000
+        && data.timeLabel is string && data.timeLabel.size() >= 1 && data.timeLabel.size() <= 24
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDiaryEntry(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'dateLabel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'dateLabel', 'createdAt', 'updatedAt'])
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.visibility in ['pribadi', 'publik']
+        && data.isFavorite is bool
+        && data.imageKey in ['sunset', 'flowers', 'lake', 'none']
+        && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityPost(data) {
+      return data.keys().hasAll(['authorId', 'authorLabel', 'content', 'imageKey', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorLabel', 'content', 'imageKey', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'createdAt', 'updatedAt'])
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorLabel is string && data.authorLabel.size() >= 1 && data.authorLabel.size() <= 40
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 1000
+        && data.imageKey in ['lake', 'sunset', 'none']
+        && data.likesCount is number && data.likesCount >= 0
+        && data.commentsCount is number && data.commentsCount >= 0
+        && data.isChallengeFeatured is bool
+        && data.pointsReward is number && data.pointsReward >= 0 && data.pointsReward <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPostComment(data) {
+      return data.keys().hasAll(['postId', 'authorId', 'authorLabel', 'content', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'authorId', 'authorLabel', 'content', 'createdAt'])
+        && data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 && data.postId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorLabel is string && data.authorLabel.size() >= 1 && data.authorLabel.size() <= 40
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCommunityPoll(data) {
+      return data.keys().hasAll(['question', 'labelA', 'labelB', 'labelC', 'votesA', 'votesB', 'votesC', 'updatedAt'])
+        && data.keys().hasOnly(['question', 'labelA', 'labelB', 'labelC', 'votesA', 'votesB', 'votesC', 'updatedAt'])
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 240
+        && data.labelA is string && data.labelA.size() >= 1 && data.labelA.size() <= 120
+        && data.labelB is string && data.labelB.size() >= 1 && data.labelB.size() <= 120
+        && data.labelC is string && data.labelC.size() >= 1 && data.labelC.size() <= 120
+        && data.votesA is number && data.votesA >= 0
+        && data.votesB is number && data.votesB >= 0
+        && data.votesC is number && data.votesC >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityPollVote(data) {
+      return data.keys().hasAll(['pollId', 'voterId', 'optionId', 'createdAt'])
+        && data.keys().hasOnly(['pollId', 'voterId', 'optionId', 'createdAt'])
+        && data.pollId is string && data.pollId.size() >= 1 && data.pollId.size() <= 128 && data.pollId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.voterId is string && data.voterId.size() >= 1 && data.voterId.size() <= 128 && data.voterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.optionId in ['a', 'b', 'c']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPetListing(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'gender', 'meta', 'location', 'feeLabel', 'description', 'status', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'gender', 'meta', 'location', 'feeLabel', 'description', 'status', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.gender in ['male', 'female']
+        && data.meta is string && data.meta.size() >= 1 && data.meta.size() <= 120
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 80
+        && data.feeLabel is string && data.feeLabel.size() >= 1 && data.feeLabel.size() <= 40
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 600
+        && data.status in ['Tersedia', 'Proses', 'Diadopsi']
+        && data.imageKey in ['milo', 'cat', 'calico']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdoptionRequest(data) {
+      return data.keys().hasAll(['petId', 'petName', 'applicantId', 'applicantName', 'contact', 'status', 'createdAt'])
+        && data.keys().hasOnly(['petId', 'petName', 'applicantId', 'applicantName', 'contact', 'status', 'createdAt'])
+        && data.petId is string && data.petId.size() >= 1 && data.petId.size() <= 128 && data.petId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.petName is string && data.petName.size() >= 1 && data.petName.size() <= 60
+        && data.applicantId is string && data.applicantId.size() >= 1 && data.applicantId.size() <= 128 && data.applicantId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 80
+        && data.contact is string && data.contact.size() >= 4 && data.contact.size() <= 40
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPodcastBroadcast(data) {
+      return data.keys().hasAll(['hostId', 'hostName', 'title', 'category', 'durationLabel', 'scheduleLabel', 'listenersCount', 'isLive', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hostId', 'hostName', 'title', 'category', 'durationLabel', 'scheduleLabel', 'listenersCount', 'isLive', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.durationLabel is string && data.durationLabel.size() >= 1 && data.durationLabel.size() <= 30
+        && data.scheduleLabel is string && data.scheduleLabel.size() >= 1 && data.scheduleLabel.size() <= 60
+        && data.listenersCount is number && data.listenersCount >= 0
+        && data.isLive is bool
+        && data.imageKey in ['studio', 'elora', 'sunset']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPodcastMessage(data) {
+      return data.keys().hasAll(['podcastId', 'authorId', 'authorName', 'avatarId', 'text', 'isHeart', 'createdAt'])
+        && data.keys().hasOnly(['podcastId', 'authorId', 'authorName', 'avatarId', 'text', 'isHeart', 'createdAt'])
+        && data.podcastId is string && data.podcastId.size() >= 1 && data.podcastId.size() <= 128 && data.podcastId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.avatarId in ['cat', 'calico', 'paw', 'milo']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+        && data.isHeart is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidKaraokePlaylist(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'songsCountLabel', 'visibility', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'songsCountLabel', 'visibility', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.songsCountLabel is string && data.songsCountLabel.size() >= 1 && data.songsCountLabel.size() <= 40
+        && data.visibility in ['saya', 'publik']
+        && data.imageKey in ['stage', 'sunset', 'lake', 'flowers']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModerationReport(data) {
+      return data.keys().hasAll(['reporterId', 'targetType', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['reporterId', 'targetType', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 && data.reporterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 40
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 400
+        && data.status in ['Menunggu', 'Ditinjau', 'Selesai']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdoptionSettings(data) {
+      return data.keys().hasAll(['adminFeeLabel', 'waiveDowry', 'updatedAt'])
+        && data.keys().hasOnly(['adminFeeLabel', 'waiveDowry', 'updatedAt'])
+        && data.adminFeeLabel is string && data.adminFeeLabel.size() >= 1 && data.adminFeeLabel.size() <= 40
+        && data.waiveDowry is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Users (Public-Safe Profile, Isolated Private Info, & Elora AI Chat History)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'user'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarId', 'kindnessPoints', 'postsCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'notificationsEnabled', 'communityNotificationsEnabled', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+
+      match /eloraMessages/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && resource.data.uid == userId;
+        allow create: if isValidId(userId) && isValidId(messageId)
+          && isOwner(userId)
+          && isValidEloraMessage(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(messageId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // 2. Diaries
+    match /diaries/{diaryId} {
+      allow get: if isValidId(diaryId) && isVerified() && (
+        existing().authorId == request.auth.uid || existing().visibility == 'publik' || isAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.authorId == request.auth.uid || resource.data.visibility == 'publik' || isAdmin()
+      );
+      allow create: if isValidId(diaryId)
+        && isVerified()
+        && isValidDiaryEntry(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(diaryId)
+        && isVerified()
+        && isValidDiaryEntry(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'visibility', 'isFavorite', 'imageKey', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(diaryId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
+    }
+
+    // 3. Community Posts & Supportive Comments
+    match /communityPosts/{postId} {
+      allow get: if isValidId(postId) && isVerified();
+      allow list: if isVerified() && resource.data.authorId is string;
+      allow create: if isValidId(postId)
+        && isVerified()
+        && isValidCommunityPost(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().commentsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(postId)
+        && isVerified()
+        && isValidCommunityPost(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
+            && incoming().commentsCount == existing().commentsCount + 1
+          )
+        );
+      allow delete: if isValidId(postId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
+
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId) && isVerified();
+        allow list: if isValidId(postId) && isVerified() && resource.data.postId == postId;
+        allow create: if isValidId(postId) && isValidId(commentId)
+          && isVerified()
+          && isValidPostComment(incoming())
+          && incoming().postId == postId
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/communityPosts/$(postId));
+        allow update: if false;
+        allow delete: if isValidId(postId) && isValidId(commentId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // 3b. Community Polls & Per-User Vote Receipts
+    match /communityPolls/{pollId} {
+      allow get: if isValidId(pollId) && isVerified();
+      allow list: if isVerified() && resource.data.question is string;
+      allow create: if isValidId(pollId)
+        && isAdmin()
+        && isValidCommunityPoll(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(pollId)
+        && isVerified()
+        && isValidCommunityPoll(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['votesA', 'votesB', 'votesC', 'updatedAt'])
+            && (incoming().votesA + incoming().votesB + incoming().votesC) == (existing().votesA + existing().votesB + existing().votesC + 1)
+            && incoming().votesA >= existing().votesA
+            && incoming().votesB >= existing().votesB
+            && incoming().votesC >= existing().votesC
+            && !exists(/databases/$(database)/documents/communityPolls/$(pollId)/votes/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/communityPolls/$(pollId)/votes/$(request.auth.uid))
+          )
+        );
+      allow delete: if isValidId(pollId) && isAdmin();
+
+      match /votes/{voteId} {
+        allow get: if isValidId(pollId) && isValidId(voteId) && isVerified() && (voteId == request.auth.uid || isAdmin());
+        allow list: if isValidId(pollId) && isVerified() && (resource.data.voterId == request.auth.uid || isAdmin());
+        allow create: if isValidId(pollId) && isValidId(voteId)
+          && isVerified()
+          && voteId == request.auth.uid
+          && isValidCommunityPollVote(incoming())
+          && incoming().pollId == pollId
+          && incoming().voterId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/communityPolls/$(pollId));
+        allow update: if false;
+        allow delete: if isValidId(pollId) && isValidId(voteId) && isAdmin();
+      }
+    }
+
+    // 4. Pets Adoption & Isolated Adoption Requests
+    match /pets/{petId} {
+      allow get: if isValidId(petId) && isVerified();
+      allow list: if isVerified() && resource.data.status in ['Tersedia', 'Proses', 'Diadopsi'];
+      allow create: if isValidId(petId)
+        && isVerified()
+        && isValidPetListing(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'Tersedia'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(petId)
+        && isVerified()
+        && isValidPetListing(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'meta', 'location', 'feeLabel', 'description', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(petId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /adoptionRequests/{requestId} {
+        allow get: if isValidId(petId) && isValidId(requestId) && isVerified() && (
+          existing().applicantId == request.auth.uid ||
+          get(/databases/$(database)/documents/pets/$(petId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isValidId(petId) && isVerified() && (
+          resource.data.applicantId == request.auth.uid ||
+          get(/databases/$(database)/documents/pets/$(petId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(petId) && isValidId(requestId)
+          && isVerified()
+          && isValidAdoptionRequest(incoming())
+          && incoming().petId == petId
+          && incoming().applicantId == request.auth.uid
+          && incoming().status == 'Menunggu'
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/pets/$(petId));
+        allow update: if isValidId(petId) && isValidId(requestId)
+          && isVerified()
+          && isValidAdoptionRequest(incoming())
+          && incoming().petId == existing().petId
+          && incoming().applicantId == existing().applicantId
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin() ||
+            (
+              existing().status == 'Menunggu'
+              && get(/databases/$(database)/documents/pets/$(petId)).data.ownerId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+            )
+          );
+        allow delete: if isValidId(petId) && isValidId(requestId) && isVerified() && (existing().applicantId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // 5. Podcasts & Live Chat Messages
+    match /podcasts/{podcastId} {
+      allow get: if isValidId(podcastId) && isVerified();
+      allow list: if isVerified() && resource.data.hostId is string;
+      allow create: if isValidId(podcastId)
+        && isVerified()
+        && isValidPodcastBroadcast(incoming())
+        && incoming().hostId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(podcastId)
+        && isVerified()
+        && isValidPodcastBroadcast(incoming())
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().hostId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'scheduleLabel', 'isLive', 'listenersCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(podcastId) && isVerified() && (existing().hostId == request.auth.uid || isAdmin());
+
+      match /messages/{messageId} {
+        allow get: if isValidId(podcastId) && isValidId(messageId) && isVerified();
+        allow list: if isValidId(podcastId) && isVerified() && resource.data.podcastId == podcastId;
+        allow create: if isValidId(podcastId) && isValidId(messageId)
+          && isVerified()
+          && isValidPodcastMessage(incoming())
+          && incoming().podcastId == podcastId
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/podcasts/$(podcastId));
+        allow update: if false;
+        allow delete: if isValidId(podcastId) && isValidId(messageId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // 6. Karaoke Playlists
+    match /karaokePlaylists/{playlistId} {
+      allow get: if isValidId(playlistId) && isVerified() && (
+        existing().ownerId == request.auth.uid || existing().visibility == 'publik' || isAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.visibility == 'publik' || isAdmin()
+      );
+      allow create: if isValidId(playlistId)
+        && isVerified()
+        && isValidKaraokePlaylist(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(playlistId)
+        && isVerified()
+        && isValidKaraokePlaylist(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'songsCountLabel', 'visibility', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(playlistId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 7. Moderation Reports
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isVerified() && (existing().reporterId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow create: if isValidId(reportId)
+        && isVerified()
+        && isValidModerationReport(incoming())
+        && incoming().reporterId == request.auth.uid
+        && incoming().status == 'Menunggu'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId)
+        && isAdmin()
+        && isValidModerationReport(incoming())
+        && incoming().reporterId == existing().reporterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // 8. Global App Settings (Adoption Fee Configuration)
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId)
+        && isAdmin()
+        && isValidAdoptionSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isAdmin()
+        && isValidAdoptionSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

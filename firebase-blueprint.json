@@ -1,0 +1,683 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe Lunea user profile with pseudonym, avatar, kindness points, and role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["cat", "calico", "paw", "milo"]
+        },
+        "kindnessPoints": {
+          "type": "number"
+        },
+        "postsCount": {
+          "type": "number"
+        },
+        "followersCount": {
+          "type": "number"
+        },
+        "followingCount": {
+          "type": "number"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "displayName", "avatarId", "kindnessPoints", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record for a user (email and notification preferences).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "communityNotificationsEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "notificationsEnabled", "updatedAt"]
+    },
+    "EloraChatMessage": {
+      "title": "EloraChatMessage",
+      "description": "Private Elora AI Care conversation turn owned by a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "timeLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "text", "timeLabel", "createdAt"]
+    },
+    "DiaryEntry": {
+      "title": "DiaryEntry",
+      "description": "Personal or public reflection diary entry.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["pribadi", "publik"]
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": ["sunset", "flowers", "lake", "none"]
+        },
+        "dateLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["authorId", "authorName", "title", "content", "visibility", "isFavorite", "imageKey", "dateLabel", "createdAt", "updatedAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Anonymous or community support post on Beranda and Tantangan Hari Ini.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": ["lake", "sunset", "none"]
+        },
+        "likesCount": {
+          "type": "number"
+        },
+        "commentsCount": {
+          "type": "number"
+        },
+        "isChallengeFeatured": {
+          "type": "boolean"
+        },
+        "pointsReward": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["authorId", "authorLabel", "content", "imageKey", "likesCount", "commentsCount", "isChallengeFeatured", "pointsReward", "createdAt", "updatedAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Supportive comment under a community or challenge post.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["postId", "authorId", "authorLabel", "content", "createdAt"]
+    },
+    "CommunityPoll": {
+      "title": "CommunityPoll",
+      "description": "Daily community poll (Jejak Pendapat) with aggregated option vote counts.",
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "labelA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "labelB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "labelC": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "votesA": {
+          "type": "number"
+        },
+        "votesB": {
+          "type": "number"
+        },
+        "votesC": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["question", "labelA", "labelB", "labelC", "votesA", "votesB", "votesC", "updatedAt"]
+    },
+    "CommunityPollVote": {
+      "title": "CommunityPollVote",
+      "description": "Per-user vote receipt preventing duplicate votes on a poll.",
+      "type": "object",
+      "properties": {
+        "pollId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "voterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "optionId": {
+          "type": "string",
+          "enum": ["a", "b", "c"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["pollId", "voterId", "optionId", "createdAt"]
+    },
+    "PetListing": {
+      "title": "PetListing",
+      "description": "Pet available for adoption or offered by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female"]
+        },
+        "meta": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "feeLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Tersedia", "Proses", "Diadopsi"]
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": ["milo", "cat", "calico"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "gender", "meta", "location", "feeLabel", "description", "status", "imageKey", "createdAt", "updatedAt"]
+    },
+    "AdoptionRequest": {
+      "title": "AdoptionRequest",
+      "description": "Isolated PII adoption application containing applicant contact info.",
+      "type": "object",
+      "properties": {
+        "petId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "petName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "applicantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "applicantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Menunggu", "Disetujui", "Ditolak"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["petId", "petName", "applicantId", "applicantName", "contact", "status", "createdAt"]
+    },
+    "PodcastBroadcast": {
+      "title": "PodcastBroadcast",
+      "description": "Community podcast broadcast or scheduled session.",
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "durationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "scheduleLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "listenersCount": {
+          "type": "number"
+        },
+        "isLive": {
+          "type": "boolean"
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": ["studio", "elora", "sunset"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["hostId", "hostName", "title", "category", "durationLabel", "scheduleLabel", "listenersCount", "isLive", "imageKey", "createdAt", "updatedAt"]
+    },
+    "PodcastMessage": {
+      "title": "PodcastMessage",
+      "description": "Live chat message inside a podcast broadcast.",
+      "type": "object",
+      "properties": {
+        "podcastId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["cat", "calico", "paw", "milo"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "isHeart": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["podcastId", "authorId", "authorName", "avatarId", "text", "isHeart", "createdAt"]
+    },
+    "KaraokePlaylist": {
+      "title": "KaraokePlaylist",
+      "description": "User or public karaoke playlist.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "songsCountLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["saya", "publik"]
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": ["stage", "sunset", "lake", "flowers"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "songsCountLabel", "visibility", "imageKey", "createdAt", "updatedAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Community moderation report reviewed by admins.",
+      "type": "object",
+      "properties": {
+        "reporterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Menunggu", "Ditinjau", "Selesai"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["reporterId", "targetType", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AdoptionSettings": {
+      "title": "AdoptionSettings",
+      "description": "Admin-managed adoption fee settings.",
+      "type": "object",
+      "properties": {
+        "adminFeeLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "waiveDowry": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminFeeLabel", "waiveDowry", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document keyed by auth UID."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document for user email and private preferences."
+    },
+    "/users/{userId}/eloraMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/EloraChatMessage" },
+      "description": "Private Elora AI Care chat history messages for a user."
+    },
+    "/diaries/{diaryId}": {
+      "schema": { "$ref": "#/entities/DiaryEntry" },
+      "description": "Personal and public diary entries."
+    },
+    "/communityPosts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Community posts and challenge prompts."
+    },
+    "/communityPosts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Supportive comments on community posts."
+    },
+    "/communityPolls/{pollId}": {
+      "schema": { "$ref": "#/entities/CommunityPoll" },
+      "description": "Community polls (Jejak Pendapat)."
+    },
+    "/communityPolls/{pollId}/votes/{voteId}": {
+      "schema": { "$ref": "#/entities/CommunityPollVote" },
+      "description": "Per-user vote receipt preventing duplicate poll votes."
+    },
+    "/pets/{petId}": {
+      "schema": { "$ref": "#/entities/PetListing" },
+      "description": "Pet adoption listings."
+    },
+    "/pets/{petId}/adoptionRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdoptionRequest" },
+      "description": "Adoption requests with isolated applicant contact PII."
+    },
+    "/podcasts/{podcastId}": {
+      "schema": { "$ref": "#/entities/PodcastBroadcast" },
+      "description": "Community podcast broadcasts and schedules."
+    },
+    "/podcasts/{podcastId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/PodcastMessage" },
+      "description": "Live chat messages in a podcast room."
+    },
+    "/karaokePlaylists/{playlistId}": {
+      "schema": { "$ref": "#/entities/KaraokePlaylist" },
+      "description": "User and public karaoke playlists."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Community moderation reports for Admin Dashboard."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AdoptionSettings" },
+      "description": "Application-wide adoption fee configuration."
+    }
+  }
+}

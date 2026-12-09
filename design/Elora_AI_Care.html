@@ -1,0 +1,290 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Elora AI Care — Lunea</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="5723c9e9bc53704f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'accent': '#9C6500',
+        'on-accent': '#FFFFFF',
+        'accent-container': '#F5E2B8',
+        'on-accent-container': '#3B2400',
+        'success': '#3B6939',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCF2D7',
+        'on-success-container': '#183918',
+        'warning': '#8F5400',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFE0B8',
+        'on-warning-container': '#331B00',
+        'light-primary': '#425330',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#5A6B46',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#5A614F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#D9E0CA',
+        'light-on-secondary-container': '#2C3324',
+        'light-tertiary': '#654359',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#7F5A71',
+        'light-on-tertiary-container': '#FFFFFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FBF9F4',
+        'light-on-background': '#1B1C19',
+        'light-surface': '#FBF9F4',
+        'light-surface-dim': '#DBDAD5',
+        'light-surface-bright': '#FBF9F4',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F5F3EE',
+        'light-surface-container': '#EFEEE8',
+        'light-surface-container-high': '#EAE8E3',
+        'light-surface-container-highest': '#E4E2DD',
+        'light-on-surface': '#1B1C19',
+        'light-surface-variant': '#E1E4D7',
+        'light-on-surface-variant': '#45483F',
+        'light-outline': '#75786E',
+        'light-outline-variant': '#C5C8BB',
+        'light-inverse-surface': '#30312D',
+        'light-inverse-on-surface': '#F2F1EB',
+        'light-inverse-primary': '#BACDA1',
+        'dark-primary': '#BACDA1',
+        'dark-on-primary': '#263515',
+        'dark-primary-container': '#5A6B46',
+        'dark-on-primary-container': '#D7EBBD',
+        'dark-secondary': '#C2C9B4',
+        'dark-on-secondary': '#2C3324',
+        'dark-secondary-container': '#454B3B',
+        'dark-on-secondary-container': '#B4BBA6',
+        'dark-tertiary': '#E7BAD4',
+        'dark-on-tertiary': '#45263B',
+        'dark-tertiary-container': '#7F5A71',
+        'dark-on-tertiary-container': '#FFD9EE',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#131411',
+        'dark-on-background': '#E4E2DD',
+        'dark-surface': '#131411',
+        'dark-surface-dim': '#131411',
+        'dark-surface-bright': '#393936',
+        'dark-surface-container-lowest': '#0E0F0C',
+        'dark-surface-container-low': '#1B1C19',
+        'dark-surface-container': '#1F201D',
+        'dark-surface-container-high': '#2A2A27',
+        'dark-surface-container-highest': '#343532',
+        'dark-on-surface': '#E4E2DD',
+        'dark-surface-variant': '#45483F',
+        'dark-on-surface-variant': '#C5C8BB',
+        'dark-outline': '#8F9287',
+        'dark-outline-variant': '#45483F',
+        'dark-inverse-surface': '#E4E2DD',
+        'dark-inverse-on-surface': '#30312D',
+        'dark-inverse-primary': '#53643F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Playfair"', 'sans-serif'],
+        'headline': ['"Poppins"', 'sans-serif'],
+        'title': ['"Poppins"', 'sans-serif'],
+        'body': ['"Poppins"', 'sans-serif'],
+        'label': ['"Poppins"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair:ital,wght@0,600;0,700;1,600&amp;family=Poppins:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body">
+  <div class="w-full min-h-screen bg-light-surface flex flex-col justify-between">
+    <!-- Top Header -->
+    <header class="flex items-center justify-between px-gutter-lg py-gutter-md border-b border-light-outline-variant bg-light-surface-container-lowest">
+      <div class="flex items-center gap-gutter-md">
+        <!-- COMPONENT: button-icon -->
+        <a href="../beranda/Beranda.html" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" aria-label="Kembali ke Beranda" class="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change ease-state-change">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">arrow_back</span>
+        </a>
+        <div class="flex items-center gap-gutter-sm">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrBe4swb_1mp1HD4GKwpZs8ed4l9_6oNaQR5XfRWFC3dWmgpVpdZmHhEKMSfIt4FSHqpaNi3jvy7MPibgx06yVhFmjpjvDhvsKoCTyO28J-cqO6nfnon8dMA_QEJYzJzjs2X8M110oDPpVZDMsSf1DOnnvTqcOjyg24_CeukX3u_UhxsI0VoSK9SPU5c2vbNzMAfv4HvnECI764bv5o8r-3HuVKVMNW4JWISVcDoGZkYe21Ylv6D" alt="Elora" class="w-10 h-10 rounded-full object-cover border border-light-outline-variant" data-stitch-original-src="00cbd8562c81909e===../../images/elora_banner.jpg">
+          <div>
+            <h1 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Elora</h1>
+            <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">AI Care Companion</p>
+          </div>
+        </div>
+      </div>
+      <span class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-success-container text-on-success-container">
+        <span class="w-2 h-2 rounded-full bg-success"></span>
+        <span data-design-text-token="label-md" class="font-label text-label-md">Online</span>
+      </span>
+    </header>
+
+    <!-- Chat & Companion Area -->
+    <main class="flex-1 flex flex-col justify-between px-gutter-lg py-gutter-lg gap-gutter-lg">
+      <!-- Companion Bubble -->
+      <div class="rounded-xl bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-sm">
+        <div class="flex items-center gap-gutter-xs">
+          <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Halo, Bestie!</span>
+          <span class="material-symbols-outlined text-title-md text-accent" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">favorite</span>
+        </div>
+        <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface text-pretty">
+          Aku Elora, selalu di sini untuk mendengarkanmu. Apa yang sedang kamu rasakan hari ini? Kamu boleh bercerita apa saja, tanpa takut dihakimi.
+        </p>
+      </div>
+
+      <!-- Companion Illustration -->
+      <div class="rounded-xl overflow-hidden border border-light-outline-variant shadow-sm bg-light-surface-container-low">
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrCuVjwETwWTa8dAG3jpVSrf0cnZzvYvwxUyCuX1uxdyI8wxbNkAsk6Ed9JEcnyCB4EGZfduhp_g5LyuBpMnHJ-iwJo5q85IDHLhgC4HM3jmdS8htb5YjpdCzXjbBLRCMPeiV4Q1M2Zs9hzOcI2uNHq3WMjaiL_vC5sN7L4V2jyUTnZI-JRFxib84nq9SY_t8QnbLmmXPt84rnCjVGieKfvWvGINJTlEmQ4CXBMCnQlK_RW0fpPEw5zqiw" alt="Elora memeluk kucing krem dengan penuh kasih" class="w-full aspect-[4/3] object-cover" data-stitch-original-src="b57351f69ce00a9e===../../images/elora_companion.jpg">
+      </div>
+
+      <!-- Mode Switch & Voice Interaction -->
+      <div class="flex flex-col items-center gap-gutter-md">
+        <div class="grid grid-cols-2 gap-gutter-md w-full">
+          <button type="button" class="inline-flex items-center justify-center gap-gutter-sm py-gutter-sm px-gutter-lg rounded-full bg-light-primary text-light-on-primary shadow-sm">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">chat_bubble</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Chat Teks</span>
+          </button>
+          <button type="button" class="inline-flex items-center justify-center gap-gutter-sm py-gutter-sm px-gutter-lg rounded-full bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant shadow-sm hover:bg-light-surface-container-low">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">call</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Voice Call</span>
+          </button>
+        </div>
+
+        <!-- Mic Button with Waveform -->
+        <div class="flex flex-col items-center gap-gutter-sm py-gutter-sm">
+          <div class="flex items-center gap-gutter-md">
+            <div class="flex items-center gap-1" aria-hidden="true">
+              <span class="w-1 h-3 rounded-full bg-light-outline-variant"></span>
+              <span class="w-1 h-5 rounded-full bg-light-outline"></span>
+              <span class="w-1 h-7 rounded-full bg-light-primary"></span>
+              <span class="w-1 h-4 rounded-full bg-light-outline"></span>
+              <span class="w-1 h-6 rounded-full bg-light-primary"></span>
+              <span class="w-1 h-3 rounded-full bg-light-outline-variant"></span>
+            </div>
+            <button type="button" aria-label="Ketuk untuk mulai bicara" class="w-16 h-16 rounded-full bg-light-primary text-light-on-primary shadow-md flex items-center justify-center hover:bg-light-primary-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-headline-lg" aria-hidden="true">mic</span>
+            </button>
+            <div class="flex items-center gap-1" aria-hidden="true">
+              <span class="w-1 h-3 rounded-full bg-light-outline-variant"></span>
+              <span class="w-1 h-6 rounded-full bg-light-primary"></span>
+              <span class="w-1 h-4 rounded-full bg-light-outline"></span>
+              <span class="w-1 h-7 rounded-full bg-light-primary"></span>
+              <span class="w-1 h-5 rounded-full bg-light-outline"></span>
+              <span class="w-1 h-3 rounded-full bg-light-outline-variant"></span>
+            </div>
+          </div>
+          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Ketuk untuk mulai bicara</span>
+        </div>
+      </div>
+    </main>
+
+    <!-- Message Input Bar -->
+    <footer class="px-gutter-lg py-gutter-md bg-light-surface-container-lowest border-t border-light-outline-variant">
+      <div class="flex items-center gap-gutter-sm">
+        <input id="elora-input" type="text" placeholder="Ketik pesan..." class="flex-1 rounded-full bg-light-surface-container-low border border-light-outline-variant px-gutter-lg py-gutter-sm text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+        <button id="elora-send" type="button" aria-label="Kirim pesan" class="w-10 h-10 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center hover:bg-light-primary-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">send</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      const input = document.getElementById('elora-input');
+      const sendBtn = document.getElementById('elora-send');
+      const main = document.querySelector('main');
+      const modeButtons = document.querySelectorAll('main .grid-cols-2 button');
+
+      modeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          modeButtons.forEach((b) => {
+            b.classList.remove('bg-light-primary', 'text-light-on-primary');
+            b.classList.add('bg-light-surface-container-lowest', 'text-light-on-surface', 'border', 'border-light-outline-variant');
+          });
+          btn.classList.remove('bg-light-surface-container-lowest', 'text-light-on-surface', 'border', 'border-light-outline-variant');
+          btn.classList.add('bg-light-primary', 'text-light-on-primary');
+        });
+      });
+
+      function sendMessage() {
+        const text = input.value.trim();
+        if (!text) return;
+        const userBubble = document.createElement('div');
+        userBubble.className = 'self-end max-w-[85%] rounded-xl bg-light-primary text-light-on-primary px-gutter-lg py-gutter-md shadow-sm';
+        userBubble.innerHTML = '<p class="font-body text-body-md">' + text.replace(/</g, '&lt;') + '</p>';
+        main.insertBefore(userBubble, main.lastElementChild);
+        input.value = '';
+
+        setTimeout(() => {
+          const replyBubble = document.createElement('div');
+          replyBubble.className = 'self-start max-w-[85%] rounded-xl bg-light-surface-container-lowest border border-light-outline-variant px-gutter-lg py-gutter-md shadow-sm';
+          replyBubble.innerHTML = '<p class="font-body text-body-md text-light-on-surface">Terima kasih sudah berbagi cerita. Aku di sini menemanimu, ambil napas pelan-pelan ya.</p>';
+          main.insertBefore(replyBubble, main.lastElementChild);
+        }, 400);
+      }
+
+      sendBtn.addEventListener('click', sendMessage);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendMessage();
+      });
+    })();
+  </script>
+
+
+</body></html>

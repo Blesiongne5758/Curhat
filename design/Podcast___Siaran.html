@@ -1,0 +1,513 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Podcast &amp; Siaran — Lunea</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="5723c9e9bc53704f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'accent': '#9C6500',
+        'on-accent': '#FFFFFF',
+        'accent-container': '#F5E2B8',
+        'on-accent-container': '#3B2400',
+        'success': '#3B6939',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCF2D7',
+        'on-success-container': '#183918',
+        'warning': '#8F5400',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFE0B8',
+        'on-warning-container': '#331B00',
+        'light-primary': '#425330',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#5A6B46',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#5A614F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#D9E0CA',
+        'light-on-secondary-container': '#2C3324',
+        'light-tertiary': '#654359',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#7F5A71',
+        'light-on-tertiary-container': '#FFFFFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FBF9F4',
+        'light-on-background': '#1B1C19',
+        'light-surface': '#FBF9F4',
+        'light-surface-dim': '#DBDAD5',
+        'light-surface-bright': '#FBF9F4',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F5F3EE',
+        'light-surface-container': '#EFEEE8',
+        'light-surface-container-high': '#EAE8E3',
+        'light-surface-container-highest': '#E4E2DD',
+        'light-on-surface': '#1B1C19',
+        'light-surface-variant': '#E1E4D7',
+        'light-on-surface-variant': '#45483F',
+        'light-outline': '#75786E',
+        'light-outline-variant': '#C5C8BB',
+        'light-inverse-surface': '#30312D',
+        'light-inverse-on-surface': '#F2F1EB',
+        'light-inverse-primary': '#BACDA1',
+        'dark-primary': '#BACDA1',
+        'dark-on-primary': '#263515',
+        'dark-primary-container': '#5A6B46',
+        'dark-on-primary-container': '#D7EBBD',
+        'dark-secondary': '#C2C9B4',
+        'dark-on-secondary': '#2C3324',
+        'dark-secondary-container': '#454B3B',
+        'dark-on-secondary-container': '#B4BBA6',
+        'dark-tertiary': '#E7BAD4',
+        'dark-on-tertiary': '#45263B',
+        'dark-tertiary-container': '#7F5A71',
+        'dark-on-tertiary-container': '#FFD9EE',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#131411',
+        'dark-on-background': '#E4E2DD',
+        'dark-surface': '#131411',
+        'dark-surface-dim': '#131411',
+        'dark-surface-bright': '#393936',
+        'dark-surface-container-lowest': '#0E0F0C',
+        'dark-surface-container-low': '#1B1C19',
+        'dark-surface-container': '#1F201D',
+        'dark-surface-container-high': '#2A2A27',
+        'dark-surface-container-highest': '#343532',
+        'dark-on-surface': '#E4E2DD',
+        'dark-surface-variant': '#45483F',
+        'dark-on-surface-variant': '#C5C8BB',
+        'dark-outline': '#8F9287',
+        'dark-outline-variant': '#45483F',
+        'dark-inverse-surface': '#E4E2DD',
+        'dark-inverse-on-surface': '#30312D',
+        'dark-inverse-primary': '#53643F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Playfair"', 'sans-serif'],
+        'headline': ['"Poppins"', 'sans-serif'],
+        'title': ['"Poppins"', 'sans-serif'],
+        'body': ['"Poppins"', 'sans-serif'],
+        'label': ['"Poppins"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair:ital,wght@0,600;0,700;1,600&amp;family=Poppins:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body">
+  <div class="w-full min-h-screen bg-light-surface flex flex-col">
+    <!-- Top Header -->
+    <header class="flex items-center justify-between px-gutter-lg py-gutter-md">
+      <div class="flex items-center gap-gutter-sm">
+        <a href="../beranda/Beranda.html" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" aria-label="Kembali ke Beranda" class="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change ease-state-change">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">arrow_back</span>
+        </a>
+        <h1 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface">Podcast Lunea</h1>
+      </div>
+      <button id="open-create-podcast" type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container transition-colors duration-state-change">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">podcasts</span>
+        <span data-design-text-token="label-md" class="font-label text-label-md">Buat Siaran</span>
+      </button>
+    </header>
+
+    <main class="flex-1 flex flex-col gap-gutter-lg px-gutter-lg pb-24">
+      <!-- Featured Live / Now Playing Card -->
+      <section aria-label="Sedang Diputar" class="rounded-xl bg-light-surface-container-lowest border border-light-outline-variant shadow-sm overflow-hidden flex flex-col">
+        <div class="relative">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrBLX44pLkSvw1xLgLIEEqN1q8HmteYvoXiwMCT6fIn5zwbF9w9zYLEa6GtFRSWsgoy9tmxO0koDADzy4sHpFzDRD2O8c16AM6i2Ta_AcGbxhh3TGKDS6OYdxKubvCrhjOlpJOQ8ziPSRSx7vUI4ciwVyF2kSTt--8RiXe_xD31kfc_ASlFpw5hLsBPKp8bpiJr3fWXqK1RZksfHtb0HYuonLRq6_BA5azWGrtmj_8oMmUl6fi9T7SUu" alt="Studio podcast hangat dengan mikrofon dan headphone" class="w-full aspect-video object-cover" data-stitch-original-src="b927bb3fb180213a===../../images/podcast_studio.jpg">
+          <span class="absolute top-3 left-3 inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-primary text-light-on-primary shadow-sm">
+            <span class="w-2 h-2 rounded-full bg-accent-container"></span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Sedang Mengudara</span>
+          </span>
+          <span class="absolute top-3 right-3 inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest/90 text-light-on-surface shadow-sm">
+            <span class="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">headphones</span>
+            <span id="player-listeners" data-design-text-token="label-md" class="font-label text-label-md tabular-nums">142</span>
+          </span>
+        </div>
+
+        <div class="p-gutter-lg flex flex-col gap-gutter-md">
+          <div class="flex items-start justify-between gap-gutter-md">
+            <div>
+              <h2 id="player-title" data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface text-pretty">
+                Malam Tenang: Berdamai dengan Diri
+              </h2>
+              <p id="player-host" data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                Oleh Kak Nara · Self-Care · 24 mnt
+              </p>
+            </div>
+            <button id="player-play-btn" type="button" aria-label="Putar atau jeda siaran" class="w-12 h-12 rounded-full bg-light-primary text-light-on-primary shadow-sm flex items-center justify-center shrink-0 hover:bg-light-primary-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">pause</span>
+            </button>
+          </div>
+
+          <div class="flex items-center gap-gutter-sm">
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">08:15</span>
+            <div class="flex-1 h-1.5 rounded-full bg-light-surface-container-high overflow-hidden">
+              <div class="w-2/5 h-full bg-light-primary rounded-full"></div>
+            </div>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">24:00</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Chat Room (Obrolan Langsung) -->
+      <section aria-label="Obrolan Langsung" class="rounded-xl bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-gutter-xs">
+            <span class="w-2 h-2 rounded-full bg-success"></span>
+            <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Obrolan Langsung</h2>
+          </div>
+          <span class="px-gutter-sm py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container">
+            <span data-design-text-token="label-md" class="font-label text-label-md tabular-nums">32 aktif</span>
+          </span>
+        </div>
+
+        <div id="live-chat-messages" class="flex flex-col gap-gutter-sm">
+          <div class="flex items-start gap-gutter-sm">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDn0suQdS55M9qWkrZjHTTlNfIJp8f9Tl6xrTwoTXjrDM7sN6d7gTHUR920S9mMYO3t4KCKaMKDmOfrQIX8UQUatRBq8M05nIBB7DMrcWqw32U9AR_mkcqUTtP5V1zcy0mULZnkDSs9maaf00si8GPiXK6PzprEPj4-5cfuiwkUQVHk-FHMViqkXOVqQaLr6H7ytJRUPQx32kqWOWWOqjUo7HwEse4WJQhzSNXESL2E4YdwGyd87g" alt="Salsa" class="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5" data-stitch-original-src="d18d5d1f7981a7a5===../../images/avatar_calico.jpg">
+            <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex-1">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-light-primary">Salsa</span>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">Suaranya menenangkan sekali malam ini, terima kasih Kak Nara.</p>
+            </div>
+          </div>
+
+          <div class="flex items-start gap-gutter-sm">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrBCcl9geY3XL9BpO2S7nRA5h6MaI3AuSEwsih3R98yG-H9uTReaYjG9Lz9FPVohr8bcSXaDRRP4w79yjRzMGuLgzYcslquv4MjklcqeWwjSiAFZMZDjQHlG0cHDW57QEdxrBgAP0osmcFC5ENHqeid9tFyeBJ4F0iapgRDgVSP006IgGKiTfdMZA_2szWk-V1qdC8rWkmq2Rcf0Lec-762lPS2bFRY3lv3wDlP7Ky2l33MWug" alt="Raka" class="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5" data-stitch-original-src="672cb1d06620db9c===../../images/avatar_cat.jpg">
+            <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex-1">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-light-primary">Raka</span>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">Setuju banget, pelan-pelan belajar menerima diri sendiri.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm pt-gutter-xs">
+          <input id="live-chat-input" type="text" placeholder="Tulis komentar di siaran..." class="flex-1 rounded-full bg-light-surface-container-low border border-light-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+          <button id="live-chat-heart" type="button" aria-label="Kirim reaksi hati" class="w-9 h-9 rounded-full bg-accent-container text-on-accent-container flex items-center justify-center shrink-0 hover:bg-light-secondary-container transition-colors">
+            <span class="material-symbols-outlined text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">favorite</span>
+          </button>
+          <button id="live-chat-send" type="button" aria-label="Kirim pesan obrolan langsung" class="w-9 h-9 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center shrink-0 hover:bg-light-primary-container transition-colors">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">send</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Podcast Tabs -->
+      <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="flex flex-col gap-gutter-md">
+        <div role="tablist" aria-label="Kategori Podcast" class="grid grid-cols-3 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container">
+          <button role="tab" id="tab-siaran" aria-selected="true" aria-controls="panel-siaran" tabindex="0" class="py-gutter-sm px-gutter-sm rounded-full bg-light-primary text-light-on-primary text-center">
+            <span data-design-text-token="label-md" class="font-label text-label-md">Siaran</span>
+          </button>
+          <button role="tab" id="tab-jadwal" aria-selected="false" aria-controls="panel-jadwal" tabindex="-1" class="py-gutter-sm px-gutter-sm rounded-full text-light-on-surface-variant hover:text-light-on-surface text-center">
+            <span data-design-text-token="label-md" class="font-label text-label-md">Jadwal</span>
+          </button>
+          <button role="tab" id="tab-siaran-saya" aria-selected="false" aria-controls="panel-siaran-saya" tabindex="-1" class="py-gutter-sm px-gutter-sm rounded-full text-light-on-surface-variant hover:text-light-on-surface text-center">
+            <span data-design-text-token="label-md" class="font-label text-label-md">Siaran Saya</span>
+          </button>
+        </div>
+
+        <!-- Panel 1: Community Broadcasts to Listen -->
+        <div role="tabpanel" id="panel-siaran" aria-labelledby="tab-siaran" class="flex flex-col gap-gutter-sm">
+          <article class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md">
+            <div class="flex items-center gap-gutter-md">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrBe4swb_1mp1HD4GKwpZs8ed4l9_6oNaQR5XfRWFC3dWmgpVpdZmHhEKMSfIt4FSHqpaNi3jvy7MPibgx06yVhFmjpjvDhvsKoCTyO28J-cqO6nfnon8dMA_QEJYzJzjs2X8M110oDPpVZDMsSf1DOnnvTqcOjyg24_CeukX3u_UhxsI0VoSK9SPU5c2vbNzMAfv4HvnECI764bv5o8r-3HuVKVMNW4JWISVcDoGZkYe21Ylv6D" alt="Sampul podcast Ruang Hati" class="w-12 h-12 rounded-md object-cover shrink-0" data-stitch-original-src="00cbd8562c81909e===../../images/elora_banner.jpg">
+              <div>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Menghadapi Overthinking Malam</h3>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Bintang · 18 mnt · 94 pendengar</p>
+              </div>
+            </div>
+            <button type="button" data-play-title="Menghadapi Overthinking Malam" data-play-host="Oleh Bintang · Mindfulness · 18 mnt" data-play-listeners="94" aria-label="Dengar siaran Menghadapi Overthinking Malam" class="listen-btn w-10 h-10 rounded-full bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0 hover:bg-light-primary hover:text-light-on-primary transition-colors">
+              <span class="material-symbols-outlined text-title-lg" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">play_arrow</span>
+            </button>
+          </article>
+
+          <article class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md">
+            <div class="flex items-center gap-gutter-md">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrAKDvUfiJJ_Ud-kBnBlwtxkT_P_ctrvBlYCEN3PkU0mFcesnnQjUlO7Skk07Ir65Xux9ucpAtXp3W2hZ-ZYWD-5qCZtf9LWK015SjP3AhKagdEseaV3qTC3Y6sbbA0s8jQM1oa8Czr5ujK3a2WT_Jzjqh7uWso32_fFsomh4KGexXoo8quIvadZrMgKX0RX6Z1Ib1rFCCR71zQif46kphZKB47-Zf2kKnw7_lxO9p0xHPMyGjY" alt="Sampul podcast Cerita Senja" class="w-12 h-12 rounded-md object-cover shrink-0" data-stitch-original-src="110cab57a26440ca===../../images/diary_sunset.jpg">
+              <div>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Cerita Senja: Pelan-Pelan Saja</h3>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Rania · 32 mnt · 68 pendengar</p>
+              </div>
+            </div>
+            <button type="button" data-play-title="Cerita Senja: Pelan-Pelan Saja" data-play-host="Oleh Rania · Refleksi · 32 mnt" data-play-listeners="68" aria-label="Dengar siaran Cerita Senja: Pelan-Pelan Saja" class="listen-btn w-10 h-10 rounded-full bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0 hover:bg-light-primary hover:text-light-on-primary transition-colors">
+              <span class="material-symbols-outlined text-title-lg" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">play_arrow</span>
+            </button>
+          </article>
+        </div>
+
+        <!-- Panel 2: Podcast Schedule -->
+        <div role="tabpanel" id="panel-jadwal" aria-labelledby="tab-jadwal" class="flex flex-col gap-gutter-sm hidden">
+          <article class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-gutter-xs">
+              <span class="inline-block self-start px-gutter-sm py-gutter-xs rounded-full bg-accent-container text-on-accent-container">
+                <span data-design-text-token="label-md" class="font-label text-label-md tabular-nums">Hari Ini · 20:00 WIB</span>
+              </span>
+              <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Sesi Curhat &amp; Napas Sadar</h3>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Host: Kak Nara &amp; Elora</p>
+            </div>
+            <button type="button" class="remind-btn px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low border border-light-outline-variant text-light-on-surface hover:bg-light-primary hover:text-light-on-primary transition-colors shrink-0">
+              <span data-design-text-token="label-md" class="font-label text-label-md">Ingatkan</span>
+            </button>
+          </article>
+
+          <article class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-gutter-xs">
+              <span class="inline-block self-start px-gutter-sm py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container">
+                <span data-design-text-token="label-md" class="font-label text-label-md tabular-nums">Besok · 19:30 WIB</span>
+              </span>
+              <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Belajar Mengatakan Tidak</h3>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Host: Dimas</p>
+            </div>
+            <button type="button" class="remind-btn px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low border border-light-outline-variant text-light-on-surface hover:bg-light-primary hover:text-light-on-primary transition-colors shrink-0">
+              <span data-design-text-token="label-md" class="font-label text-label-md">Ingatkan</span>
+            </button>
+          </article>
+        </div>
+
+        <!-- Panel 3: My Broadcasts -->
+        <div role="tabpanel" id="panel-siaran-saya" aria-labelledby="tab-siaran-saya" class="flex flex-col gap-gutter-sm hidden">
+          <article class="rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md">
+            <div>
+              <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Catatan Suara Dreamer #1</h3>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Terjadwal · 16 Des 2026 · 21:00 WIB</p>
+            </div>
+            <span class="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
+              <span data-design-text-token="label-md" class="font-label text-label-md">Terjadwal</span>
+            </span>
+          </article>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Navigation Shell -->
+    <nav aria-label="Navigasi Utama" class="fixed bottom-0 left-0 right-0 z-20 bg-light-surface-container-lowest border-t border-light-outline-variant px-gutter-sm py-gutter-sm">
+      <div class="grid grid-cols-5 items-center">
+        <a href="../beranda/Beranda.html" class="flex flex-col items-center gap-gutter-xs text-light-primary">
+          <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">home</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Beranda</span>
+        </a>
+        <a href="../diary-pribadi/DiaryPribadi.html" class="flex flex-col items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary">
+          <span class="material-symbols-outlined text-headline-md" aria-hidden="true">menu_book</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Diary</span>
+        </a>
+        <a href="../karaoke-room/KaraokeRoom.html" class="flex flex-col items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary">
+          <span class="material-symbols-outlined text-headline-md" aria-hidden="true">mic</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Karaoke</span>
+        </a>
+        <a href="../pets-adoption/PetsAdoption.html" class="flex flex-col items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary">
+          <span class="material-symbols-outlined text-headline-md" aria-hidden="true">pets</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Pets</span>
+        </a>
+        <a href="../profil/Profil.html" class="flex flex-col items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary">
+          <span class="material-symbols-outlined text-headline-md" aria-hidden="true">person</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Profil</span>
+        </a>
+      </div>
+    </nav>
+
+    <!-- Create Podcast Broadcast Modal -->
+    <div id="create-podcast-modal" class="fixed inset-0 z-30 bg-light-inverse-surface/50 hidden items-center justify-center p-gutter-lg" role="dialog" aria-modal="true" aria-labelledby="podcast-modal-title">
+      <div class="w-full max-w-sm rounded-xl bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+        <div class="flex items-center justify-between">
+          <h2 id="podcast-modal-title" data-design-text-token="title-lg" class="font-headline text-title-lg text-light-on-surface">Buat Siaran Podcast</h2>
+          <button id="close-create-podcast" type="button" aria-label="Tutup" class="w-8 h-8 rounded-full bg-light-surface-container-low flex items-center justify-center text-light-on-surface-variant">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
+          </button>
+        </div>
+
+        <label class="flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface">Judul Siaran</span>
+          <input id="podcast-new-title" type="text" placeholder="Contoh: Ruang Tenang Malam Ini" class="w-full rounded-md bg-light-surface-container-low border border-light-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+        </label>
+
+        <label class="flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface">Jadwal Siaran</span>
+          <input id="podcast-new-schedule" type="text" placeholder="Contoh: Malam ini · 21:00 WIB" class="w-full rounded-md bg-light-surface-container-low border border-light-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary">
+        </label>
+
+        <button id="publish-podcast-btn" type="button" class="w-full py-gutter-md rounded-full bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container">
+          <span data-design-text-token="label-lg" class="font-label text-label-lg">Jadwalkan &amp; Publikasikan</span>
+        </button>
+      </div>
+    </div>
+  </div>
+  <script data-stitch-original-script="672cb1d06620db9c===../../images/avatar_cat.jpg">
+    (function () {
+      const tabs = document.querySelectorAll('[role="tab"]');
+      const panels = document.querySelectorAll('[role="tabpanel"]');
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          tabs.forEach((t) => {
+            t.setAttribute('aria-selected', 'false');
+            t.classList.remove('bg-light-primary', 'text-light-on-primary');
+            t.classList.add('text-light-on-surface-variant');
+          });
+          panels.forEach((p) => p.classList.add('hidden'));
+          tab.setAttribute('aria-selected', 'true');
+          tab.classList.add('bg-light-primary', 'text-light-on-primary');
+          tab.classList.remove('text-light-on-surface-variant');
+          const target = document.getElementById(tab.getAttribute('aria-controls'));
+          if (target) target.classList.remove('hidden');
+        });
+      });
+
+      const playBtn = document.getElementById('player-play-btn');
+      let playing = true;
+      playBtn.addEventListener('click', () => {
+        playing = !playing;
+        playBtn.querySelector('.material-symbols-outlined').textContent = playing ? 'pause' : 'play_arrow';
+      });
+
+      const titleEl = document.getElementById('player-title');
+      const hostEl = document.getElementById('player-host');
+      const listenersEl = document.getElementById('player-listeners');
+      document.querySelectorAll('.listen-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          titleEl.textContent = btn.dataset.playTitle;
+          hostEl.textContent = btn.dataset.playHost;
+          listenersEl.textContent = btn.dataset.playListeners;
+          playing = true;
+          playBtn.querySelector('.material-symbols-outlined').textContent = 'pause';
+        });
+      });
+
+      document.querySelectorAll('.remind-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const span = btn.querySelector('span');
+          const active = span.textContent === 'Diingatkan';
+          span.textContent = active ? 'Ingatkan' : 'Diingatkan';
+          btn.classList.toggle('bg-light-primary', !active);
+          btn.classList.toggle('text-light-on-primary', !active);
+          btn.classList.toggle('bg-light-surface-container-low', active);
+          btn.classList.toggle('text-light-on-surface', active);
+        });
+      });
+
+      const modal = document.getElementById('create-podcast-modal');
+      const openModal = document.getElementById('open-create-podcast');
+      const closeModal = document.getElementById('close-create-podcast');
+      const publishBtn = document.getElementById('publish-podcast-btn');
+      const titleInput = document.getElementById('podcast-new-title');
+      const scheduleInput = document.getElementById('podcast-new-schedule');
+      const myPanel = document.getElementById('panel-siaran-saya');
+      const schedulePanel = document.getElementById('panel-jadwal');
+
+      openModal.addEventListener('click', () => {
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      });
+      closeModal.addEventListener('click', () => {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      });
+      publishBtn.addEventListener('click', () => {
+        const t = titleInput.value.trim();
+        const s = scheduleInput.value.trim() || 'Malam ini · 21:00 WIB';
+        if (t) {
+          const safeTitle = t.replace(/</g, '&lt;');
+          const safeSchedule = s.replace(/</g, '&lt;');
+
+          const myItem = document.createElement('article');
+          myItem.className = 'rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md';
+          myItem.innerHTML = '<div><h3 class="font-title text-title-md text-light-on-surface">' + safeTitle + '</h3><p class="font-body text-body-sm text-light-on-surface-variant">' + safeSchedule + '</p></div><span class="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container"><span class="font-label text-label-md">Terjadwal</span></span>';
+          myPanel.prepend(myItem);
+
+          const schedItem = document.createElement('article');
+          schedItem.className = 'rounded-lg bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md';
+          schedItem.innerHTML = '<div class="flex flex-col gap-gutter-xs"><span class="inline-block self-start px-gutter-sm py-gutter-xs rounded-full bg-accent-container text-on-accent-container"><span class="font-label text-label-md tabular-nums">' + safeSchedule + '</span></span><h3 class="font-title text-title-md text-light-on-surface">' + safeTitle + '</h3><p class="font-body text-body-sm text-light-on-surface-variant">Host: Dreamer (Kamu)</p></div><span class="px-gutter-md py-gutter-sm rounded-full bg-success-container text-on-success-container"><span class="font-label text-label-md">Siaranmu</span></span>';
+          schedulePanel.prepend(schedItem);
+
+          titleInput.value = '';
+          scheduleInput.value = '';
+          document.getElementById('tab-siaran-saya').click();
+        }
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      });
+
+      const chatList = document.getElementById('live-chat-messages');
+      const chatInput = document.getElementById('live-chat-input');
+      const chatSend = document.getElementById('live-chat-send');
+      const chatHeart = document.getElementById('live-chat-heart');
+
+      function appendChatMessage(author, text, isHeart) {
+        const row = document.createElement('div');
+        row.className = 'flex items-start gap-gutter-sm';
+        row.innerHTML = '<img src="https://lh3.googleusercontent.com/aida/ALJJyrBCcl9geY3XL9BpO2S7nRA5h6MaI3AuSEwsih3R98yG-H9uTReaYjG9Lz9FPVohr8bcSXaDRRP4w79yjRzMGuLgzYcslquv4MjklcqeWwjSiAFZMZDjQHlG0cHDW57QEdxrBgAP0osmcFC5ENHqeid9tFyeBJ4F0iapgRDgVSP006IgGKiTfdMZA_2szWk-V1qdC8rWkmq2Rcf0Lec-762lPS2bFRY3lv3wDlP7Ky2l33MWug" alt="' + author + '" class="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5"><div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex-1"><span class="font-label text-label-md text-light-primary">' + author + '</span><p class="font-body text-body-sm text-light-on-surface">' + (isHeart ? 'Mengirim dukungan hangat untuk siaran ini' : text.replace(/</g, '&lt;')) + '</p></div>';
+        chatList.appendChild(row);
+      }
+
+      chatSend.addEventListener('click', () => {
+        const msg = chatInput.value.trim();
+        if (!msg) return;
+        appendChatMessage('Dreamer (Kamu)', msg, false);
+        chatInput.value = '';
+      });
+      chatInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') chatSend.click();
+      });
+      chatHeart.addEventListener('click', () => {
+        appendChatMessage('Dreamer (Kamu)', '', true);
+      });
+    })();
+  </script>
+
+
+</body></html>

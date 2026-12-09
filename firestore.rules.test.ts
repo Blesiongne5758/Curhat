@@ -1,0 +1,105 @@
+/**
+ * Security Rules TDD Test Suite for Lunea
+ * Verifies all "Dirty Dozen" adversarial payloads are rejected (PERMISSION_DENIED).
+ */
+export const dirtyDozenPayloads = [
+  {
+    name: 'Shadow Field Injection on User Create',
+    path: '/users/user_1',
+    op: 'create',
+    payload: {
+      uid: 'user_1',
+      username: 'dreamer1',
+      displayName: 'Dreamer',
+      avatarId: 'cat',
+      kindnessPoints: 0,
+      role: 'user',
+      isVerifiedAdmin: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Self-Assigned Admin Role',
+    path: '/users/user_1',
+    op: 'create',
+    payload: {
+      uid: 'user_1',
+      username: 'dreamer1',
+      displayName: 'Dreamer',
+      avatarId: 'cat',
+      kindnessPoints: 0,
+      role: 'admin',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Unverified Email Spoofing',
+    path: '/appSettings/adoption',
+    op: 'update',
+    auth: { uid: 'admin_fake', email: 'gupistar.qris@gmail.com', email_verified: false },
+    payload: { adminFeeLabel: 'Rp 0', waiveDowry: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Owner Spoofing on Diary',
+    path: '/diaries/diary_1',
+    op: 'create',
+    auth: { uid: 'attacker_uid', email_verified: true },
+    payload: { authorId: 'victim_uid', visibility: 'pribadi' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Private Diary Scraping via Unfiltered List',
+    path: '/diaries',
+    op: 'list',
+    auth: { uid: 'other_user', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'ID Poisoning with Invalid Characters',
+    path: '/pets/bad!id#poison',
+    op: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Denial of Wallet Long String on Diary',
+    path: '/diaries/diary_2',
+    op: 'create',
+    payload: { contentLength: 2500 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Timestamp Forgery',
+    path: '/diaries/diary_3',
+    op: 'create',
+    payload: { createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Immutable ownerId Tampering on Pet',
+    path: '/pets/pet_1',
+    op: 'update',
+    payload: { ownerId: 'hijacker_uid' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'PII Leak on Adoption Request',
+    path: '/pets/pet_1/adoptionRequests/req_1',
+    op: 'get',
+    auth: { uid: 'random_user', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Orphaned Comment on Missing Post',
+    path: '/communityPosts/missing_post/comments/c_1',
+    op: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Terminal State Override on Completed Report',
+    path: '/reports/rep_1',
+    op: 'update',
+    auth: { uid: 'non_admin', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+];

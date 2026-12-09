@@ -1,0 +1,553 @@
+import { useState } from 'react';
+import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { ResilientImage } from '../components/ResilientImage';
+import type { AppNotification, CommunityPost, ScreenId, UserProfile } from '../types/lunea';
+
+interface BerandaScreenProps {
+  user: UserProfile;
+  posts: CommunityPost[];
+  notifications: AppNotification[];
+  onNavigate: (screen: ScreenId, options?: { tantanganTab?: 'tantangan' | 'polling' }) => void;
+  onToggleLikePost: (postId: string) => void;
+  onToggleBookmarkPost: (postId: string) => void;
+  onAddComment: (postId: string, content: string) => void;
+  onCreatePost: (content: string) => Promise<void>;
+  onDeletePost: (postId: string) => Promise<void>;
+  onReportPost: (postId: string, reason: string) => Promise<void>;
+  onExpandComments: (postId: string) => Promise<void>;
+  onMarkNotificationsRead: () => void;
+}
+
+const FEATURE_TILES: {
+  label: string;
+  icon: string;
+  accent?: boolean;
+  screen: ScreenId;
+  tantanganTab?: 'tantangan' | 'polling';
+}[] = [
+  { label: 'Diary', icon: 'menu_book', screen: 'diary' },
+  { label: 'Curhat Anonim', icon: 'smart_toy', accent: true, screen: 'elora' },
+  { label: 'Karaoke', icon: 'music_note', screen: 'karaoke' },
+  { label: 'Pets', icon: 'pets', screen: 'pets' },
+  { label: 'Tantangan', icon: 'emoji_events', accent: true, screen: 'tantangan', tantanganTab: 'tantangan' },
+  { label: 'Jejak Pendapat', icon: 'bar_chart', screen: 'tantangan', tantanganTab: 'polling' },
+  { label: 'Komunitas', icon: 'forum', screen: 'beranda' },
+  { label: 'Podcast', icon: 'podcasts', accent: true, screen: 'podcast' },
+];
+
+export function BerandaScreen({
+  user,
+  posts,
+  notifications,
+  onNavigate,
+  onToggleLikePost,
+  onToggleBookmarkPost,
+  onAddComment,
+  onCreatePost,
+  onDeletePost,
+  onReportPost,
+  onExpandComments,
+  onMarkNotificationsRead,
+}: BerandaScreenProps) {
+  const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [showNewPostModal, setShowNewPostModal] = useState(false);
+  const [newPostText, setNewPostText] = useState('');
+  const [activeCommentPostId, setActiveCommentPostId] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [reportTargetId, setReportTargetId] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState('');
+  const [reportSent, setReportSent] = useState(false);
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const handleOpenNotifs = () => {
+    setShowNotifDrawer(true);
+    onMarkNotificationsRead();
+  };
+
+  const handlePublishPost = async () => {
+    const trimmed = newPostText.trim();
+    if (!trimmed) return;
+    await onCreatePost(trimmed);
+    setNewPostText('');
+    setShowNewPostModal(false);
+  };
+
+  const handleSendComment = (postId: string) => {
+    const trimmed = commentDraft.trim();
+    if (!trimmed) return;
+    onAddComment(postId, trimmed);
+    setCommentDraft('');
+  };
+
+  return (
+    <div className="w-full flex flex-col">
+      {/* Top Header */}
+      <header className="flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
+        <div className="flex items-center gap-gutter-sm md:hidden">
+          <ResilientImage
+            src={LUNEA_IMAGES.luneaLogo}
+            alt="Logo Lunea"
+            fallbackIcon="favorite"
+            className="w-8 h-8 rounded-full object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+          />
+          <span className="font-display text-headline-md text-light-primary dark:text-dark-primary font-bold">
+            Lunea
+          </span>
+        </div>
+        <div className="hidden md:flex items-center gap-gutter-sm">
+          <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+            Beranda
+          </h1>
+          <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            · Selamat datang kembali, {user.displayName}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-gutter-sm">
+          <button
+            type="button"
+            onClick={() => setShowNewPostModal(true)}
+            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md shadow-sm hover:bg-light-primary-container transition-colors min-h-[40px]"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              edit_note
+            </span>
+            <span className="whitespace-nowrap">Curhat</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Notifikasi"
+            onClick={handleOpenNotifs}
+            className="relative w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center hover:bg-light-surface-container-low transition-colors duration-state-change"
+          >
+            <span className="material-symbols-outlined text-title-lg text-light-on-surface dark:text-dark-on-surface" aria-hidden="true">
+              notifications
+            </span>
+            {unreadCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-on-accent font-label text-label-sm flex items-center justify-center tabular-nums">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+          {/* Left / Main Column */}
+          <div className="lg:col-span-7 flex flex-col gap-gutter-lg">
+            {/* Greeting Hero Banner */}
+            <button
+              type="button"
+              onClick={() => onNavigate('elora')}
+              className="w-full text-left rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm grid grid-cols-12 items-center gap-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-state-change"
+            >
+              <div className="col-span-7 flex flex-col gap-gutter-xs">
+                <div className="flex items-center gap-gutter-xs">
+                  <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                    Halo, Bestie Elora!
+                  </h2>
+                  <span
+                    className="material-symbols-outlined material-symbols-filled text-title-md text-accent"
+                    aria-hidden="true"
+                  >
+                    favorite
+                  </span>
+                </div>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
+                  Apa yang sedang kamu rasakan hari ini?
+                </p>
+                <span className="mt-1 inline-flex items-center gap-1 font-label text-label-md text-light-primary dark:text-dark-primary">
+                  Mulai bercerita
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    arrow_forward
+                  </span>
+                </span>
+              </div>
+              <div className="col-span-5">
+                <ResilientImage
+                  src={LUNEA_IMAGES.eloraBanner}
+                  alt="Ilustrasi Elora dengan headphone mendengarkan dengan hangat"
+                  fallbackIcon="smart_toy"
+                  className="w-full aspect-square max-h-40 object-cover rounded-lg"
+                />
+              </div>
+            </button>
+
+            {/* 8-Feature Icon Grid */}
+            <section aria-label="Fitur Utama">
+              <div className="grid grid-cols-4 gap-gutter-md">
+                {FEATURE_TILES.map((tile) => (
+                  <button
+                    key={tile.label}
+                    type="button"
+                    onClick={() => {
+                      if (tile.label === 'Komunitas') {
+                        setShowNewPostModal(true);
+                        return;
+                      }
+                      onNavigate(tile.screen, tile.tantanganTab ? { tantanganTab: tile.tantanganTab } : undefined);
+                    }}
+                    className="flex flex-col items-center gap-gutter-xs text-center group min-h-[44px]"
+                  >
+                    <div className="w-12 h-12 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex items-center justify-center group-hover:bg-light-secondary-container dark:group-hover:bg-dark-secondary-container transition-colors duration-state-change">
+                      <span
+                        className={`material-symbols-outlined text-headline-md ${
+                          tile.accent ? 'text-accent' : 'text-light-primary dark:text-dark-primary'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {tile.icon}
+                      </span>
+                    </div>
+                    <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                      {tile.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          </div>
+
+          {/* Right / Community Feed Column */}
+          <section className="lg:col-span-5 flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                Postingan Terbaru
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('tantangan', { tantanganTab: 'tantangan' })}
+                className="inline-flex items-center gap-gutter-xs text-light-primary dark:text-dark-primary hover:underline min-h-[40px]"
+              >
+                <span className="font-label text-label-md">Lihat Semua</span>
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  chevron_right
+                </span>
+              </button>
+            </div>
+
+            {posts.map((post) => {
+              const showComments = activeCommentPostId === post.id;
+              return (
+                <article
+                  key={post.id}
+                  className="w-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+                >
+                  <header className="flex items-center justify-between gap-gutter-sm">
+                    <div className="flex items-center gap-gutter-sm">
+                      <div className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
+                        <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                          person
+                        </span>
+                      </div>
+                      <div>
+                        <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                          {post.authorLabel}
+                        </h3>
+                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {post.timeLabel}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Laporkan postingan"
+                        onClick={() => {
+                          setReportTargetId(post.id);
+                          setReportReason('');
+                          setReportSent(false);
+                        }}
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          flag
+                        </span>
+                      </button>
+                      {(post.authorId === user.uid || user.role === 'admin') && (
+                        <button
+                          type="button"
+                          aria-label="Hapus postingan"
+                          onClick={() => void onDeletePost(post.id)}
+                          className="w-8 h-8 rounded-full flex items-center justify-center text-light-error dark:text-dark-error hover:bg-light-error-container/40"
+                        >
+                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                            delete
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </header>
+
+                  <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface text-pretty">
+                    {post.content}
+                  </p>
+
+                  <footer className="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
+                    <div className="flex items-center gap-gutter-lg">
+                      <button
+                        type="button"
+                        onClick={() => onToggleLikePost(post.id)}
+                        className={`inline-flex items-center gap-gutter-xs min-h-[40px] transition-colors ${
+                          post.isLiked
+                            ? 'text-accent'
+                            : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-accent'
+                        }`}
+                      >
+                        <span
+                          className={`material-symbols-outlined text-title-md ${post.isLiked ? 'material-symbols-filled' : ''}`}
+                          aria-hidden="true"
+                        >
+                          favorite
+                        </span>
+                        <span className="font-label text-label-md tabular-nums">{post.likesCount}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextId = showComments ? null : post.id;
+                          setActiveCommentPostId(nextId);
+                          if (nextId) void onExpandComments(nextId);
+                        }}
+                        className="inline-flex items-center gap-gutter-xs min-h-[40px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          chat_bubble_outline
+                        </span>
+                        <span className="font-label text-label-md tabular-nums">
+                          {post.comments.length || post.commentsCount}
+                        </span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-label="Simpan postingan"
+                      onClick={() => onToggleBookmarkPost(post.id)}
+                      className={`min-w-[40px] min-h-[40px] flex items-center justify-center transition-colors ${
+                        post.isBookmarked
+                          ? 'text-light-primary dark:text-dark-primary'
+                          : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                        {post.isBookmarked ? 'bookmark' : 'bookmark_border'}
+                      </span>
+                    </button>
+                  </footer>
+
+                  {showComments && (
+                    <div className="pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm">
+                      {post.comments.map((c) => (
+                        <div
+                          key={c.id}
+                          className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high px-gutter-md py-gutter-sm"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-label text-label-md text-light-primary dark:text-dark-primary">
+                              {c.authorLabel}
+                            </span>
+                            <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              {c.createdAtLabel}
+                            </span>
+                          </div>
+                          <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface mt-0.5">
+                            {c.content}
+                          </p>
+                        </div>
+                      ))}
+                      <div className="flex items-center gap-gutter-xs pt-1">
+                        <input
+                          type="text"
+                          value={commentDraft}
+                          onChange={(e) => setCommentDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSendComment(post.id);
+                          }}
+                          placeholder="Tulis komentar hangat..."
+                          className="flex-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSendComment(post.id)}
+                          aria-label="Kirim komentar"
+                          className="w-9 h-9 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center shrink-0"
+                        >
+                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                            send
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </section>
+        </div>
+      </main>
+
+      {/* Notifications Drawer */}
+      {showNotifDrawer && (
+        <div
+          className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="notif-title"
+        >
+          <div className="w-full max-w-md rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 id="notif-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                Notifikasi
+              </h2>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setShowNotifDrawer(false)}
+                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </div>
+            <div className="flex flex-col gap-gutter-sm">
+              {notifications.map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => {
+                    setShowNotifDrawer(false);
+                    if (n.targetScreen) onNavigate(n.targetScreen);
+                  }}
+                  className="text-left rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md hover:bg-light-secondary-container/50 transition-colors flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-title text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                      {n.title}
+                    </span>
+                    <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {n.timeLabel}
+                    </span>
+                  </div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {n.body}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Anonymous Post Modal */}
+      {showNewPostModal && (
+        <div
+          className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-post-title"
+        >
+          <div className="w-full max-w-md rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 id="new-post-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                Bagikan Cerita Anonim
+              </h2>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setShowNewPostModal(false)}
+                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </div>
+            <textarea
+              rows={4}
+              value={newPostText}
+              onChange={(e) => setNewPostText(e.target.value)}
+              placeholder="Ceritakan apa yang ada di hatimu secara anonim..."
+              className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+            />
+            <button
+              type="button"
+              onClick={() => void handlePublishPost()}
+              className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg"
+            >
+              Bagikan ke Komunitas
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Report Post Modal */}
+      {reportTargetId && (
+        <div
+          className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                Laporkan Konten
+              </h2>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setReportTargetId(null)}
+                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
+              </button>
+            </div>
+            {reportSent ? (
+              <div className="flex flex-col gap-gutter-md text-center">
+                <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Terima kasih sudah menjaga keamanan komunitas. Laporanmu telah dikirim ke moderator.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReportTargetId(null)}
+                  className="w-full min-h-[44px] py-2 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary font-label text-label-lg"
+                >
+                  Selesai
+                </button>
+              </div>
+            ) : (
+              <>
+                <textarea
+                  rows={3}
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  placeholder="Jelaskan alasan pelaporan..."
+                  className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-body-md"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onReportPost(
+                      reportTargetId,
+                      reportReason.trim() || 'Konten memerlukan peninjauan moderator.'
+                    );
+                    setReportSent(true);
+                  }}
+                  className="w-full min-h-[44px] py-2 rounded-full bg-accent text-on-accent font-label text-label-lg"
+                >
+                  Kirim Laporan
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

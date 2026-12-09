@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { MOOD_OPTIONS, getMoodOption } from '../data/moodOptions';
 import { GuidedCalmSessionCard } from '../components/GuidedCalmSessionCard';
 import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
@@ -7,6 +8,7 @@ import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import type {
   AppNotification,
   CommunityPost,
+  MoodCategoryId,
   RandomSpotlightOffer,
   RandomSpotlightTarget,
   ScreenId,
@@ -25,7 +27,7 @@ interface BerandaScreenProps {
   onAddComment: (postId: string, content: string) => void;
   onCreatePost: (
     content: string,
-    options?: { imageDataUrl?: string; allowRandomSpotlight?: boolean }
+    options?: { mood?: MoodCategoryId; imageDataUrl?: string; allowRandomSpotlight?: boolean }
   ) => Promise<void>;
   onDeletePost: (postId: string) => Promise<void>;
   onReportPost: (postId: string, reason: string) => Promise<void>;
@@ -81,7 +83,10 @@ export function BerandaScreen({
 }: BerandaScreenProps) {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [showNewPostModal, setShowNewPostModal] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedMood, setSelectedMood] = useState<MoodCategoryId | 'all'>('all');
   const [newPostText, setNewPostText] = useState('');
+  const [newPostMood, setNewPostMood] = useState<MoodCategoryId>('tenang');
   const [newPostImageUrl, setNewPostImageUrl] = useState<string | undefined>(undefined);
   const [newPostAllowSpotlight, setNewPostAllowSpotlight] = useState(true);
   const [imageUploading, setImageUploading] = useState(false);
@@ -95,6 +100,17 @@ export function BerandaScreen({
   const postImageInputRef = useRef<HTMLInputElement | null>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const hasActiveFilter = selectedMood !== 'all' || normalizedQuery.length > 0;
+  const filteredPosts = posts.filter((post) => {
+    const moodMeta = getMoodOption(post.mood, post.content);
+    if (selectedMood !== 'all' && moodMeta.id !== selectedMood) return false;
+    if (normalizedQuery) {
+      const haystack = `${post.content} ${post.authorLabel} ${moodMeta.label} ${moodMeta.emoji}`.toLowerCase();
+      if (!haystack.includes(normalizedQuery)) return false;
+    }
+    return true;
+  });
 
   const handleOpenNotifs = () => {
     setShowNotifDrawer(true);
@@ -118,10 +134,12 @@ export function BerandaScreen({
     const trimmed = newPostText.trim();
     if (!trimmed) return;
     await onCreatePost(trimmed, {
+      mood: newPostMood,
       imageDataUrl: newPostImageUrl,
       allowRandomSpotlight: newPostAllowSpotlight,
     });
     setNewPostText('');
+    setNewPostMood('tenang');
     setNewPostImageUrl(undefined);
     setNewPostAllowSpotlight(true);
     setImageError(null);
@@ -288,6 +306,75 @@ export function BerandaScreen({
               </button>
             </div>
 
+            <div className="flex flex-col gap-gutter-sm">
+              <div className="relative">
+                <span
+                  className="material-symbols-outlined text-title-md text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                >
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari curhatan komunitas atau kata kunci..."
+                  aria-label="Cari curhat komunitas"
+                  className="w-full min-h-[44px] rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant pl-10 pr-10 py-2 font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Hapus pencarian curhat"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      close
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Filter curhat berdasarkan emoji atau suasana hati"
+                className="flex flex-wrap items-center gap-gutter-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={selectedMood === 'all'}
+                  onClick={() => setSelectedMood('all')}
+                  className={`min-h-[40px] px-gutter-sm py-1.5 rounded-full font-label text-label-sm whitespace-nowrap transition-colors ${
+                    selectedMood === 'all'
+                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                      : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  Semua
+                </button>
+                {MOOD_OPTIONS.map((mood) => {
+                  const isActive = selectedMood === mood.id;
+                  return (
+                    <button
+                      key={mood.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setSelectedMood((prev) => (prev === mood.id ? 'all' : mood.id))}
+                      className={`min-h-[40px] inline-flex items-center gap-1 px-gutter-sm py-1.5 rounded-full font-label text-label-sm whitespace-nowrap transition-colors ${
+                        isActive
+                          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                          : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+                      }`}
+                    >
+                      <span aria-hidden="true">{mood.emoji}</span>
+                      <span>{mood.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <RandomSpotlightBanner
               offer={spotlightOffer}
               lastFeedback={spotlightFeedback}
@@ -297,42 +384,70 @@ export function BerandaScreen({
               onNavigateToResult={(target) => onNavigate('tantangan', { tantanganTab: target })}
             />
 
-            {posts.map((post) => {
-              const showComments = activeCommentPostId === post.id;
-              const isOwnPost =
-                post.authorId === user.uid ||
-                post.authorId === 'me' ||
-                post.authorId === 'local-dreamer';
-              const canDelete = isOwnPost || user.role === 'admin';
-              const resolvedPostImage =
-                post.imageDataUrl ||
-                (post.imageKey === 'lake'
-                  ? LUNEA_IMAGES.challengeLake
-                  : post.imageKey === 'sunset'
-                  ? LUNEA_IMAGES.diarySunset
-                  : null);
-              return (
-                <article
-                  key={post.id}
-                  className="w-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
-                >
-                  <header className="flex items-center justify-between gap-gutter-sm">
-                    <div className="flex items-center gap-gutter-sm">
-                      <div className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
-                        <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
-                          person
-                        </span>
+            {filteredPosts.length === 0 ? (
+              <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
+                <span className="material-symbols-outlined text-headline-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                  {hasActiveFilter ? 'search_off' : 'forum'}
+                </span>
+                <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  {hasActiveFilter ? 'Tidak ada curhatan yang cocok' : 'Belum ada curhatan di komunitas'}
+                </p>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {hasActiveFilter
+                    ? 'Coba ganti kata kunci atau pilih kategori suasana hati yang lain.'
+                    : 'Jadilah yang pertama membagikan ceritamu secara anonim hari ini.'}
+                </p>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedMood('all');
+                    }}
+                    className="mt-1 min-h-[44px] px-gutter-lg py-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                  >
+                    Reset Filter
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredPosts.map((post) => {
+                const showComments = activeCommentPostId === post.id;
+                const postMood = getMoodOption(post.mood, post.content);
+                const isOwnPost =
+                  post.authorId === user.uid ||
+                  post.authorId === 'me' ||
+                  post.authorId === 'local-dreamer';
+                const canDelete = isOwnPost || user.role === 'admin';
+                const resolvedPostImage =
+                  post.imageDataUrl ||
+                  (post.imageKey === 'lake'
+                    ? LUNEA_IMAGES.challengeLake
+                    : post.imageKey === 'sunset'
+                    ? LUNEA_IMAGES.diarySunset
+                    : null);
+                return (
+                  <article
+                    key={post.id}
+                    className="w-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+                  >
+                    <header className="flex items-center justify-between gap-gutter-sm">
+                      <div className="flex items-center gap-gutter-sm">
+                        <div className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
+                          <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                            person
+                          </span>
+                        </div>
+                        <div>
+                          <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                            {post.authorLabel}
+                          </h3>
+                          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {post.timeLabel} · {postMood.emoji} {postMood.label}
+                            {post.isChallengeFeatured ? ' · Tantangan Harian' : ''}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                          {post.authorLabel}
-                        </h3>
-                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                          {post.timeLabel}
-                          {post.isChallengeFeatured ? ' · Tantangan Harian' : ''}
-                        </p>
-                      </div>
-                    </div>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -541,7 +656,7 @@ export function BerandaScreen({
                   )}
                 </article>
               );
-            })}
+            }))}
           </section>
         </div>
       </main>
@@ -626,6 +741,33 @@ export function BerandaScreen({
                 </span>
               </button>
             </div>
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Suasana Hati Saat Ini
+              </span>
+              <div className="flex flex-wrap gap-gutter-xs">
+                {MOOD_OPTIONS.map((mood) => {
+                  const isActive = newPostMood === mood.id;
+                  return (
+                    <button
+                      key={mood.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setNewPostMood(mood.id)}
+                      className={`min-h-[40px] inline-flex items-center gap-1.5 px-gutter-sm py-1.5 rounded-full font-label text-label-sm whitespace-nowrap transition-colors ${
+                        isActive
+                          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                          : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                      }`}
+                    >
+                      <span aria-hidden="true">{mood.emoji}</span>
+                      <span>{mood.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <textarea
               rows={4}
               value={newPostText}

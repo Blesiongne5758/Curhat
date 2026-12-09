@@ -68,6 +68,7 @@ export interface AdminAnalyticsSummary {
 
 export type RandomSpotlightTarget = 'tantangan' | 'polling';
 export type RandomSpotlightStatus = 'pending' | 'accepted' | 'rejected';
+export type MoodCategoryId = 'tenang' | 'bahagia' | 'syukur' | 'lelah' | 'cemas' | 'harapan';
 
 export interface DiaryEntry {
   id: string;
@@ -76,6 +77,7 @@ export interface DiaryEntry {
   title: string;
   content: string;
   visibility: 'pribadi' | 'publik';
+  mood?: MoodCategoryId;
   isFavorite: boolean;
   imageKey: 'sunset' | 'flowers' | 'lake' | 'none';
   imageDataUrl?: string;
@@ -101,6 +103,7 @@ export interface CommunityPost {
   authorLabel: string;
   timeLabel: string;
   content: string;
+  mood?: MoodCategoryId;
   imageKey: 'lake' | 'sunset' | 'none';
   imageDataUrl?: string;
   likesCount: number;

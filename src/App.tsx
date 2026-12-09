@@ -117,6 +117,7 @@ import type {
   KaraokePlaylist,
   KaraokeRoom,
   ModerationReport,
+  MoodCategoryId,
   PetListing,
   PodcastBroadcast,
   PodcastJoinRequest,
@@ -861,7 +862,7 @@ export default function App() {
 
   const handleCreatePost = async (
     content: string,
-    options?: { imageDataUrl?: string; allowRandomSpotlight?: boolean }
+    options?: { mood?: MoodCategoryId; imageDataUrl?: string; allowRandomSpotlight?: boolean }
   ) => {
     const trimmed = content.trim();
     if (!trimmed) return;
@@ -877,6 +878,7 @@ export default function App() {
           postAuthorLabel,
           trimmed,
           {
+            mood: options?.mood,
             imageDataUrl: options?.imageDataUrl,
             allowRandomSpotlight: allowRandom,
             randomSpotlightStatus: randomStatus,
@@ -896,6 +898,7 @@ export default function App() {
       authorLabel: postAuthorLabel,
       timeLabel: 'Baru saja',
       content: trimmed,
+      mood: options?.mood,
       imageKey: 'none',
       imageDataUrl: options?.imageDataUrl,
       likesCount: 0,
@@ -1149,6 +1152,7 @@ export default function App() {
     title: string;
     content: string;
     visibility: 'pribadi' | 'publik';
+    mood?: MoodCategoryId;
     imageDataUrl?: string;
     allowRandomSpotlight?: boolean;
   }) => {
@@ -1172,6 +1176,7 @@ export default function App() {
           content: data.content,
           visibility: data.visibility,
           isFavorite: false,
+          mood: data.mood,
           imageKey,
           imageDataUrl: data.imageDataUrl,
           allowRandomSpotlight: allowRandom,
@@ -1191,6 +1196,7 @@ export default function App() {
       content: data.content,
       visibility: data.visibility,
       isFavorite: false,
+      mood: data.mood,
       imageKey,
       imageDataUrl: data.imageDataUrl,
       allowRandomSpotlight: allowRandom,
@@ -1207,6 +1213,7 @@ export default function App() {
       title: string;
       content: string;
       visibility: 'pribadi' | 'publik';
+      mood?: MoodCategoryId;
       imageDataUrl?: string;
       allowRandomSpotlight?: boolean;
     }
@@ -1225,6 +1232,7 @@ export default function App() {
               title: data.title,
               content: data.content,
               visibility: data.visibility,
+              mood: data.mood ?? d.mood,
               imageDataUrl: data.imageDataUrl !== undefined ? data.imageDataUrl || undefined : d.imageDataUrl,
               allowRandomSpotlight:
                 data.allowRandomSpotlight !== undefined ? data.allowRandomSpotlight : d.allowRandomSpotlight,
@@ -1364,6 +1372,7 @@ export default function App() {
 
     if (params.target === 'tantangan') {
       if (params.sourceType === 'diary') {
+        const sourceDiary = diaries.find((d) => d.id === params.sourceId);
         const mappedImageKey: CommunityPost['imageKey'] =
           params.imageKey === 'lake' || params.imageKey === 'sunset' ? params.imageKey : 'none';
         let postId = `post-challenge-local-${Date.now()}`;
@@ -1374,6 +1383,7 @@ export default function App() {
               anonAuthor,
               params.content,
               {
+                mood: sourceDiary?.mood,
                 imageDataUrl: params.imageDataUrl,
                 imageKey: mappedImageKey,
                 isChallengeFeatured: true,
@@ -1394,6 +1404,7 @@ export default function App() {
           authorLabel: anonAuthor,
           timeLabel: 'Tantangan Pilihan Acak',
           content: params.content,
+          mood: sourceDiary?.mood,
           imageKey: mappedImageKey,
           imageDataUrl: params.imageDataUrl,
           likesCount: 0,

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDiaryImage } from '../data/luneaAssets';
+import { MOOD_OPTIONS, getMoodOption } from '../data/moodOptions';
 import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import { buildWsUrl, startMic16kCapture } from '../lib/liveAudioClient';
 import type {
   DiaryEntry,
+  MoodCategoryId,
   RandomSpotlightOffer,
   RandomSpotlightTarget,
   ScreenId,
@@ -22,6 +24,7 @@ interface DiaryScreenProps {
     title: string;
     content: string;
     visibility: 'pribadi' | 'publik';
+    mood?: MoodCategoryId;
     imageDataUrl?: string;
     allowRandomSpotlight?: boolean;
   }) => Promise<void>;
@@ -31,6 +34,7 @@ interface DiaryScreenProps {
       title: string;
       content: string;
       visibility: 'pribadi' | 'publik';
+      mood?: MoodCategoryId;
       imageDataUrl?: string;
       allowRandomSpotlight?: boolean;
     }
@@ -76,15 +80,19 @@ export function DiaryScreen({
   onRespondEntrySpotlight,
 }: DiaryScreenProps) {
   const [activeTab, setActiveTab] = useState<'pribadi' | 'publik' | 'favorit'>('pribadi');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedMood, setSelectedMood] = useState<MoodCategoryId | 'all'>('all');
   const [showNewModal, setShowNewModal] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<DiaryEntry | null>(null);
   const [isEditingSelected, setIsEditingSelected] = useState(false);
   const [editDraftContent, setEditDraftContent] = useState('');
   const [editDraftVis, setEditDraftVis] = useState<'pribadi' | 'publik'>('pribadi');
+  const [editDraftMood, setEditDraftMood] = useState<MoodCategoryId>('tenang');
   const [editDraftImageUrl, setEditDraftImageUrl] = useState<string | undefined>(undefined);
   const [editDraftAllowSpotlight, setEditDraftAllowSpotlight] = useState(true);
   const [newContent, setNewContent] = useState('');
   const [newVisibility, setNewVisibility] = useState<'pribadi' | 'publik'>('pribadi');
+  const [newMood, setNewMood] = useState<MoodCategoryId>('tenang');
   const [newImageUrl, setNewImageUrl] = useState<string | undefined>(undefined);
   const [newAllowSpotlight, setNewAllowSpotlight] = useState(true);
   const [imageUploading, setImageUploading] = useState(false);
@@ -244,14 +252,34 @@ export function DiaryScreen({
     }
   };
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const hasActiveFilter = selectedMood !== 'all' || normalizedQuery.length > 0;
+
   const filtered = diaries.filter((d) => {
-    if (activeTab === 'pribadi') return d.visibility === 'pribadi';
-    if (activeTab === 'publik') return d.visibility === 'publik';
-    return d.isFavorite;
+    const matchesTab =
+      activeTab === 'pribadi'
+        ? d.visibility === 'pribadi'
+        : activeTab === 'publik'
+        ? d.visibility === 'publik'
+        : d.isFavorite;
+    if (!matchesTab) return false;
+
+    const moodMeta = getMoodOption(d.mood, `${d.title} ${d.content}`);
+    if (selectedMood !== 'all' && moodMeta.id !== selectedMood) return false;
+
+    if (normalizedQuery) {
+      const haystack = `${d.title} ${d.content} ${d.authorName} ${moodMeta.label} ${moodMeta.emoji}`.toLowerCase();
+      if (!haystack.includes(normalizedQuery)) return false;
+    }
+
+    return true;
   });
 
   const featuredEntry = filtered.find((d) => d.imageDataUrl || d.imageKey === 'sunset') || filtered[0];
   const secondaryEntries = filtered.filter((d) => d.id !== featuredEntry?.id);
+  const featuredMood = featuredEntry
+    ? getMoodOption(featuredEntry.mood, `${featuredEntry.title} ${featuredEntry.content}`)
+    : null;
 
   const handleSave = async () => {
     stopLiveDictation();
@@ -262,10 +290,12 @@ export function DiaryScreen({
       title: firstSentence,
       content: trimmed,
       visibility: newVisibility,
+      mood: newMood,
       imageDataUrl: newImageUrl,
       allowRandomSpotlight: newAllowSpotlight,
     });
     setNewContent('');
+    setNewMood('tenang');
     setNewImageUrl(undefined);
     setNewAllowSpotlight(true);
     setImageError(null);
@@ -358,17 +388,101 @@ export function DiaryScreen({
           })}
         </div>
 
+        {/* Search & Mood Category Filter */}
+        <section aria-label="Pencarian dan Filter Suasana Hati" className="flex flex-col gap-gutter-sm">
+          <div className="relative max-w-xl">
+            <span
+              className="material-symbols-outlined text-title-md text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            >
+              search
+            </span>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari judul, isi catatan, atau suasana hati..."
+              aria-label="Cari catatan diary"
+              className="w-full min-h-[44px] rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant pl-10 pr-10 py-2 font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Hapus pencarian"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Filter kategori emoji dan suasana hati"
+            className="flex flex-wrap items-center gap-gutter-xs"
+          >
+            <button
+              type="button"
+              aria-pressed={selectedMood === 'all'}
+              onClick={() => setSelectedMood('all')}
+              className={`min-h-[40px] px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors ${
+                selectedMood === 'all'
+                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              Semua Mood
+            </button>
+            {MOOD_OPTIONS.map((mood) => {
+              const isActive = selectedMood === mood.id;
+              return (
+                <button
+                  key={mood.id}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => setSelectedMood((prev) => (prev === mood.id ? 'all' : mood.id))}
+                  className={`min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors ${
+                    isActive
+                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                      : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  <span aria-hidden="true">{mood.emoji}</span>
+                  <span>{mood.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         {filtered.length === 0 ? (
           <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
             <span className="material-symbols-outlined text-headline-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
-              menu_book
+              {hasActiveFilter ? 'search_off' : 'menu_book'}
             </span>
             <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-              Belum ada catatan di kategori ini
+              {hasActiveFilter ? 'Tidak ada diary yang cocok' : 'Belum ada catatan di kategori ini'}
             </p>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Mulai tulis atau rekam suaramu hari ini untuk menyimpannya dengan aman di sini.
+              {hasActiveFilter
+                ? 'Coba ubah kata kunci pencarian atau pilih kategori suasana hati lainnya.'
+                : 'Mulai tulis atau rekam suaramu hari ini untuk menyimpannya dengan aman di sini.'}
             </p>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedMood('all');
+                }}
+                className="mt-1 min-h-[44px] px-gutter-lg py-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+              >
+                Reset Filter
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
@@ -395,6 +509,7 @@ export function DiaryScreen({
                   </button>
                   <div className="flex items-center justify-between pt-gutter-xs gap-2">
                     <span className="font-body text-body-sm text-white/90 tabular-nums">
+                      {featuredMood ? `${featuredMood.emoji} ${featuredMood.label} · ` : ''}
                       {featuredEntry.dateLabel}
                       {featuredEntry.randomSpotlightStatus === 'accepted'
                         ? ' · Tampil di Komunitas'
@@ -470,6 +585,7 @@ export function DiaryScreen({
             <div className="lg:col-span-6 flex flex-col gap-gutter-md">
               {secondaryEntries.map((entry) => {
                 const imgUrl = entry.imageDataUrl || getDiaryImage(entry.imageKey);
+                const entryMood = getMoodOption(entry.mood, `${entry.title} ${entry.content}`);
                 return (
                   <article
                     key={entry.id}
@@ -500,7 +616,7 @@ export function DiaryScreen({
                             {entry.title}
                           </h2>
                           <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                            {entry.dateLabel}
+                            {entryMood.emoji} {entryMood.label} · {entry.dateLabel}
                             {entry.randomSpotlightStatus === 'accepted'
                               ? ' · Disetujui Komunitas'
                               : entry.randomSpotlightStatus === 'rejected'
@@ -634,6 +750,33 @@ export function DiaryScreen({
                   {vis === 'pribadi' ? 'Pribadi' : 'Publik'}
                 </button>
               ))}
+            </div>
+
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Suasana Hati
+              </span>
+              <div className="flex flex-wrap gap-gutter-xs">
+                {MOOD_OPTIONS.map((mood) => {
+                  const isActive = newMood === mood.id;
+                  return (
+                    <button
+                      key={mood.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setNewMood(mood.id)}
+                      className={`min-h-[40px] inline-flex items-center gap-1.5 px-gutter-sm py-1.5 rounded-full font-label text-label-sm whitespace-nowrap transition-colors ${
+                        isActive
+                          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                          : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                      }`}
+                    >
+                      <span aria-hidden="true">{mood.emoji}</span>
+                      <span>{mood.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Voice-to-Diary & Photo Upload Controls */}
@@ -782,7 +925,13 @@ export function DiaryScreen({
           <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between gap-2">
               <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                {selectedEntry.dateLabel} · {selectedEntry.visibility === 'pribadi' ? 'Pribadi' : 'Publik'} · {selectedEntry.authorName}
+                {(() => {
+                  const selectedMoodMeta = getMoodOption(
+                    selectedEntry.mood,
+                    `${selectedEntry.title} ${selectedEntry.content}`
+                  );
+                  return `${selectedMoodMeta.emoji} ${selectedMoodMeta.label} · ${selectedEntry.dateLabel} · ${selectedEntry.visibility === 'pribadi' ? 'Pribadi' : 'Publik'} · ${selectedEntry.authorName}`;
+                })()}
               </span>
               <button
                 type="button"
@@ -817,6 +966,33 @@ export function DiaryScreen({
                       {vis === 'pribadi' ? 'Pribadi' : 'Publik'}
                     </button>
                   ))}
+                </div>
+
+                <div className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Suasana Hati
+                  </span>
+                  <div className="flex flex-wrap gap-gutter-xs">
+                    {MOOD_OPTIONS.map((mood) => {
+                      const isActive = editDraftMood === mood.id;
+                      return (
+                        <button
+                          key={mood.id}
+                          type="button"
+                          aria-pressed={isActive}
+                          onClick={() => setEditDraftMood(mood.id)}
+                          className={`min-h-[40px] inline-flex items-center gap-1.5 px-gutter-sm py-1.5 rounded-full font-label text-label-sm whitespace-nowrap transition-colors ${
+                            isActive
+                              ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                              : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                          }`}
+                        >
+                          <span aria-hidden="true">{mood.emoji}</span>
+                          <span>{mood.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
@@ -900,6 +1076,7 @@ export function DiaryScreen({
                         title: firstLine,
                         content: trimmed,
                         visibility: editDraftVis,
+                        mood: editDraftMood,
                         imageDataUrl: editDraftImageUrl,
                         allowRandomSpotlight: editDraftAllowSpotlight,
                       });
@@ -908,6 +1085,7 @@ export function DiaryScreen({
                         title: firstLine,
                         content: trimmed,
                         visibility: editDraftVis,
+                        mood: editDraftMood,
                         imageDataUrl: editDraftImageUrl || undefined,
                         allowRandomSpotlight: editDraftAllowSpotlight,
                       });
@@ -1006,6 +1184,9 @@ export function DiaryScreen({
                         onClick={() => {
                           setEditDraftContent(selectedEntry.content);
                           setEditDraftVis(selectedEntry.visibility);
+                          setEditDraftMood(
+                            getMoodOption(selectedEntry.mood, `${selectedEntry.title} ${selectedEntry.content}`).id
+                          );
                           setEditDraftImageUrl(selectedEntry.imageDataUrl);
                           setEditDraftAllowSpotlight(selectedEntry.allowRandomSpotlight !== false);
                           setIsEditingSelected(true);

@@ -89,12 +89,13 @@ service cloud.firestore {
 
     function isValidDiaryEntry(data) {
       return data.keys().hasAll(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'dateLabel', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'dateLabel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'visibility', 'mood', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'dateLabel', 'createdAt', 'updatedAt'])
         && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
         && data.visibility in ['pribadi', 'publik']
+        && (!('mood' in data) || data.mood in ['tenang', 'bahagia', 'syukur', 'lelah', 'cemas', 'harapan'])
         && data.isFavorite is bool
         && data.imageKey in ['sunset', 'flowers', 'lake', 'none']
         && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
@@ -108,10 +109,11 @@ service cloud.firestore {
 
     function isValidCommunityPost(data) {
       return data.keys().hasAll(['authorId', 'authorLabel', 'content', 'imageKey', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorLabel', 'content', 'imageKey', 'imageDataUrl', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'sourceDiaryId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorLabel', 'content', 'mood', 'imageKey', 'imageDataUrl', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'sourceDiaryId', 'createdAt', 'updatedAt'])
         && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.authorLabel is string && data.authorLabel.size() >= 1 && data.authorLabel.size() <= 40
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 1000
+        && (!('mood' in data) || data.mood in ['tenang', 'bahagia', 'syukur', 'lelah', 'cemas', 'harapan'])
         && data.imageKey in ['lake', 'sunset', 'none']
         && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
         && data.likesCount is number && data.likesCount >= 0
@@ -387,7 +389,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().authorId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'visibility', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'visibility', 'mood', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
           )
         );
       allow delete: if isValidId(diaryId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
@@ -415,7 +417,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().authorId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'imageDataUrl', 'isChallengeFeatured', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'mood', 'imageDataUrl', 'isChallengeFeatured', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])

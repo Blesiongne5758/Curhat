@@ -170,6 +170,10 @@
           "type": "string",
           "enum": ["pribadi", "publik"]
         },
+        "mood": {
+          "type": "string",
+          "enum": ["tenang", "bahagia", "syukur", "lelah", "cemas", "harapan"]
+        },
         "isFavorite": {
           "type": "boolean"
         },
@@ -228,6 +232,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1000
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["tenang", "bahagia", "syukur", "lelah", "cemas", "harapan"]
         },
         "imageKey": {
           "type": "string",

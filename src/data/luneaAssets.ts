@@ -112,6 +112,7 @@ export const INITIAL_DIARIES: DiaryEntry[] = [
     content:
       'Hari ini aku belajar untuk lebih menghargai diri sendiri, memberi jeda saat lelah, dan tidak terlalu keras pada langkah-langkah kecilku.',
     visibility: 'pribadi',
+    mood: 'tenang',
     isFavorite: false,
     imageKey: 'sunset',
     dateLabel: '15 Des 2026',
@@ -125,6 +126,7 @@ export const INITIAL_DIARIES: DiaryEntry[] = [
     content:
       'Meskipun hari ini terasa lambat, aku berhasil menyelesaikan satu hal yang sempat kutunda. Itu sudah cukup berarti.',
     visibility: 'pribadi',
+    mood: 'harapan',
     isFavorite: true,
     imageKey: 'flowers',
     dateLabel: '3 Des 2026',
@@ -138,6 +140,7 @@ export const INITIAL_DIARIES: DiaryEntry[] = [
     content:
       'Terima kasih sudah bertahan melewati minggu yang berat. Semoga besok pagi terasa lebih ringan.',
     visibility: 'publik',
+    mood: 'syukur',
     isFavorite: false,
     imageKey: 'lake',
     dateLabel: '8 Des 2026',
@@ -152,6 +155,7 @@ export const INITIAL_POSTS: CommunityPost[] = [
     authorLabel: 'Anonim',
     timeLabel: '2 jam lalu',
     content: 'Kadang aku merasa lelah menghadapi ekspektasi orang lain...',
+    mood: 'lelah',
     imageKey: 'none',
     likesCount: 842,
     commentsCount: 2,
@@ -184,6 +188,7 @@ export const INITIAL_POSTS: CommunityPost[] = [
     authorLabel: 'Anonim',
     timeLabel: '1 jam lalu',
     content: 'Aku merasa gagal... Apa yang harus aku lakukan?',
+    mood: 'cemas',
     imageKey: 'lake',
     likesCount: 318,
     commentsCount: 1,

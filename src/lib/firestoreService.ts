@@ -18,6 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, BOOTSTRAP_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { isValidMoodId } from '../data/moodOptions';
 import type {
   AdminUserEntry,
   AdoptionRequest,
@@ -32,6 +33,7 @@ import type {
   KaraokePlaylist,
   KaraokeRoom,
   ModerationReport,
+  MoodCategoryId,
   PetListing,
   PodcastBroadcast,
   PodcastJoinRequest,
@@ -404,6 +406,7 @@ export async function loadUserAndPublicDiariesFromFirestore(uid: string): Promis
         content: String(data.content || ''),
         visibility: data.visibility === 'publik' ? 'publik' : 'pribadi',
         isFavorite: Boolean(data.isFavorite),
+        mood: isValidMoodId(data.mood) ? data.mood : undefined,
         imageKey: (data.imageKey as DiaryEntry['imageKey']) || 'none',
         imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
         allowRandomSpotlight: data.allowRandomSpotlight !== false,
@@ -451,6 +454,9 @@ export async function createDiaryInFirestore(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (isValidMoodId(entry.mood)) {
+      payload.mood = entry.mood;
+    }
     if (entry.imageDataUrl && entry.imageDataUrl.length <= 300_000) {
       payload.imageDataUrl = entry.imageDataUrl;
     }
@@ -470,6 +476,7 @@ export async function updateDiaryInFirestore(
     title: string;
     content: string;
     visibility: 'pribadi' | 'publik';
+    mood?: MoodCategoryId;
     imageDataUrl?: string;
     allowRandomSpotlight?: boolean;
     randomSpotlightStatus?: 'pending' | 'accepted' | 'rejected';
@@ -484,6 +491,9 @@ export async function updateDiaryInFirestore(
       visibility: updates.visibility,
       updatedAt: serverTimestamp(),
     };
+    if (isValidMoodId(updates.mood)) {
+      payload.mood = updates.mood;
+    }
     if (updates.imageDataUrl !== undefined) {
       payload.imageDataUrl = updates.imageDataUrl.slice(0, 300_000);
     }
@@ -593,6 +603,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
           authorLabel: String(data.authorLabel || 'Anonim'),
           timeLabel: 'Tersimpan',
           content: String(data.content || ''),
+          mood: isValidMoodId(data.mood) ? data.mood : undefined,
           imageKey: (data.imageKey as CommunityPost['imageKey']) || 'none',
           imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
           likesCount: Number(data.likesCount ?? 0),
@@ -721,6 +732,7 @@ export async function createCommunityPostInFirestore(
   authorLabel: string,
   content: string,
   options?: {
+    mood?: MoodCategoryId;
     imageDataUrl?: string;
     imageKey?: CommunityPost['imageKey'];
     isChallengeFeatured?: boolean;
@@ -747,6 +759,9 @@ export async function createCommunityPostInFirestore(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (isValidMoodId(options?.mood)) {
+      payload.mood = options.mood;
+    }
     if (options?.imageDataUrl && options.imageDataUrl.length <= 300_000) {
       payload.imageDataUrl = options.imageDataUrl;
     }

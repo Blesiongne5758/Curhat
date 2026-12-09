@@ -27,10 +27,15 @@ import type {
   CommunityPost,
   DiaryEntry,
   EloraMessage,
+  KaraokeDuetRequest,
+  KaraokeDuetRequestStatus,
   KaraokePlaylist,
+  KaraokeRoom,
   ModerationReport,
   PetListing,
   PodcastBroadcast,
+  PodcastJoinRequest,
+  PodcastJoinRequestStatus,
   PodcastMessage,
   PostComment,
   UserProfile,
@@ -64,6 +69,8 @@ function isLocalSeedId(id: string): boolean {
     id.startsWith('kar-3') ||
     id.startsWith('kar-4') ||
     id.startsWith('kar-pub') ||
+    id.startsWith('kar-room-') ||
+    id.startsWith('kdr-') ||
     id.startsWith('rep-1') ||
     id.startsWith('rep-2') ||
     id.includes('-local-')
@@ -139,6 +146,9 @@ export async function ensureUserProfileInFirestore(
           isCloudSynced: true,
           notifDaily,
           notifCommunity,
+          podcastAlias: typeof data.podcastAlias === 'string' ? data.podcastAlias : '',
+          karaokeAlias: typeof data.karaokeAlias === 'string' ? data.karaokeAlias : '',
+          postAlias: typeof data.postAlias === 'string' ? data.postAlias : '',
         };
       }
 
@@ -157,6 +167,9 @@ export async function ensureUserProfileInFirestore(
         isCloudSynced: true,
         notifDaily,
         notifCommunity,
+        podcastAlias: typeof data.podcastAlias === 'string' ? data.podcastAlias : '',
+        karaokeAlias: typeof data.karaokeAlias === 'string' ? data.karaokeAlias : '',
+        postAlias: typeof data.postAlias === 'string' ? data.postAlias : '',
       };
     }
 
@@ -211,7 +224,20 @@ export async function ensureUserProfileInFirestore(
 
 export async function updateUserProfileInFirestore(
   uid: string,
-  updates: Partial<Pick<UserProfile, 'username' | 'displayName' | 'bio' | 'avatarId' | 'kindnessPoints' | 'postsCount'>>
+  updates: Partial<
+    Pick<
+      UserProfile,
+      | 'username'
+      | 'displayName'
+      | 'bio'
+      | 'avatarId'
+      | 'kindnessPoints'
+      | 'postsCount'
+      | 'podcastAlias'
+      | 'karaokeAlias'
+      | 'postAlias'
+    >
+  >
 ): Promise<void> {
   if (!auth.currentUser || !isValidDocId(uid)) return;
   const path = `users/${uid}`;
@@ -223,9 +249,30 @@ export async function updateUserProfileInFirestore(
     if (updates.avatarId !== undefined) payload.avatarId = updates.avatarId;
     if (updates.kindnessPoints !== undefined) payload.kindnessPoints = Math.max(0, Math.min(1000000, updates.kindnessPoints));
     if (updates.postsCount !== undefined) payload.postsCount = Math.max(0, updates.postsCount);
+    if (updates.podcastAlias !== undefined) payload.podcastAlias = updates.podcastAlias.trim().slice(0, 40);
+    if (updates.karaokeAlias !== undefined) payload.karaokeAlias = updates.karaokeAlias.trim().slice(0, 40);
+    if (updates.postAlias !== undefined) payload.postAlias = updates.postAlias.trim().slice(0, 40);
     await updateDoc(doc(db, 'users', uid), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserPresenceInFirestore(
+  uid: string,
+  isOnline: boolean,
+  currentScreen: string
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(uid)) return;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      isOnline: Boolean(isOnline),
+      currentScreen: currentScreen.slice(0, 32),
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking presence update
   }
 }
 
@@ -258,14 +305,28 @@ export async function loadAdminUsersFromFirestore(): Promise<AdminUserEntry[]> {
   const path = 'users';
   try {
     const snap = await getDocs(query(collection(db, 'users'), limit(30)));
+    const now = Date.now();
     return snap.docs.map((d) => {
       const data = d.data();
+      const lastSeenMs = data.lastSeenAt?.toMillis?.() || data.updatedAt?.toMillis?.() || 0;
+      const recentlySeen = lastSeenMs > 0 && now - lastSeenMs <= 120_000;
+      const isOnline = Boolean(data.isOnline) && recentlySeen;
       return {
         uid: d.id,
         displayName: String(data.displayName || 'Dreamer'),
         username: String(data.username || 'dreamer'),
         points: Number(data.kindnessPoints ?? 0),
         status: data.role === 'admin' ? 'Admin' : 'Aktif',
+        isOnline,
+        currentScreen: typeof data.currentScreen === 'string' ? data.currentScreen : undefined,
+        lastSeenLabel: lastSeenMs
+          ? isOnline
+            ? 'Online sekarang'
+            : new Date(lastSeenMs).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+          : 'Tersimpan',
+        podcastAlias: typeof data.podcastAlias === 'string' ? data.podcastAlias : undefined,
+        karaokeAlias: typeof data.karaokeAlias === 'string' ? data.karaokeAlias : undefined,
+        postAlias: typeof data.postAlias === 'string' ? data.postAlias : undefined,
       };
     });
   } catch (err) {
@@ -344,6 +405,16 @@ export async function loadUserAndPublicDiariesFromFirestore(uid: string): Promis
         visibility: data.visibility === 'publik' ? 'publik' : 'pribadi',
         isFavorite: Boolean(data.isFavorite),
         imageKey: (data.imageKey as DiaryEntry['imageKey']) || 'none',
+        imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
+        allowRandomSpotlight: data.allowRandomSpotlight !== false,
+        randomSpotlightStatus:
+          data.randomSpotlightStatus === 'accepted' || data.randomSpotlightStatus === 'rejected'
+            ? data.randomSpotlightStatus
+            : 'pending',
+        spotlightTarget:
+          data.spotlightTarget === 'tantangan' || data.spotlightTarget === 'polling'
+            ? data.spotlightTarget
+            : undefined,
         dateLabel: String(data.dateLabel || 'Hari ini'),
         createdAtMs: data.createdAt?.toMillis?.() || Date.now(),
       };
@@ -366,7 +437,7 @@ export async function createDiaryInFirestore(
 ): Promise<string> {
   const path = 'diaries';
   try {
-    const docRef = await addDoc(collection(db, 'diaries'), {
+    const payload: Record<string, unknown> = {
       authorId: entry.authorId,
       authorName: entry.authorName.trim().slice(0, 60) || 'Dreamer',
       title: entry.title.trim().slice(0, 200) || 'Catatan Baru',
@@ -374,10 +445,19 @@ export async function createDiaryInFirestore(
       visibility: entry.visibility,
       isFavorite: Boolean(entry.isFavorite),
       imageKey: entry.imageKey,
+      allowRandomSpotlight: entry.allowRandomSpotlight !== false,
+      randomSpotlightStatus: entry.randomSpotlightStatus || 'pending',
       dateLabel: entry.dateLabel.slice(0, 32),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (entry.imageDataUrl && entry.imageDataUrl.length <= 300_000) {
+      payload.imageDataUrl = entry.imageDataUrl;
+    }
+    if (entry.spotlightTarget) {
+      payload.spotlightTarget = entry.spotlightTarget;
+    }
+    const docRef = await addDoc(collection(db, 'diaries'), payload);
     return docRef.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -386,17 +466,59 @@ export async function createDiaryInFirestore(
 
 export async function updateDiaryInFirestore(
   diaryId: string,
-  updates: { title: string; content: string; visibility: 'pribadi' | 'publik' }
+  updates: {
+    title: string;
+    content: string;
+    visibility: 'pribadi' | 'publik';
+    imageDataUrl?: string;
+    allowRandomSpotlight?: boolean;
+    randomSpotlightStatus?: 'pending' | 'accepted' | 'rejected';
+  }
 ): Promise<void> {
   if (!auth.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
   const path = `diaries/${diaryId}`;
   try {
-    await updateDoc(doc(db, 'diaries', diaryId), {
+    const payload: Record<string, unknown> = {
       title: updates.title.trim().slice(0, 200) || 'Catatan',
       content: updates.content.trim().slice(0, 2000) || '...',
       visibility: updates.visibility,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (updates.imageDataUrl !== undefined) {
+      payload.imageDataUrl = updates.imageDataUrl.slice(0, 300_000);
+    }
+    if (updates.allowRandomSpotlight !== undefined) {
+      payload.allowRandomSpotlight = updates.allowRandomSpotlight;
+    }
+    if (updates.randomSpotlightStatus !== undefined) {
+      payload.randomSpotlightStatus = updates.randomSpotlightStatus;
+    }
+    await updateDoc(doc(db, 'diaries', diaryId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDiarySpotlightInFirestore(
+  diaryId: string,
+  updates: {
+    allowRandomSpotlight: boolean;
+    randomSpotlightStatus: 'pending' | 'accepted' | 'rejected';
+    spotlightTarget?: 'tantangan' | 'polling';
+  }
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
+  const path = `diaries/${diaryId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      allowRandomSpotlight: updates.allowRandomSpotlight,
+      randomSpotlightStatus: updates.randomSpotlightStatus,
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.spotlightTarget) {
+      payload.spotlightTarget = updates.spotlightTarget;
+    }
+    await updateDoc(doc(db, 'diaries', diaryId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -472,10 +594,21 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
           timeLabel: 'Tersimpan',
           content: String(data.content || ''),
           imageKey: (data.imageKey as CommunityPost['imageKey']) || 'none',
+          imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
           likesCount: Number(data.likesCount ?? 0),
           commentsCount: Number(data.commentsCount ?? comments.length),
           isChallengeFeatured: Boolean(data.isChallengeFeatured),
           pointsReward: Number(data.pointsReward ?? 10),
+          allowRandomSpotlight: data.allowRandomSpotlight !== false,
+          randomSpotlightStatus:
+            data.randomSpotlightStatus === 'accepted' || data.randomSpotlightStatus === 'rejected'
+              ? data.randomSpotlightStatus
+              : 'pending',
+          spotlightTarget:
+            data.spotlightTarget === 'tantangan' || data.spotlightTarget === 'polling'
+              ? data.spotlightTarget
+              : undefined,
+          sourceDiaryId: typeof data.sourceDiaryId === 'string' ? data.sourceDiaryId : undefined,
           comments,
         };
       })
@@ -513,12 +646,19 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         hostId: String(data.hostId),
         hostName: String(data.hostName),
         title: String(data.title),
+        theme: typeof data.theme === 'string' ? data.theme : undefined,
         category: String(data.category),
         durationLabel: String(data.durationLabel),
         scheduleLabel: String(data.scheduleLabel),
         listenersCount: Number(data.listenersCount ?? 0),
         isLive: Boolean(data.isLive),
         isMine: data.hostId === uid,
+        maxGuests: typeof data.maxGuests === 'number' ? data.maxGuests : 3,
+        allowGuestRequests: data.allowGuestRequests !== false,
+        invitedGuests: Array.isArray(data.invitedGuests)
+          ? data.invitedGuests.map((g: unknown) => String(g))
+          : [],
+        linkedPlaylistId: typeof data.linkedPlaylistId === 'string' ? data.linkedPlaylistId : undefined,
         imageKey: (data.imageKey as PodcastBroadcast['imageKey']) || 'studio',
       };
     });
@@ -579,25 +719,80 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
 export async function createCommunityPostInFirestore(
   authorId: string,
   authorLabel: string,
-  content: string
+  content: string,
+  options?: {
+    imageDataUrl?: string;
+    imageKey?: CommunityPost['imageKey'];
+    isChallengeFeatured?: boolean;
+    pointsReward?: number;
+    allowRandomSpotlight?: boolean;
+    randomSpotlightStatus?: 'pending' | 'accepted' | 'rejected';
+    spotlightTarget?: 'tantangan' | 'polling';
+    sourceDiaryId?: string;
+  }
 ): Promise<string> {
   const path = 'communityPosts';
   try {
-    const ref = await addDoc(collection(db, 'communityPosts'), {
+    const payload: Record<string, unknown> = {
       authorId,
       authorLabel: authorLabel.trim().slice(0, 40) || 'Anonim',
       content: content.trim().slice(0, 1000),
-      imageKey: 'none',
+      imageKey: options?.imageKey || 'none',
       likesCount: 0,
       commentsCount: 0,
-      isChallengeFeatured: false,
-      pointsReward: 10,
+      isChallengeFeatured: Boolean(options?.isChallengeFeatured),
+      pointsReward: options?.pointsReward ?? (options?.isChallengeFeatured ? 15 : 10),
+      allowRandomSpotlight: options?.allowRandomSpotlight !== false,
+      randomSpotlightStatus: options?.randomSpotlightStatus || 'pending',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (options?.imageDataUrl && options.imageDataUrl.length <= 300_000) {
+      payload.imageDataUrl = options.imageDataUrl;
+    }
+    if (options?.spotlightTarget) {
+      payload.spotlightTarget = options.spotlightTarget;
+    }
+    if (options?.sourceDiaryId && isValidDocId(options.sourceDiaryId)) {
+      payload.sourceDiaryId = options.sourceDiaryId;
+    }
+    const ref = await addDoc(collection(db, 'communityPosts'), payload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCommunityPostSpotlightInFirestore(
+  postId: string,
+  updates: {
+    allowRandomSpotlight?: boolean;
+    randomSpotlightStatus?: 'pending' | 'accepted' | 'rejected';
+    spotlightTarget?: 'tantangan' | 'polling';
+    isChallengeFeatured?: boolean;
+  }
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
+  const path = `communityPosts/${postId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.allowRandomSpotlight !== undefined) {
+      payload.allowRandomSpotlight = updates.allowRandomSpotlight;
+    }
+    if (updates.randomSpotlightStatus !== undefined) {
+      payload.randomSpotlightStatus = updates.randomSpotlightStatus;
+    }
+    if (updates.spotlightTarget !== undefined) {
+      payload.spotlightTarget = updates.spotlightTarget;
+    }
+    if (updates.isChallengeFeatured !== undefined) {
+      payload.isChallengeFeatured = updates.isChallengeFeatured;
+    }
+    await updateDoc(doc(db, 'communityPosts', postId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -680,12 +875,13 @@ export async function deleteCommunityPostInFirestore(postId: string): Promise<vo
 
 export async function loadCommunityPollFromFirestore(uid: string): Promise<CommunityPoll | null> {
   if (!auth.currentUser) return null;
-  const pollId = 'poll-daily-1';
-  const path = `communityPolls/${pollId}`;
+  const path = 'communityPolls';
   try {
-    const pollSnap = await getDoc(doc(db, 'communityPolls', pollId));
-    if (!pollSnap.exists()) return null;
-    const data = pollSnap.data();
+    const snap = await getDocs(query(collection(db, 'communityPolls'), orderBy('updatedAt', 'desc'), limit(1)));
+    const pollDoc = snap.docs[0];
+    if (!pollDoc) return null;
+    const pollId = pollDoc.id;
+    const data = pollDoc.data();
 
     let votedOptionId: 'a' | 'b' | 'c' | null = null;
     try {
@@ -700,6 +896,9 @@ export async function loadCommunityPollFromFirestore(uid: string): Promise<Commu
 
     return {
       id: pollId,
+      authorId: typeof data.authorId === 'string' ? data.authorId : undefined,
+      sourceLabel: typeof data.sourceLabel === 'string' ? data.sourceLabel : undefined,
+      imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
       question: String(data.question),
       options: [
         { id: 'a', label: String(data.labelA), votes: Number(data.votesA ?? 0) },
@@ -710,6 +909,49 @@ export async function loadCommunityPollFromFirestore(uid: string): Promise<Commu
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function createCommunityPollInFirestore(params: {
+  authorId: string;
+  sourceLabel: string;
+  imageDataUrl?: string;
+  question: string;
+  labelA: string;
+  labelB: string;
+  labelC: string;
+}): Promise<string> {
+  const path = 'communityPolls';
+  try {
+    const payload: Record<string, unknown> = {
+      authorId: params.authorId,
+      sourceLabel: params.sourceLabel.trim().slice(0, 80) || 'Jejak Pendapat Komunitas',
+      question: params.question.trim().slice(0, 240),
+      labelA: params.labelA.trim().slice(0, 120),
+      labelB: params.labelB.trim().slice(0, 120),
+      labelC: params.labelC.trim().slice(0, 120),
+      votesA: 0,
+      votesB: 0,
+      votesC: 0,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.imageDataUrl && params.imageDataUrl.length <= 300_000) {
+      payload.imageDataUrl = params.imageDataUrl;
+    }
+    const ref = await addDoc(collection(db, 'communityPolls'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCommunityPollInFirestore(pollId: string): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(pollId) || pollId === 'poll-daily-1' || isLocalSeedId(pollId)) return;
+  const path = `communityPolls/${pollId}`;
+  try {
+    await deleteDoc(doc(db, 'communityPolls', pollId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
@@ -888,7 +1130,7 @@ export async function createPodcastInFirestore(
 ): Promise<string> {
   const path = 'podcasts';
   try {
-    const ref = await addDoc(collection(db, 'podcasts'), {
+    const payload: Record<string, unknown> = {
       hostId: pod.hostId,
       hostName: pod.hostName.trim().slice(0, 60) || 'Dreamer',
       title: pod.title.trim().slice(0, 140),
@@ -900,7 +1142,26 @@ export async function createPodcastInFirestore(
       imageKey: pod.imageKey,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (pod.theme && pod.theme.trim()) {
+      payload.theme = pod.theme.trim().slice(0, 60);
+    }
+    if (typeof pod.maxGuests === 'number') {
+      payload.maxGuests = Math.max(0, Math.min(8, Math.round(pod.maxGuests)));
+    }
+    if (typeof pod.allowGuestRequests === 'boolean') {
+      payload.allowGuestRequests = pod.allowGuestRequests;
+    }
+    if (Array.isArray(pod.invitedGuests) && pod.invitedGuests.length > 0) {
+      payload.invitedGuests = pod.invitedGuests
+        .map((g) => g.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 8);
+    }
+    if (pod.linkedPlaylistId && isValidDocId(pod.linkedPlaylistId)) {
+      payload.linkedPlaylistId = pod.linkedPlaylistId;
+    }
+    const ref = await addDoc(collection(db, 'podcasts'), payload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -921,6 +1182,50 @@ export async function togglePodcastLiveInFirestore(podcastId: string, isLive: bo
   }
 }
 
+export async function updatePodcastSettingsInFirestore(
+  podcastId: string,
+  updates: {
+    title?: string;
+    theme?: string;
+    maxGuests?: number;
+    allowGuestRequests?: boolean;
+    invitedGuests?: string[];
+    linkedPlaylistId?: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
+  const path = `podcasts/${podcastId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.title === 'string' && updates.title.trim()) {
+      payload.title = updates.title.trim().slice(0, 140);
+    }
+    if (typeof updates.theme === 'string' && updates.theme.trim()) {
+      payload.theme = updates.theme.trim().slice(0, 60);
+    }
+    if (typeof updates.maxGuests === 'number') {
+      payload.maxGuests = Math.max(0, Math.min(8, Math.round(updates.maxGuests)));
+    }
+    if (typeof updates.allowGuestRequests === 'boolean') {
+      payload.allowGuestRequests = updates.allowGuestRequests;
+    }
+    if (Array.isArray(updates.invitedGuests)) {
+      payload.invitedGuests = updates.invitedGuests
+        .map((g) => g.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 8);
+    }
+    if (updates.linkedPlaylistId && isValidDocId(updates.linkedPlaylistId)) {
+      payload.linkedPlaylistId = updates.linkedPlaylistId;
+    }
+    await updateDoc(doc(db, 'podcasts', podcastId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function deletePodcastInFirestore(podcastId: string): Promise<void> {
   if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
   const path = `podcasts/${podcastId}`;
@@ -929,6 +1234,49 @@ export async function deletePodcastInFirestore(podcastId: string): Promise<void>
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
+}
+
+export function subscribeToPodcasts(
+  uid: string,
+  onPodcasts: (items: PodcastBroadcast[]) => void
+): Unsubscribe {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+  const path = 'podcasts';
+  const q = query(collection(db, 'podcasts'), orderBy('createdAt', 'desc'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: PodcastBroadcast[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          hostId: String(data.hostId),
+          hostName: String(data.hostName || 'Dreamer'),
+          title: String(data.title || 'Siaran Lunea'),
+          theme: typeof data.theme === 'string' ? data.theme : undefined,
+          category: String(data.category || 'Komunitas'),
+          durationLabel: String(data.durationLabel || '30 mnt'),
+          scheduleLabel: String(data.scheduleLabel || 'Terjadwal'),
+          listenersCount: Number(data.listenersCount ?? 0),
+          isLive: Boolean(data.isLive),
+          isMine: data.hostId === uid,
+          maxGuests: typeof data.maxGuests === 'number' ? data.maxGuests : 3,
+          allowGuestRequests: data.allowGuestRequests !== false,
+          invitedGuests: Array.isArray(data.invitedGuests)
+            ? data.invitedGuests.map((g: unknown) => String(g))
+            : [],
+          linkedPlaylistId: typeof data.linkedPlaylistId === 'string' ? data.linkedPlaylistId : undefined,
+          imageKey: (data.imageKey as PodcastBroadcast['imageKey']) || 'studio',
+        };
+      });
+      onPodcasts(items);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
 }
 
 export function subscribeToPodcastMessages(
@@ -981,6 +1329,168 @@ export async function sendPodcastMessageInFirestore(msg: Omit<PodcastMessage, 'i
   }
 }
 
+export function subscribeToPodcastJoinRequests(
+  podcastId: string,
+  uid: string,
+  isHostOrAdmin: boolean,
+  onRequests: (requests: PodcastJoinRequest[]) => void,
+  hostIdForRoom?: string
+): Unsubscribe {
+  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) {
+    return () => {};
+  }
+  const path = `podcasts/${podcastId}/joinRequests`;
+  const colRef = collection(db, 'podcasts', podcastId, 'joinRequests');
+
+  const mapDoc = (d: { id: string; data: () => Record<string, unknown> }): PodcastJoinRequest => {
+    const data = d.data();
+    const createdAtMs = (data.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() || Date.now();
+    return {
+      id: d.id,
+      podcastId: String(data.podcastId || podcastId),
+      hostId: String(data.hostId || ''),
+      requesterId: String(data.requesterId || ''),
+      requesterName: String(data.requesterName || 'Pendengar'),
+      avatarId: (data.avatarId as AvatarId) || 'cat',
+      note: typeof data.note === 'string' ? data.note : undefined,
+      status: (data.status as PodcastJoinRequestStatus) || 'Menunggu',
+      createdAtLabel: new Date(createdAtMs).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+  };
+
+  const isTrueHost = !hostIdForRoom || hostIdForRoom === uid;
+  if (isHostOrAdmin) {
+    const q = isTrueHost ? query(colRef, where('hostId', '==', uid), limit(30)) : query(colRef, limit(30));
+    return onSnapshot(
+      q,
+      (snap) => {
+        onRequests(snap.docs.map((d) => mapDoc(d)));
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+  }
+
+  let mineItems: PodcastJoinRequest[] = [];
+  let approvedItems: PodcastJoinRequest[] = [];
+  const emitMerged = () => {
+    const byId = new Map<string, PodcastJoinRequest>();
+    mineItems.forEach((item) => byId.set(item.id, item));
+    approvedItems.forEach((item) => byId.set(item.id, item));
+    onRequests(Array.from(byId.values()));
+  };
+
+  const unsubMine = onSnapshot(
+    query(colRef, where('requesterId', '==', uid), limit(5)),
+    (snap) => {
+      mineItems = snap.docs.map((d) => mapDoc(d));
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  const unsubApproved = onSnapshot(
+    query(colRef, where('status', '==', 'Disetujui'), limit(15)),
+    (snap) => {
+      approvedItems = snap.docs.map((d) => mapDoc(d));
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  return () => {
+    unsubMine();
+    unsubApproved();
+  };
+}
+
+export async function submitPodcastJoinRequestInFirestore(params: {
+  podcastId: string;
+  hostId: string;
+  requesterId: string;
+  requesterName: string;
+  avatarId: AvatarId;
+  note?: string;
+}): Promise<string> {
+  if (!auth.currentUser || !isValidDocId(params.podcastId) || isLocalSeedId(params.podcastId)) {
+    return `pjr-local-${Date.now()}`;
+  }
+  const path = `podcasts/${params.podcastId}/joinRequests`;
+  try {
+    const payload: Record<string, unknown> = {
+      podcastId: params.podcastId,
+      hostId: params.hostId,
+      requesterId: params.requesterId,
+      requesterName: params.requesterName.trim().slice(0, 60) || 'Pendengar',
+      avatarId: params.avatarId,
+      status: 'Menunggu',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.note && params.note.trim()) {
+      payload.note = params.note.trim().slice(0, 160);
+    }
+    const ref = await addDoc(collection(db, 'podcasts', params.podcastId, 'joinRequests'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePodcastJoinRequestStatusInFirestore(
+  podcastId: string,
+  requestId: string,
+  status: 'Disetujui' | 'Ditolak' | 'Selesai'
+): Promise<void> {
+  if (
+    !auth.currentUser ||
+    !isValidDocId(podcastId) ||
+    !isValidDocId(requestId) ||
+    isLocalSeedId(podcastId) ||
+    requestId.startsWith('pjr-')
+  ) {
+    return;
+  }
+  const path = `podcasts/${podcastId}/joinRequests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'podcasts', podcastId, 'joinRequests', requestId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function cancelPodcastJoinRequestInFirestore(
+  podcastId: string,
+  requestId: string
+): Promise<void> {
+  if (
+    !auth.currentUser ||
+    !isValidDocId(podcastId) ||
+    !isValidDocId(requestId) ||
+    isLocalSeedId(podcastId) ||
+    requestId.startsWith('pjr-')
+  ) {
+    return;
+  }
+  const path = `podcasts/${podcastId}/joinRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'podcasts', podcastId, 'joinRequests', requestId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 7. Karaoke Playlists
 // ---------------------------------------------------------------------------
@@ -995,19 +1505,30 @@ export async function loadKaraokePlaylistsFromFirestore(uid: string): Promise<Ka
     ]);
     const mapDoc = (d: (typeof mineSnap.docs)[number]): KaraokePlaylist => {
       const data = d.data();
+      const youtubeUrl = typeof data.youtubeUrl === 'string' ? data.youtubeUrl : undefined;
+      const youtubeVideoId = typeof data.youtubeVideoId === 'string' ? data.youtubeVideoId : undefined;
       return {
         id: d.id,
         ownerId: String(data.ownerId),
+        ownerLabel: typeof data.ownerLabel === 'string' ? data.ownerLabel : undefined,
         name: String(data.name),
         songsCountLabel: String(data.songsCountLabel),
         visibility: data.visibility === 'publik' ? 'publik' : 'saya',
         imageKey: (data.imageKey as KaraokePlaylist['imageKey']) || 'stage',
+        youtubeUrl,
+        youtubeVideoId,
         durationSec: 210,
-        sampleLyrics: [
-          'Bernyanyi pelan untuk menenangkan hati...',
-          'Biarkan melodi membawa ketenangan baru...',
-          'Kamu aman di ruang hangat Lunea.',
-        ],
+        sampleLyrics: youtubeVideoId
+          ? [
+              `Memutar lagu YouTube untuk ${String(data.name)}...`,
+              'Nyanyikan dengan mikrofonmu sesuai irama video...',
+              'Rekam suaramu kapan saja di Lunea Karaoke Room.',
+            ]
+          : [
+              'Bernyanyi pelan untuk menenangkan hati...',
+              'Biarkan melodi membawa ketenangan baru...',
+              'Kamu aman di ruang hangat Lunea.',
+            ],
       };
     };
     const byId = new Map<string, KaraokePlaylist>();
@@ -1026,7 +1547,7 @@ export async function createKaraokePlaylistInFirestore(
 ): Promise<string> {
   const path = 'karaokePlaylists';
   try {
-    const ref = await addDoc(collection(db, 'karaokePlaylists'), {
+    const docPayload: Record<string, unknown> = {
       ownerId: pl.ownerId,
       name: pl.name.trim().slice(0, 100),
       songsCountLabel: pl.songsCountLabel.trim().slice(0, 40),
@@ -1034,7 +1555,15 @@ export async function createKaraokePlaylistInFirestore(
       imageKey: pl.imageKey,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (pl.ownerLabel) {
+      docPayload.ownerLabel = pl.ownerLabel.trim().slice(0, 40);
+    }
+    if (pl.youtubeUrl && pl.youtubeVideoId) {
+      docPayload.youtubeUrl = pl.youtubeUrl.trim().slice(0, 300);
+      docPayload.youtubeVideoId = pl.youtubeVideoId.trim().slice(0, 64);
+    }
+    const ref = await addDoc(collection(db, 'karaokePlaylists'), docPayload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -1062,6 +1591,348 @@ export async function deleteKaraokePlaylistInFirestore(playlistId: string): Prom
   const path = `karaokePlaylists/${playlistId}`;
   try {
     await deleteDoc(doc(db, 'karaokePlaylists', playlistId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 7b. Karaoke Duet Rooms & 1-on-1 Duet Requests
+// ---------------------------------------------------------------------------
+
+export async function createKaraokeRoomInFirestore(
+  room: Omit<KaraokeRoom, 'id' | 'isMine'>
+): Promise<string> {
+  const path = 'karaokeRooms';
+  try {
+    const payload: Record<string, unknown> = {
+      hostId: room.hostId,
+      hostName: room.hostName.trim().slice(0, 60) || 'Dreamer',
+      hostAvatarId: room.hostAvatarId,
+      title: room.title.trim().slice(0, 120) || 'Room Karaoke Lunea',
+      songTitle: room.songTitle.trim().slice(0, 120) || 'Lagu Pilihan',
+      privacyMode: room.privacyMode === 'private' ? 'private' : 'public',
+      allowDuetRequests: room.allowDuetRequests !== false,
+      maxDuetGuests: 1,
+      isActive: room.isActive !== false,
+      listenersCount: Math.max(0, Math.round(room.listenersCount || 1)),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (room.playlistId && isValidDocId(room.playlistId)) {
+      payload.playlistId = room.playlistId;
+    }
+    if (room.invitedPartnerName && room.invitedPartnerName.trim()) {
+      payload.invitedPartnerName = room.invitedPartnerName.trim().slice(0, 40);
+    }
+    const ref = await addDoc(collection(db, 'karaokeRooms'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateKaraokeRoomSettingsInFirestore(
+  roomId: string,
+  updates: Partial<
+    Pick<
+      KaraokeRoom,
+      | 'title'
+      | 'songTitle'
+      | 'playlistId'
+      | 'privacyMode'
+      | 'allowDuetRequests'
+      | 'invitedPartnerName'
+      | 'isActive'
+      | 'listenersCount'
+      | 'activePartnerId'
+      | 'activePartnerName'
+    >
+  >
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) return;
+  const path = `karaokeRooms/${roomId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.title === 'string' && updates.title.trim()) {
+      payload.title = updates.title.trim().slice(0, 120);
+    }
+    if (typeof updates.songTitle === 'string' && updates.songTitle.trim()) {
+      payload.songTitle = updates.songTitle.trim().slice(0, 120);
+    }
+    if (updates.playlistId && isValidDocId(updates.playlistId)) {
+      payload.playlistId = updates.playlistId;
+    }
+    if (updates.privacyMode === 'public' || updates.privacyMode === 'private') {
+      payload.privacyMode = updates.privacyMode;
+    }
+    if (typeof updates.allowDuetRequests === 'boolean') {
+      payload.allowDuetRequests = updates.allowDuetRequests;
+    }
+    if (updates.invitedPartnerName !== undefined) {
+      payload.invitedPartnerName = updates.invitedPartnerName.trim().slice(0, 40);
+    }
+    if (typeof updates.isActive === 'boolean') {
+      payload.isActive = updates.isActive;
+    }
+    if (typeof updates.listenersCount === 'number') {
+      payload.listenersCount = Math.max(0, Math.round(updates.listenersCount));
+    }
+    if (updates.activePartnerId !== undefined) {
+      payload.activePartnerId = isValidDocId(updates.activePartnerId) ? updates.activePartnerId : '';
+    }
+    if (updates.activePartnerName !== undefined) {
+      payload.activePartnerName = updates.activePartnerName.trim().slice(0, 60);
+    }
+    await updateDoc(doc(db, 'karaokeRooms', roomId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteKaraokeRoomInFirestore(roomId: string): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) return;
+  const path = `karaokeRooms/${roomId}`;
+  try {
+    await deleteDoc(doc(db, 'karaokeRooms', roomId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToKaraokeRooms(
+  uid: string,
+  onRooms: (rooms: KaraokeRoom[]) => void
+): Unsubscribe {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+  const path = 'karaokeRooms';
+  const mapDoc = (d: { id: string; data: () => Record<string, unknown> }): KaraokeRoom => {
+    const data = d.data();
+    return {
+      id: d.id,
+      hostId: String(data.hostId || ''),
+      hostName: String(data.hostName || 'Dreamer'),
+      hostAvatarId: (data.hostAvatarId as AvatarId) || 'cat',
+      title: String(data.title || 'Room Karaoke Lunea'),
+      songTitle: String(data.songTitle || 'Lagu Pilihan'),
+      playlistId: typeof data.playlistId === 'string' ? data.playlistId : undefined,
+      privacyMode: data.privacyMode === 'private' ? 'private' : 'public',
+      allowDuetRequests: data.allowDuetRequests !== false,
+      invitedPartnerName:
+        typeof data.invitedPartnerName === 'string' && data.invitedPartnerName
+          ? data.invitedPartnerName
+          : undefined,
+      maxDuetGuests: 1,
+      isActive: data.isActive !== false,
+      listenersCount: Number(data.listenersCount ?? 1),
+      activePartnerId:
+        typeof data.activePartnerId === 'string' && data.activePartnerId ? data.activePartnerId : undefined,
+      activePartnerName:
+        typeof data.activePartnerName === 'string' && data.activePartnerName ? data.activePartnerName : undefined,
+      isMine: data.hostId === uid,
+    };
+  };
+
+  let publicItems: KaraokeRoom[] = [];
+  let mineItems: KaraokeRoom[] = [];
+  const emitMerged = () => {
+    const byId = new Map<string, KaraokeRoom>();
+    mineItems.forEach((r) => byId.set(r.id, r));
+    publicItems.forEach((r) => {
+      if (!byId.has(r.id)) byId.set(r.id, r);
+    });
+    onRooms(Array.from(byId.values()));
+  };
+
+  const unsubPub = onSnapshot(
+    query(collection(db, 'karaokeRooms'), where('privacyMode', '==', 'public'), limit(25)),
+    (snap) => {
+      publicItems = snap.docs.map((d) => mapDoc(d));
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  const unsubMine = onSnapshot(
+    query(collection(db, 'karaokeRooms'), where('hostId', '==', uid), limit(15)),
+    (snap) => {
+      mineItems = snap.docs.map((d) => mapDoc(d));
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  return () => {
+    unsubPub();
+    unsubMine();
+  };
+}
+
+export function subscribeToKaraokeDuetRequests(
+  roomId: string,
+  uid: string,
+  isHostOrAdmin: boolean,
+  onRequests: (requests: KaraokeDuetRequest[]) => void,
+  hostIdForRoom?: string
+): Unsubscribe {
+  if (!auth.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) {
+    return () => {};
+  }
+  const path = `karaokeRooms/${roomId}/duetRequests`;
+  const colRef = collection(db, 'karaokeRooms', roomId, 'duetRequests');
+
+  const mapDoc = (d: { id: string; data: () => Record<string, unknown> }): KaraokeDuetRequest => {
+    const data = d.data();
+    const createdAtMs = (data.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() || Date.now();
+    return {
+      id: d.id,
+      roomId: String(data.roomId || roomId),
+      hostId: String(data.hostId || ''),
+      requesterId: String(data.requesterId || ''),
+      requesterName: String(data.requesterName || 'Pendengar'),
+      avatarId: (data.avatarId as AvatarId) || 'cat',
+      note: typeof data.note === 'string' ? data.note : undefined,
+      status: (data.status as KaraokeDuetRequestStatus) || 'Menunggu',
+      createdAtLabel: new Date(createdAtMs).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+  };
+
+  const isTrueHost = !hostIdForRoom || hostIdForRoom === uid;
+  if (isHostOrAdmin) {
+    const q = isTrueHost ? query(colRef, where('hostId', '==', uid), limit(25)) : query(colRef, limit(25));
+    return onSnapshot(
+      q,
+      (snap) => {
+        onRequests(snap.docs.map((d) => mapDoc(d)));
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+  }
+
+  let mineItems: KaraokeDuetRequest[] = [];
+  let approvedItems: KaraokeDuetRequest[] = [];
+  const emitMerged = () => {
+    const byId = new Map<string, KaraokeDuetRequest>();
+    mineItems.forEach((item) => byId.set(item.id, item));
+    approvedItems.forEach((item) => byId.set(item.id, item));
+    onRequests(Array.from(byId.values()));
+  };
+
+  const unsubMine = onSnapshot(
+    query(colRef, where('requesterId', '==', uid), limit(5)),
+    (snap) => {
+      mineItems = snap.docs.map((d) => mapDoc(d));
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  const unsubApproved = onSnapshot(
+    query(colRef, where('status', '==', 'Disetujui'), limit(5)),
+    (snap) => {
+      approvedItems = snap.docs.map((d) => mapDoc(d));
+      emitMerged();
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+
+  return () => {
+    unsubMine();
+    unsubApproved();
+  };
+}
+
+export async function submitKaraokeDuetRequestInFirestore(params: {
+  roomId: string;
+  hostId: string;
+  requesterId: string;
+  requesterName: string;
+  avatarId: AvatarId;
+  note?: string;
+}): Promise<string> {
+  if (!auth.currentUser || !isValidDocId(params.roomId) || isLocalSeedId(params.roomId)) {
+    return `kdr-${Date.now()}`;
+  }
+  const path = `karaokeRooms/${params.roomId}/duetRequests`;
+  try {
+    const payload: Record<string, unknown> = {
+      roomId: params.roomId,
+      hostId: params.hostId,
+      requesterId: params.requesterId,
+      requesterName: params.requesterName.trim().slice(0, 60) || 'Pendengar',
+      avatarId: params.avatarId,
+      status: 'Menunggu',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.note && params.note.trim()) {
+      payload.note = params.note.trim().slice(0, 160);
+    }
+    const ref = await addDoc(collection(db, 'karaokeRooms', params.roomId, 'duetRequests'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateKaraokeDuetRequestStatusInFirestore(
+  roomId: string,
+  requestId: string,
+  status: 'Disetujui' | 'Ditolak' | 'Selesai'
+): Promise<void> {
+  if (
+    !auth.currentUser ||
+    !isValidDocId(roomId) ||
+    !isValidDocId(requestId) ||
+    isLocalSeedId(roomId) ||
+    requestId.startsWith('kdr-')
+  ) {
+    return;
+  }
+  const path = `karaokeRooms/${roomId}/duetRequests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'karaokeRooms', roomId, 'duetRequests', requestId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function cancelKaraokeDuetRequestInFirestore(
+  roomId: string,
+  requestId: string
+): Promise<void> {
+  if (
+    !auth.currentUser ||
+    !isValidDocId(roomId) ||
+    !isValidDocId(requestId) ||
+    isLocalSeedId(roomId) ||
+    requestId.startsWith('kdr-')
+  ) {
+    return;
+  }
+  const path = `karaokeRooms/${roomId}/duetRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'karaokeRooms', roomId, 'duetRequests', requestId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

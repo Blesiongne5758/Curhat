@@ -28,6 +28,9 @@ export interface UserProfile {
   isCloudSynced?: boolean;
   notifDaily?: boolean;
   notifCommunity?: boolean;
+  podcastAlias?: string;
+  karaokeAlias?: string;
+  postAlias?: string;
 }
 
 export interface AdminUserEntry {
@@ -36,7 +39,35 @@ export interface AdminUserEntry {
   username: string;
   points: number;
   status: string;
+  isOnline?: boolean;
+  currentScreen?: string;
+  lastSeenLabel?: string;
+  podcastAlias?: string;
+  karaokeAlias?: string;
+  postAlias?: string;
 }
+
+export interface LiveVisitorEntry {
+  visitorId: string;
+  uid?: string;
+  displayName: string;
+  username: string;
+  screen: string;
+  isAuthenticated: boolean;
+  lastSeenAgoSec: number;
+}
+
+export interface AdminAnalyticsSummary {
+  totalVisits: number;
+  todayVisits: number;
+  uniqueVisitorsCount: number;
+  onlineCount: number;
+  activeVisitors: LiveVisitorEntry[];
+  screenBreakdown: { screen: string; count: number }[];
+}
+
+export type RandomSpotlightTarget = 'tantangan' | 'polling';
+export type RandomSpotlightStatus = 'pending' | 'accepted' | 'rejected';
 
 export interface DiaryEntry {
   id: string;
@@ -47,6 +78,10 @@ export interface DiaryEntry {
   visibility: 'pribadi' | 'publik';
   isFavorite: boolean;
   imageKey: 'sunset' | 'flowers' | 'lake' | 'none';
+  imageDataUrl?: string;
+  allowRandomSpotlight?: boolean;
+  randomSpotlightStatus?: RandomSpotlightStatus;
+  spotlightTarget?: RandomSpotlightTarget;
   dateLabel: string;
   createdAtMs: number;
 }
@@ -67,20 +102,40 @@ export interface CommunityPost {
   timeLabel: string;
   content: string;
   imageKey: 'lake' | 'sunset' | 'none';
+  imageDataUrl?: string;
   likesCount: number;
   commentsCount: number;
   isLiked?: boolean;
   isBookmarked?: boolean;
   isChallengeFeatured: boolean;
   pointsReward: number;
+  allowRandomSpotlight?: boolean;
+  randomSpotlightStatus?: RandomSpotlightStatus;
+  spotlightTarget?: RandomSpotlightTarget;
+  sourceDiaryId?: string;
   comments: PostComment[];
 }
 
 export interface CommunityPoll {
   id: string;
+  authorId?: string;
+  sourceLabel?: string;
+  imageDataUrl?: string;
   question: string;
   options: { id: 'a' | 'b' | 'c'; label: string; votes: number }[];
   votedOptionId?: 'a' | 'b' | 'c' | null;
+}
+
+export interface RandomSpotlightOffer {
+  sourceType: 'diary' | 'post';
+  sourceId: string;
+  title: string;
+  content: string;
+  imageDataUrl?: string;
+  imageKey?: 'sunset' | 'flowers' | 'lake' | 'none';
+  target: RandomSpotlightTarget;
+  proposedPollQuestion?: string;
+  proposedPollOptions?: [string, string, string];
 }
 
 export interface PetListing {
@@ -114,6 +169,7 @@ export interface PodcastBroadcast {
   hostId: string;
   hostName: string;
   title: string;
+  theme?: string;
   category: string;
   durationLabel: string;
   scheduleLabel: string;
@@ -121,6 +177,22 @@ export interface PodcastBroadcast {
   isLive: boolean;
   isMine?: boolean;
   isReminded?: boolean;
+  maxGuests?: number;
+  allowGuestRequests?: boolean;
+  invitedGuests?: string[];
+  linkedPlaylistId?: string;
+  imageKey: 'studio' | 'elora' | 'sunset';
+}
+
+export interface PodcastRoomConfig {
+  title: string;
+  theme: string;
+  scheduleLabel: string;
+  startLiveNow: boolean;
+  maxGuests: number;
+  allowGuestRequests: boolean;
+  invitedGuests: string[];
+  linkedPlaylistId?: string;
   imageKey: 'studio' | 'elora' | 'sunset';
 }
 
@@ -134,13 +206,30 @@ export interface PodcastMessage {
   isHeart: boolean;
 }
 
+export type PodcastJoinRequestStatus = 'Menunggu' | 'Disetujui' | 'Ditolak' | 'Selesai';
+
+export interface PodcastJoinRequest {
+  id: string;
+  podcastId: string;
+  hostId: string;
+  requesterId: string;
+  requesterName: string;
+  avatarId: AvatarId;
+  note?: string;
+  status: PodcastJoinRequestStatus;
+  createdAtLabel: string;
+}
+
 export interface KaraokePlaylist {
   id: string;
   ownerId: string;
+  ownerLabel?: string;
   name: string;
   songsCountLabel: string;
   visibility: 'saya' | 'publik';
   imageKey: 'stage' | 'sunset' | 'lake' | 'flowers';
+  youtubeUrl?: string;
+  youtubeVideoId?: string;
   sampleLyrics: string[];
   durationSec: number;
 }
@@ -150,6 +239,39 @@ export interface KaraokeTake {
   title: string;
   durationLabel: string;
   audioUrl?: string;
+}
+
+export interface KaraokeRoom {
+  id: string;
+  hostId: string;
+  hostName: string;
+  hostAvatarId: AvatarId;
+  title: string;
+  songTitle: string;
+  playlistId?: string;
+  privacyMode: 'public' | 'private';
+  allowDuetRequests: boolean;
+  invitedPartnerName?: string;
+  maxDuetGuests: 1;
+  isActive: boolean;
+  listenersCount: number;
+  activePartnerId?: string;
+  activePartnerName?: string;
+  isMine?: boolean;
+}
+
+export type KaraokeDuetRequestStatus = 'Menunggu' | 'Disetujui' | 'Ditolak' | 'Selesai';
+
+export interface KaraokeDuetRequest {
+  id: string;
+  roomId: string;
+  hostId: string;
+  requesterId: string;
+  requesterName: string;
+  avatarId: AvatarId;
+  note?: string;
+  status: KaraokeDuetRequestStatus;
+  createdAtLabel: string;
 }
 
 export interface ModerationReport {

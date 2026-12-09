@@ -1,32 +1,69 @@
 import { useState } from 'react';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
-import type { CommunityPoll, CommunityPost, ScreenId, UserProfile } from '../types/lunea';
+import type {
+  CommunityPoll,
+  CommunityPost,
+  RandomSpotlightOffer,
+  ScreenId,
+  UserProfile,
+} from '../types/lunea';
 
 interface TantanganScreenProps {
   user: UserProfile;
   challengePost: CommunityPost;
   poll: CommunityPoll;
+  spotlightOffer: RandomSpotlightOffer | null;
+  spotlightFeedback?: { status: 'accepted' | 'rejected'; message: string } | null;
   initialTab?: 'tantangan' | 'polling';
-  onNavigate: (screen: ScreenId) => void;
+  onNavigate: (screen: ScreenId, options?: { tantanganTab?: 'tantangan' | 'polling' }) => void;
   onSubmitChallengeComment: (postId: string, content: string) => void;
   onVotePoll: (optionId: 'a' | 'b' | 'c') => void;
+  onDeleteChallengePost: (postId: string) => Promise<void>;
+  onDeletePoll: (pollId: string) => Promise<void>;
+  onAcceptSpotlight: (offer: RandomSpotlightOffer) => Promise<void>;
+  onRejectSpotlight: (offer: RandomSpotlightOffer) => Promise<void>;
+  onRerollSpotlight: () => void;
 }
 
 export function TantanganScreen({
   user,
   challengePost,
   poll,
+  spotlightOffer,
+  spotlightFeedback,
   initialTab = 'tantangan',
   onNavigate,
   onSubmitChallengeComment,
   onVotePoll,
+  onDeleteChallengePost,
+  onDeletePoll,
+  onAcceptSpotlight,
+  onRejectSpotlight,
+  onRerollSpotlight,
 }: TantanganScreenProps) {
   const [activeTab, setActiveTab] = useState<'tantangan' | 'polling'>(initialTab);
   const [commentText, setCommentText] = useState('');
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
 
   const totalVotes = poll.options.reduce((acc, opt) => acc + opt.votes, 0);
+  const canDeleteChallenge =
+    challengePost.authorId === user.uid ||
+    challengePost.authorId === 'me' ||
+    challengePost.authorId === 'local-dreamer' ||
+    user.role === 'admin';
+  const canDeletePoll =
+    poll.id !== 'poll-daily-1' &&
+    (poll.authorId === user.uid ||
+      poll.authorId === 'me' ||
+      poll.authorId === 'local-dreamer' ||
+      user.role === 'admin');
+  const challengeImageSrc =
+    challengePost.imageDataUrl ||
+    (challengePost.imageKey === 'sunset'
+      ? LUNEA_IMAGES.diarySunset
+      : LUNEA_IMAGES.challengeLake);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,6 +111,15 @@ export function TantanganScreen({
       </header>
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-4xl w-full">
+        <RandomSpotlightBanner
+          offer={spotlightOffer}
+          lastFeedback={spotlightFeedback}
+          onAccept={onAcceptSpotlight}
+          onReject={onRejectSpotlight}
+          onReroll={onRerollSpotlight}
+          onNavigateToResult={(target) => setActiveTab(target)}
+        />
+
         {/* Sub-navigation: Tantangan vs Jejak Pendapat */}
         <div role="tablist" aria-label="Menu Tantangan" className="grid grid-cols-2 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-sm">
           <button
@@ -113,20 +159,35 @@ export function TantanganScreen({
 
               {/* Post to Support */}
               <article className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
-                <header className="flex items-center gap-gutter-sm">
-                  <div className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center">
-                    <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
-                      person
-                    </span>
+                <header className="flex items-center justify-between gap-gutter-sm">
+                  <div className="flex items-center gap-gutter-sm">
+                    <div className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center">
+                      <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                        person
+                      </span>
+                    </div>
+                    <div>
+                      <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                        {challengePost.authorLabel}
+                      </h2>
+                      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {challengePost.timeLabel}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                      {challengePost.authorLabel}
-                    </h2>
-                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      {challengePost.timeLabel}
-                    </p>
-                  </div>
+                  {canDeleteChallenge && (
+                    <button
+                      type="button"
+                      aria-label="Hapus postingan tantangan"
+                      onClick={() => void onDeleteChallengePost(challengePost.id)}
+                      className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full text-light-error hover:bg-light-error-container/40 font-label text-label-sm"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        delete
+                      </span>
+                      Hapus
+                    </button>
+                  )}
                 </header>
 
                 <p className="font-body text-body-lg text-light-on-surface dark:text-dark-on-surface text-pretty">
@@ -135,8 +196,8 @@ export function TantanganScreen({
 
                 <div className="relative rounded-lg overflow-hidden">
                   <ResilientImage
-                    src={LUNEA_IMAGES.challengeLake}
-                    alt="Danau tenang memantulkan cahaya matahari terbenam"
+                    src={challengeImageSrc}
+                    alt="Ilustrasi tantangan kebaikan hari ini"
                     fallbackIcon="landscape"
                     className="w-full aspect-video object-cover"
                   />
@@ -212,12 +273,44 @@ export function TantanganScreen({
         ) : (
           /* Jejak Pendapat (Community Poll) */
           <section className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md max-w-xl">
-            <div className="flex items-center justify-between">
-              <span className="font-label text-label-md text-accent">Jejak Pendapat Mingguan</span>
-              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                {totalVotes} suara
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-label text-label-md text-accent">Jejak Pendapat Komunitas</span>
+                {poll.sourceLabel && (
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    · {poll.sourceLabel}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  {totalVotes} suara
+                </span>
+                {canDeletePoll && (
+                  <button
+                    type="button"
+                    aria-label="Hapus jejak pendapat"
+                    onClick={() => void onDeletePoll(poll.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-error hover:bg-light-error-container/40 font-label text-label-sm"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      delete
+                    </span>
+                    Hapus
+                  </button>
+                )}
+              </div>
             </div>
+            {poll.imageDataUrl && (
+              <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                <ResilientImage
+                  src={poll.imageDataUrl}
+                  alt="Foto pendukung jejak pendapat"
+                  fallbackIcon="image"
+                  className="w-full max-h-56 object-cover"
+                />
+              </div>
+            )}
             <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface text-pretty">
               {poll.question}
             </h2>

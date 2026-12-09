@@ -6,7 +6,10 @@ import type { ScreenId } from '../types/lunea';
 interface WelcomeScreenProps {
   onNavigate: (screen: ScreenId) => void;
   onGoogleLogin: () => Promise<void>;
-  onUsernameLogin: (username: string) => void;
+  onUsernameLogin: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; message?: string }> | void;
   authLoading: boolean;
   authError: string | null;
 }
@@ -23,14 +26,18 @@ export function WelcomeScreen({
   const [password, setPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const handleUsernameSubmit = (e: React.FormEvent) => {
+  const handleUsernameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username.trim()) {
       setLocalError('Silakan masukkan username kamu.');
       return;
     }
     setLocalError(null);
-    onUsernameLogin(username.trim());
+    const result = await onUsernameLogin(username.trim(), password);
+    if (result && !result.ok) {
+      setLocalError(result.message || 'Username atau password tidak sesuai.');
+      return;
+    }
     setShowLoginModal(false);
   };
 

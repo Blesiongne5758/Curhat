@@ -7,6 +7,7 @@ interface RegisterScreenProps {
   onNavigate: (screen: ScreenId) => void;
   onCompleteRegistration: (data: {
     username: string;
+    password: string;
     displayName: string;
     avatarId: AvatarId;
     syncGoogle: boolean;
@@ -63,6 +64,7 @@ export function RegisterScreen({
     setFormError(null);
     await onCompleteRegistration({
       username: cleanUser || 'dreamer_lunea',
+      password,
       displayName: cleanDisplay,
       avatarId: selectedAvatar,
       syncGoogle,

@@ -46,7 +46,7 @@ service cloud.firestore {
     // --- Entity Validation Blueprints (Create & Update Safe) ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'username', 'displayName', 'avatarId', 'kindnessPoints', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'displayName', 'bio', 'avatarId', 'kindnessPoints', 'postsCount', 'followersCount', 'followingCount', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'bio', 'avatarId', 'kindnessPoints', 'postsCount', 'followersCount', 'followingCount', 'role', 'podcastAlias', 'karaokeAlias', 'postAlias', 'isOnline', 'currentScreen', 'lastSeenAt', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.-]+$')
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
@@ -57,6 +57,12 @@ service cloud.firestore {
         && (!('followersCount' in data) || (data.followersCount is number && data.followersCount >= 0))
         && (!('followingCount' in data) || (data.followingCount is number && data.followingCount >= 0))
         && data.role in ['user', 'admin']
+        && (!('podcastAlias' in data) || (data.podcastAlias is string && data.podcastAlias.size() <= 40))
+        && (!('karaokeAlias' in data) || (data.karaokeAlias is string && data.karaokeAlias.size() <= 40))
+        && (!('postAlias' in data) || (data.postAlias is string && data.postAlias.size() <= 40))
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('currentScreen' in data) || (data.currentScreen is string && data.currentScreen.size() <= 32))
+        && (!('lastSeenAt' in data) || data.lastSeenAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -83,7 +89,7 @@ service cloud.firestore {
 
     function isValidDiaryEntry(data) {
       return data.keys().hasAll(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'dateLabel', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'dateLabel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'dateLabel', 'createdAt', 'updatedAt'])
         && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
@@ -91,6 +97,10 @@ service cloud.firestore {
         && data.visibility in ['pribadi', 'publik']
         && data.isFavorite is bool
         && data.imageKey in ['sunset', 'flowers', 'lake', 'none']
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
+        && (!('allowRandomSpotlight' in data) || data.allowRandomSpotlight is bool)
+        && (!('randomSpotlightStatus' in data) || data.randomSpotlightStatus in ['pending', 'accepted', 'rejected'])
+        && (!('spotlightTarget' in data) || data.spotlightTarget in ['tantangan', 'polling'])
         && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 32
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -98,15 +108,20 @@ service cloud.firestore {
 
     function isValidCommunityPost(data) {
       return data.keys().hasAll(['authorId', 'authorLabel', 'content', 'imageKey', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorLabel', 'content', 'imageKey', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorLabel', 'content', 'imageKey', 'imageDataUrl', 'likesCount', 'commentsCount', 'isChallengeFeatured', 'pointsReward', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'sourceDiaryId', 'createdAt', 'updatedAt'])
         && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.authorLabel is string && data.authorLabel.size() >= 1 && data.authorLabel.size() <= 40
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 1000
         && data.imageKey in ['lake', 'sunset', 'none']
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
         && data.likesCount is number && data.likesCount >= 0
         && data.commentsCount is number && data.commentsCount >= 0
         && data.isChallengeFeatured is bool
         && data.pointsReward is number && data.pointsReward >= 0 && data.pointsReward <= 100
+        && (!('allowRandomSpotlight' in data) || data.allowRandomSpotlight is bool)
+        && (!('randomSpotlightStatus' in data) || data.randomSpotlightStatus in ['pending', 'accepted', 'rejected'])
+        && (!('spotlightTarget' in data) || data.spotlightTarget in ['tantangan', 'polling'])
+        && (!('sourceDiaryId' in data) || (data.sourceDiaryId is string && data.sourceDiaryId.size() >= 1 && data.sourceDiaryId.size() <= 128 && data.sourceDiaryId.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -123,7 +138,10 @@ service cloud.firestore {
 
     function isValidCommunityPoll(data) {
       return data.keys().hasAll(['question', 'labelA', 'labelB', 'labelC', 'votesA', 'votesB', 'votesC', 'updatedAt'])
-        && data.keys().hasOnly(['question', 'labelA', 'labelB', 'labelC', 'votesA', 'votesB', 'votesC', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'sourceLabel', 'imageDataUrl', 'question', 'labelA', 'labelB', 'labelC', 'votesA', 'votesB', 'votesC', 'updatedAt'])
+        && (!('authorId' in data) || (data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (!('sourceLabel' in data) || (data.sourceLabel is string && data.sourceLabel.size() <= 80))
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
         && data.question is string && data.question.size() >= 1 && data.question.size() <= 240
         && data.labelA is string && data.labelA.size() >= 1 && data.labelA.size() <= 120
         && data.labelB is string && data.labelB.size() >= 1 && data.labelB.size() <= 120
@@ -173,15 +191,20 @@ service cloud.firestore {
 
     function isValidPodcastBroadcast(data) {
       return data.keys().hasAll(['hostId', 'hostName', 'title', 'category', 'durationLabel', 'scheduleLabel', 'listenersCount', 'isLive', 'imageKey', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['hostId', 'hostName', 'title', 'category', 'durationLabel', 'scheduleLabel', 'listenersCount', 'isLive', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hostId', 'hostName', 'title', 'theme', 'category', 'durationLabel', 'scheduleLabel', 'listenersCount', 'isLive', 'maxGuests', 'allowGuestRequests', 'invitedGuests', 'linkedPlaylistId', 'imageKey', 'createdAt', 'updatedAt'])
         && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && (!('theme' in data) || (data.theme is string && data.theme.size() >= 1 && data.theme.size() <= 60))
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
         && data.durationLabel is string && data.durationLabel.size() >= 1 && data.durationLabel.size() <= 30
         && data.scheduleLabel is string && data.scheduleLabel.size() >= 1 && data.scheduleLabel.size() <= 60
         && data.listenersCount is number && data.listenersCount >= 0
         && data.isLive is bool
+        && (!('maxGuests' in data) || (data.maxGuests is number && data.maxGuests >= 0 && data.maxGuests <= 8))
+        && (!('allowGuestRequests' in data) || data.allowGuestRequests is bool)
+        && (!('invitedGuests' in data) || (data.invitedGuests is list && data.invitedGuests.size() <= 8))
+        && (!('linkedPlaylistId' in data) || (data.linkedPlaylistId is string && data.linkedPlaylistId.size() >= 1 && data.linkedPlaylistId.size() <= 128 && data.linkedPlaylistId.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.imageKey in ['studio', 'elora', 'sunset']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -199,14 +222,31 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPodcastJoinRequest(data) {
+      return data.keys().hasAll(['podcastId', 'hostId', 'requesterId', 'requesterName', 'avatarId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['podcastId', 'hostId', 'requesterId', 'requesterName', 'avatarId', 'note', 'status', 'createdAt', 'updatedAt'])
+        && data.podcastId is string && data.podcastId.size() >= 1 && data.podcastId.size() <= 128 && data.podcastId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 && data.requesterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60
+        && data.avatarId in ['cat', 'calico', 'paw', 'milo']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak', 'Selesai']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidKaraokePlaylist(data) {
       return data.keys().hasAll(['ownerId', 'name', 'songsCountLabel', 'visibility', 'imageKey', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'songsCountLabel', 'visibility', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerLabel', 'name', 'songsCountLabel', 'visibility', 'imageKey', 'youtubeUrl', 'youtubeVideoId', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('ownerLabel' in data) || (data.ownerLabel is string && data.ownerLabel.size() <= 40))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.songsCountLabel is string && data.songsCountLabel.size() >= 1 && data.songsCountLabel.size() <= 40
         && data.visibility in ['saya', 'publik']
         && data.imageKey in ['stage', 'sunset', 'lake', 'flowers']
+        && (!('youtubeUrl' in data) || (data.youtubeUrl is string && data.youtubeUrl.size() >= 12 && data.youtubeUrl.size() <= 300 && data.youtubeUrl.matches('^https://(www\\.|m\\.|music\\.)?(youtube\\.com|youtu\\.be)/.+$')))
+        && (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() >= 6 && data.youtubeVideoId.size() <= 64 && data.youtubeVideoId.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -227,6 +267,41 @@ service cloud.firestore {
         && data.keys().hasOnly(['adminFeeLabel', 'waiveDowry', 'updatedAt'])
         && data.adminFeeLabel is string && data.adminFeeLabel.size() >= 1 && data.adminFeeLabel.size() <= 40
         && data.waiveDowry is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKaraokeRoom(data) {
+      return data.keys().hasAll(['hostId', 'hostName', 'hostAvatarId', 'title', 'songTitle', 'privacyMode', 'allowDuetRequests', 'maxDuetGuests', 'isActive', 'listenersCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hostId', 'hostName', 'hostAvatarId', 'title', 'songTitle', 'playlistId', 'privacyMode', 'allowDuetRequests', 'invitedPartnerName', 'maxDuetGuests', 'isActive', 'listenersCount', 'activePartnerId', 'activePartnerName', 'createdAt', 'updatedAt'])
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
+        && data.hostAvatarId in ['cat', 'calico', 'paw', 'milo']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.songTitle is string && data.songTitle.size() >= 1 && data.songTitle.size() <= 120
+        && (!('playlistId' in data) || (data.playlistId is string && data.playlistId.size() >= 1 && data.playlistId.size() <= 128 && data.playlistId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && data.privacyMode in ['public', 'private']
+        && data.allowDuetRequests is bool
+        && (!('invitedPartnerName' in data) || (data.invitedPartnerName is string && data.invitedPartnerName.size() <= 40))
+        && data.maxDuetGuests is number && data.maxDuetGuests == 1
+        && data.isActive is bool
+        && data.listenersCount is number && data.listenersCount >= 0
+        && (!('activePartnerId' in data) || (data.activePartnerId is string && data.activePartnerId.size() <= 128 && (data.activePartnerId == '' || data.activePartnerId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('activePartnerName' in data) || (data.activePartnerName is string && data.activePartnerName.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKaraokeDuetRequest(data) {
+      return data.keys().hasAll(['roomId', 'hostId', 'requesterId', 'requesterName', 'avatarId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'hostId', 'requesterId', 'requesterName', 'avatarId', 'note', 'status', 'createdAt', 'updatedAt'])
+        && data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 && data.hostId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 && data.requesterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60
+        && data.avatarId in ['cat', 'calico', 'paw', 'milo']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak', 'Selesai']
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -253,7 +328,7 @@ service cloud.firestore {
           (
             isOwner(userId)
             && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarId', 'kindnessPoints', 'postsCount', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarId', 'kindnessPoints', 'postsCount', 'podcastAlias', 'karaokeAlias', 'postAlias', 'isOnline', 'currentScreen', 'lastSeenAt', 'updatedAt'])
           )
         );
       allow delete: if isValidId(userId) && isAdmin();
@@ -312,7 +387,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().authorId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'visibility', 'isFavorite', 'imageKey', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'visibility', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
           )
         );
       allow delete: if isValidId(diaryId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
@@ -340,7 +415,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().authorId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'imageDataUrl', 'isChallengeFeatured', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
@@ -373,9 +448,19 @@ service cloud.firestore {
       allow get: if isValidId(pollId) && isVerified();
       allow list: if isVerified() && resource.data.question is string;
       allow create: if isValidId(pollId)
-        && isAdmin()
+        && isVerified()
         && isValidCommunityPoll(incoming())
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            ('authorId' in incoming())
+            && incoming().authorId == request.auth.uid
+            && incoming().votesA == 0
+            && incoming().votesB == 0
+            && incoming().votesC == 0
+          )
+        );
       allow update: if isValidId(pollId)
         && isVerified()
         && isValidCommunityPoll(incoming())
@@ -392,7 +477,10 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/communityPolls/$(pollId)/votes/$(request.auth.uid))
           )
         );
-      allow delete: if isValidId(pollId) && isAdmin();
+      allow delete: if isValidId(pollId) && isVerified() && (
+        isAdmin() ||
+        (('authorId' in existing()) && existing().authorId == request.auth.uid)
+      );
 
       match /votes/{voteId} {
         allow get: if isValidId(pollId) && isValidId(voteId) && isVerified() && (voteId == request.auth.uid || isAdmin());
@@ -493,7 +581,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().hostId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'scheduleLabel', 'isLive', 'listenersCount', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'theme', 'category', 'scheduleLabel', 'isLive', 'listenersCount', 'maxGuests', 'allowGuestRequests', 'invitedGuests', 'linkedPlaylistId', 'imageKey', 'updatedAt'])
           )
         );
       allow delete: if isValidId(podcastId) && isVerified() && (existing().hostId == request.auth.uid || isAdmin());
@@ -510,6 +598,53 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/podcasts/$(podcastId));
         allow update: if false;
         allow delete: if isValidId(podcastId) && isValidId(messageId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
+      }
+
+      match /joinRequests/{requestId} {
+        allow get: if isValidId(podcastId) && isValidId(requestId) && isVerified() && (
+          existing().requesterId == request.auth.uid ||
+          existing().hostId == request.auth.uid ||
+          existing().status == 'Disetujui' ||
+          get(/databases/$(database)/documents/podcasts/$(podcastId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isValidId(podcastId) && isVerified() && resource.data.podcastId == podcastId && (
+          resource.data.requesterId == request.auth.uid ||
+          resource.data.hostId == request.auth.uid ||
+          resource.data.status == 'Disetujui' ||
+          isAdmin()
+        );
+        allow create: if isValidId(podcastId) && isValidId(requestId)
+          && isVerified()
+          && isValidPodcastJoinRequest(incoming())
+          && incoming().podcastId == podcastId
+          && incoming().requesterId == request.auth.uid
+          && incoming().status == 'Menunggu'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/podcasts/$(podcastId))
+          && incoming().hostId == get(/databases/$(database)/documents/podcasts/$(podcastId)).data.hostId;
+        allow update: if isValidId(podcastId) && isValidId(requestId)
+          && isVerified()
+          && isValidPodcastJoinRequest(incoming())
+          && incoming().podcastId == existing().podcastId
+          && incoming().hostId == existing().hostId
+          && incoming().requesterId == existing().requesterId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/podcasts/$(podcastId)).data.hostId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              && incoming().status in ['Disetujui', 'Ditolak', 'Selesai']
+            )
+          );
+        allow delete: if isValidId(podcastId) && isValidId(requestId) && isVerified() && (
+          existing().requesterId == request.auth.uid ||
+          get(/databases/$(database)/documents/podcasts/$(podcastId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
       }
     }
 
@@ -537,10 +672,89 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'songsCountLabel', 'visibility', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'songsCountLabel', 'visibility', 'youtubeUrl', 'youtubeVideoId', 'updatedAt'])
           )
         );
       allow delete: if isValidId(playlistId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 6b. Karaoke Rooms & 1-on-1 Duet Requests
+    match /karaokeRooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerified() && (
+        existing().privacyMode == 'public' || existing().hostId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.privacyMode == 'public' || resource.data.hostId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(roomId)
+        && isVerified()
+        && isValidKaraokeRoom(incoming())
+        && incoming().hostId == request.auth.uid
+        && incoming().maxDuetGuests == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId)
+        && isVerified()
+        && isValidKaraokeRoom(incoming())
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().maxDuetGuests == 1
+        && (
+          isAdmin() ||
+          (
+            existing().hostId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'songTitle', 'playlistId', 'privacyMode', 'allowDuetRequests', 'invitedPartnerName', 'isActive', 'listenersCount', 'activePartnerId', 'activePartnerName', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(roomId) && isVerified() && (existing().hostId == request.auth.uid || isAdmin());
+
+      match /duetRequests/{requestId} {
+        allow get: if isValidId(roomId) && isValidId(requestId) && isVerified() && (
+          existing().requesterId == request.auth.uid ||
+          existing().hostId == request.auth.uid ||
+          existing().status == 'Disetujui' ||
+          get(/databases/$(database)/documents/karaokeRooms/$(roomId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isValidId(roomId) && isVerified() && resource.data.roomId == roomId && (
+          resource.data.requesterId == request.auth.uid ||
+          resource.data.hostId == request.auth.uid ||
+          resource.data.status == 'Disetujui' ||
+          isAdmin()
+        );
+        allow create: if isValidId(roomId) && isValidId(requestId)
+          && isVerified()
+          && isValidKaraokeDuetRequest(incoming())
+          && incoming().roomId == roomId
+          && incoming().requesterId == request.auth.uid
+          && incoming().status == 'Menunggu'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/karaokeRooms/$(roomId))
+          && incoming().hostId == get(/databases/$(database)/documents/karaokeRooms/$(roomId)).data.hostId;
+        allow update: if isValidId(roomId) && isValidId(requestId)
+          && isVerified()
+          && isValidKaraokeDuetRequest(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().hostId == existing().hostId
+          && incoming().requesterId == existing().requesterId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/karaokeRooms/$(roomId)).data.hostId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              && incoming().status in ['Disetujui', 'Ditolak', 'Selesai']
+            )
+          );
+        allow delete: if isValidId(roomId) && isValidId(requestId) && isVerified() && (
+          existing().requesterId == request.auth.uid ||
+          get(/databases/$(database)/documents/karaokeRooms/$(roomId)).data.hostId == request.auth.uid ||
+          isAdmin()
+        );
+      }
     }
 
     // 7. Moderation Reports

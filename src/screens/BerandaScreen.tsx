@@ -1,20 +1,44 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { GuidedCalmSessionCard } from '../components/GuidedCalmSessionCard';
+import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
-import type { AppNotification, CommunityPost, ScreenId, UserProfile } from '../types/lunea';
+import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import type {
+  AppNotification,
+  CommunityPost,
+  RandomSpotlightOffer,
+  RandomSpotlightTarget,
+  ScreenId,
+  UserProfile,
+} from '../types/lunea';
 
 interface BerandaScreenProps {
   user: UserProfile;
   posts: CommunityPost[];
   notifications: AppNotification[];
+  spotlightOffer: RandomSpotlightOffer | null;
+  spotlightFeedback?: { status: 'accepted' | 'rejected'; message: string } | null;
   onNavigate: (screen: ScreenId, options?: { tantanganTab?: 'tantangan' | 'polling' }) => void;
   onToggleLikePost: (postId: string) => void;
   onToggleBookmarkPost: (postId: string) => void;
   onAddComment: (postId: string, content: string) => void;
-  onCreatePost: (content: string) => Promise<void>;
+  onCreatePost: (
+    content: string,
+    options?: { imageDataUrl?: string; allowRandomSpotlight?: boolean }
+  ) => Promise<void>;
   onDeletePost: (postId: string) => Promise<void>;
   onReportPost: (postId: string, reason: string) => Promise<void>;
   onExpandComments: (postId: string) => Promise<void>;
+  onAcceptSpotlight: (offer: RandomSpotlightOffer) => Promise<void>;
+  onRejectSpotlight: (offer: RandomSpotlightOffer) => Promise<void>;
+  onRerollSpotlight: () => void;
+  onRespondEntrySpotlight: (
+    sourceType: 'diary' | 'post',
+    sourceId: string,
+    decision: 'accept' | 'reject',
+    target?: RandomSpotlightTarget
+  ) => Promise<void>;
   onMarkNotificationsRead: () => void;
 }
 
@@ -39,6 +63,8 @@ export function BerandaScreen({
   user,
   posts,
   notifications,
+  spotlightOffer,
+  spotlightFeedback,
   onNavigate,
   onToggleLikePost,
   onToggleBookmarkPost,
@@ -47,16 +73,26 @@ export function BerandaScreen({
   onDeletePost,
   onReportPost,
   onExpandComments,
+  onAcceptSpotlight,
+  onRejectSpotlight,
+  onRerollSpotlight,
+  onRespondEntrySpotlight,
   onMarkNotificationsRead,
 }: BerandaScreenProps) {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [showNewPostModal, setShowNewPostModal] = useState(false);
   const [newPostText, setNewPostText] = useState('');
+  const [newPostImageUrl, setNewPostImageUrl] = useState<string | undefined>(undefined);
+  const [newPostAllowSpotlight, setNewPostAllowSpotlight] = useState(true);
+  const [imageUploading, setImageUploading] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
   const [activeCommentPostId, setActiveCommentPostId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [reportTargetId, setReportTargetId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [reportSent, setReportSent] = useState(false);
+  const postImageInputRef = useRef<HTMLInputElement | null>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
@@ -65,11 +101,30 @@ export function BerandaScreen({
     onMarkNotificationsRead();
   };
 
+  const handlePostPhotoSelect = async (file: File) => {
+    setImageError(null);
+    setImageUploading(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setNewPostImageUrl(compressed);
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Gagal memproses foto.');
+    } finally {
+      setImageUploading(false);
+    }
+  };
+
   const handlePublishPost = async () => {
     const trimmed = newPostText.trim();
     if (!trimmed) return;
-    await onCreatePost(trimmed);
+    await onCreatePost(trimmed, {
+      imageDataUrl: newPostImageUrl,
+      allowRandomSpotlight: newPostAllowSpotlight,
+    });
     setNewPostText('');
+    setNewPostImageUrl(undefined);
+    setNewPostAllowSpotlight(true);
+    setImageError(null);
     setShowNewPostModal(false);
   };
 
@@ -210,6 +265,9 @@ export function BerandaScreen({
                 ))}
               </div>
             </section>
+
+            {/* Guided Breathing & Meditation Calm Studio */}
+            <GuidedCalmSessionCard />
           </div>
 
           {/* Right / Community Feed Column */}
@@ -230,8 +288,29 @@ export function BerandaScreen({
               </button>
             </div>
 
+            <RandomSpotlightBanner
+              offer={spotlightOffer}
+              lastFeedback={spotlightFeedback}
+              onAccept={onAcceptSpotlight}
+              onReject={onRejectSpotlight}
+              onReroll={onRerollSpotlight}
+              onNavigateToResult={(target) => onNavigate('tantangan', { tantanganTab: target })}
+            />
+
             {posts.map((post) => {
               const showComments = activeCommentPostId === post.id;
+              const isOwnPost =
+                post.authorId === user.uid ||
+                post.authorId === 'me' ||
+                post.authorId === 'local-dreamer';
+              const canDelete = isOwnPost || user.role === 'admin';
+              const resolvedPostImage =
+                post.imageDataUrl ||
+                (post.imageKey === 'lake'
+                  ? LUNEA_IMAGES.challengeLake
+                  : post.imageKey === 'sunset'
+                  ? LUNEA_IMAGES.diarySunset
+                  : null);
               return (
                 <article
                   key={post.id}
@@ -250,6 +329,7 @@ export function BerandaScreen({
                         </h3>
                         <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                           {post.timeLabel}
+                          {post.isChallengeFeatured ? ' · Tantangan Harian' : ''}
                         </p>
                       </div>
                     </div>
@@ -262,18 +342,20 @@ export function BerandaScreen({
                           setReportReason('');
                           setReportSent(false);
                         }}
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high"
+                        className="w-9 h-9 rounded-full flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high"
                       >
                         <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                           flag
                         </span>
                       </button>
-                      {(post.authorId === user.uid || user.role === 'admin') && (
+                      {canDelete && (
                         <button
                           type="button"
                           aria-label="Hapus postingan"
-                          onClick={() => void onDeletePost(post.id)}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-light-error dark:text-dark-error hover:bg-light-error-container/40"
+                          onClick={() =>
+                            setConfirmDeletePostId((prev) => (prev === post.id ? null : post.id))
+                          }
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-light-error dark:text-dark-error hover:bg-light-error-container/40"
                         >
                           <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                             delete
@@ -283,9 +365,81 @@ export function BerandaScreen({
                     </div>
                   </header>
 
+                  {confirmDeletePostId === post.id && (
+                    <div className="rounded-lg bg-light-error-container/50 text-light-on-error-container p-gutter-sm flex flex-wrap items-center justify-between gap-gutter-xs">
+                      <span className="font-body text-body-sm">
+                        Hapus postingan curhat ini secara permanen?
+                      </span>
+                      <div className="flex items-center gap-gutter-xs">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePostId(null)}
+                          className="px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeletePost(post.id);
+                            setConfirmDeletePostId(null);
+                          }}
+                          className="px-gutter-md py-1 rounded-full bg-light-error text-white font-label text-label-sm"
+                        >
+                          Ya, Hapus
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface text-pretty">
                     {post.content}
                   </p>
+
+                  {resolvedPostImage && (
+                    <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                      <ResilientImage
+                        src={resolvedPostImage}
+                        alt={`Foto postingan curhat dari ${post.authorLabel}`}
+                        fallbackIcon="image"
+                        className="w-full max-h-72 object-cover"
+                      />
+                    </div>
+                  )}
+
+                  {isOwnPost && (
+                    <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high px-gutter-sm py-gutter-xs flex flex-wrap items-center justify-between gap-gutter-xs">
+                      <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {post.randomSpotlightStatus === 'accepted'
+                          ? `Disetujui untuk ${post.spotlightTarget === 'polling' ? 'Jejak Pendapat' : 'Tantangan Harian'}`
+                          : post.randomSpotlightStatus === 'rejected'
+                          ? 'Ditolak untuk pemilihan acak sistem'
+                          : 'Dapat dipilih acak sistem untuk Tantangan / Polling'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {post.randomSpotlightStatus !== 'accepted' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onRespondEntrySpotlight('post', post.id, 'accept', 'tantangan')
+                            }
+                            className="px-2.5 py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm"
+                          >
+                            Terima Acak
+                          </button>
+                        )}
+                        {post.randomSpotlightStatus !== 'rejected' && (
+                          <button
+                            type="button"
+                            onClick={() => void onRespondEntrySpotlight('post', post.id, 'reject')}
+                            className="px-2.5 py-1 rounded-full border border-light-outline-variant text-light-error font-label text-label-sm"
+                          >
+                            Tolak
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   <footer className="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
                     <div className="flex items-center gap-gutter-lg">
@@ -453,7 +607,7 @@ export function BerandaScreen({
           aria-modal="true"
           aria-labelledby="new-post-title"
         >
-          <div className="w-full max-w-md rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between">
               <h2 id="new-post-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
                 Bagikan Cerita Anonim
@@ -461,7 +615,10 @@ export function BerandaScreen({
               <button
                 type="button"
                 aria-label="Tutup"
-                onClick={() => setShowNewPostModal(false)}
+                onClick={() => {
+                  setShowNewPostModal(false);
+                  setImageError(null);
+                }}
                 className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -476,10 +633,73 @@ export function BerandaScreen({
               placeholder="Ceritakan apa yang ada di hatimu secara anonim..."
               className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
             />
+
+            {/* Upload Foto / Gambar Curhat */}
+            <div className="flex flex-col gap-gutter-xs">
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <button
+                  type="button"
+                  disabled={imageUploading}
+                  onClick={() => postImageInputRef.current?.click()}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    add_photo_alternate
+                  </span>
+                  {imageUploading ? 'Memproses Foto...' : newPostImageUrl ? 'Ganti Foto' : 'Upload Foto / Gambar'}
+                </button>
+                {newPostImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setNewPostImageUrl(undefined)}
+                    className="min-h-[36px] px-gutter-sm py-1 rounded-full text-light-error font-label text-label-sm hover:bg-light-error-container/30"
+                  >
+                    Hapus Foto
+                  </button>
+                )}
+              </div>
+              <input
+                ref={postImageInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handlePostPhotoSelect(file);
+                }}
+              />
+              {imageError && (
+                <p className="font-body text-body-sm text-light-error">{imageError}</p>
+              )}
+              {newPostImageUrl && (
+                <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                  <img
+                    src={newPostImageUrl}
+                    alt="Pratinjau foto curhat"
+                    className="w-full max-h-52 object-cover"
+                  />
+                </div>
+              )}
+            </div>
+
+            <label className="flex items-start gap-gutter-sm rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newPostAllowSpotlight}
+                onChange={(e) => setNewPostAllowSpotlight(e.target.checked)}
+                className="mt-1 rounded-sm text-light-primary"
+              />
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Izinkan sistem mengusulkan postingan ini secara acak untuk Tantangan Harian atau Jejak Pendapat (tetap anonim &amp; menunggu persetujuanmu).
+              </span>
+            </label>
+
             <button
               type="button"
+              disabled={!newPostText.trim() || imageUploading}
               onClick={() => void handlePublishPost()}
-              className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg"
+              className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg disabled:opacity-50"
             >
               Bagikan ke Komunitas
             </button>

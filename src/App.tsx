@@ -12,6 +12,7 @@ import {
   INITIAL_ADOPTION_SETTINGS,
   INITIAL_DIARIES,
   INITIAL_KARAOKE_PLAYLISTS,
+  INITIAL_KARAOKE_ROOMS,
   INITIAL_NOTIFICATIONS,
   INITIAL_PETS,
   INITIAL_PODCAST_MESSAGES,
@@ -29,18 +30,25 @@ import {
 } from './lib/firebase';
 import {
   addPostCommentInFirestore,
+  cancelKaraokeDuetRequestInFirestore,
+  cancelPodcastJoinRequestInFirestore,
+  createCommunityPollInFirestore,
   createCommunityPostInFirestore,
   createDiaryInFirestore,
   createKaraokePlaylistInFirestore,
+  createKaraokeRoomInFirestore,
   createPetInFirestore,
   createPodcastInFirestore,
   createReportInFirestore,
+  deleteCommunityPollInFirestore,
   deleteCommunityPostInFirestore,
   deleteDiaryInFirestore,
   deleteKaraokePlaylistInFirestore,
+  deleteKaraokeRoomInFirestore,
   deletePetInFirestore,
   deletePodcastInFirestore,
   ensureUserProfileInFirestore,
+  loadAdminUsersFromFirestore,
   loadCommunityDataFromFirestore,
   loadEloraMessagesFromFirestore,
   loadPostCommentsFromFirestore,
@@ -51,19 +59,38 @@ import {
   seedStarterDatabaseInFirestore,
   sendPodcastMessageInFirestore,
   submitAdoptionRequestInFirestore,
+  submitKaraokeDuetRequestInFirestore,
+  submitPodcastJoinRequestInFirestore,
+  subscribeToKaraokeDuetRequests,
+  subscribeToKaraokeRooms,
+  subscribeToPodcastJoinRequests,
   subscribeToPodcastMessages,
+  subscribeToPodcasts,
   toggleDiaryFavoriteInFirestore,
   toggleKaraokePlaylistVisibilityInFirestore,
   togglePodcastLiveInFirestore,
   togglePostLikeInFirestore,
   updateAdoptionRequestStatusInFirestore,
+  updateCommunityPostSpotlightInFirestore,
   updateDiaryInFirestore,
+  updateDiarySpotlightInFirestore,
+  updateKaraokeDuetRequestStatusInFirestore,
+  updateKaraokeRoomSettingsInFirestore,
   updatePetInFirestore,
+  updatePodcastJoinRequestStatusInFirestore,
+  updatePodcastSettingsInFirestore,
   updateReportStatusInFirestore,
   updateUserNotificationPrefsInFirestore,
+  updateUserPresenceInFirestore,
   updateUserProfileInFirestore,
   voteCommunityPollInFirestore,
 } from './lib/firestoreService';
+import {
+  saveLocalAccountPassword,
+  updateAccountPassword,
+  verifyLocalAccountPassword,
+} from './lib/localAccounts';
+import { pickRandomSpotlightOffer } from './lib/spotlightGenerator';
 import { AdminScreen } from './screens/AdminScreen';
 import { BerandaScreen } from './screens/BerandaScreen';
 import { DiaryScreen } from './screens/DiaryScreen';
@@ -76,6 +103,7 @@ import { RegisterScreen } from './screens/RegisterScreen';
 import { TantanganScreen } from './screens/TantanganScreen';
 import { WelcomeScreen } from './screens/WelcomeScreen';
 import type {
+  AdminAnalyticsSummary,
   AdminUserEntry,
   AdoptionRequest,
   AdoptionSettings,
@@ -85,11 +113,17 @@ import type {
   CommunityPost,
   DiaryEntry,
   EloraMessage,
+  KaraokeDuetRequest,
   KaraokePlaylist,
+  KaraokeRoom,
   ModerationReport,
   PetListing,
   PodcastBroadcast,
+  PodcastJoinRequest,
   PodcastMessage,
+  PodcastRoomConfig,
+  RandomSpotlightOffer,
+  RandomSpotlightTarget,
   ScreenId,
   UserProfile,
 } from './types/lunea';
@@ -129,6 +163,21 @@ function mergeById<T extends { id: string }>(primary: T[], fallback: T[]): T[] {
 function nowTimeLabel(): string {
   const now = new Date();
   return now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+}
+
+function getOrCreateVisitorId(): string {
+  try {
+    const existing = sessionStorage.getItem('lunea_visitor_id_v1');
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `vis-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem('lunea_visitor_id_v1', generated);
+    return generated;
+  } catch {
+    return `vis-${Date.now()}`;
+  }
 }
 
 interface PersistedLocalSnapshot {
@@ -203,9 +252,32 @@ export default function App() {
   const [podcastMessages, setPodcastMessages] = useState<PodcastMessage[]>(
     () => initialSnapshot.podcastMessages || INITIAL_PODCAST_MESSAGES
   );
+  const [wsJoinRequests, setWsJoinRequests] = useState<PodcastJoinRequest[]>([]);
+  const [cloudJoinRequests, setCloudJoinRequests] = useState<PodcastJoinRequest[]>([]);
+  const podcastJoinRequests = useMemo(() => {
+    const byId = new Map<string, PodcastJoinRequest>();
+    cloudJoinRequests.forEach((r) => byId.set(r.id, r));
+    wsJoinRequests.forEach((r) => {
+      if (!byId.has(r.id)) byId.set(r.id, r);
+    });
+    return Array.from(byId.values());
+  }, [cloudJoinRequests, wsJoinRequests]);
   const [playlists, setPlaylists] = useState<KaraokePlaylist[]>(
     () => initialSnapshot.playlists || INITIAL_KARAOKE_PLAYLISTS
   );
+  const [activeKaraokePlaylistId, setActiveKaraokePlaylistId] = useState<string | null>(null);
+  const [karaokeRooms, setKaraokeRooms] = useState<KaraokeRoom[]>(INITIAL_KARAOKE_ROOMS);
+  const [activeKaraokeRoomId, setActiveKaraokeRoomId] = useState<string | null>(null);
+  const [wsKaraokeDuetRequests, setWsKaraokeDuetRequests] = useState<KaraokeDuetRequest[]>([]);
+  const [cloudKaraokeDuetRequests, setCloudKaraokeDuetRequests] = useState<KaraokeDuetRequest[]>([]);
+  const karaokeDuetRequests = useMemo(() => {
+    const byId = new Map<string, KaraokeDuetRequest>();
+    cloudKaraokeDuetRequests.forEach((r) => byId.set(r.id, r));
+    wsKaraokeDuetRequests.forEach((r) => {
+      if (!byId.has(r.id)) byId.set(r.id, r);
+    });
+    return Array.from(byId.values());
+  }, [cloudKaraokeDuetRequests, wsKaraokeDuetRequests]);
   const [reports, setReports] = useState<ModerationReport[]>(
     () => initialSnapshot.reports || INITIAL_REPORTS
   );
@@ -222,6 +294,15 @@ export default function App() {
   );
   const [eloraSending, setEloraSending] = useState(false);
   const [eloraError, setEloraError] = useState<string | null>(null);
+  const [adminAnalytics, setAdminAnalytics] = useState<AdminAnalyticsSummary | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [spotlightOffer, setSpotlightOffer] = useState<RandomSpotlightOffer | null>(null);
+  const [spotlightFeedback, setSpotlightFeedback] = useState<{
+    status: 'accepted' | 'rejected';
+    message: string;
+  } | null>(null);
+
+  const visitorIdRef = useRef<string>(getOrCreateVisitorId());
 
   const pendingRegistrationRef = useRef<{
     username?: string;
@@ -372,7 +453,7 @@ export default function App() {
     return () => unsubscribe();
   }, [hydrateCloudWorkspace]);
 
-  // Real-time podcast live chat listener when active room is a Firestore document
+  // Real-time podcast live chat & guest join requests listeners
   useEffect(() => {
     if (currentScreen !== 'podcast' || !user.isCloudSynced || !activePodcastId) return;
     const unsub = subscribeToPodcastMessages(activePodcastId, (cloudMsgs) => {
@@ -384,6 +465,297 @@ export default function App() {
     });
     return () => unsub();
   }, [currentScreen, user.isCloudSynced, activePodcastId]);
+
+  // Real-time WebSocket hub for all shared podcast rooms + guest join requests
+  useEffect(() => {
+    if (currentScreen !== 'podcast') return;
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/podcast-room?podcastId=all`;
+    let ws: WebSocket | null = null;
+    let disposed = false;
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (event) => {
+        if (disposed) return;
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            items?: unknown[];
+          };
+          if (msg.type === 'podcasts:sync' && Array.isArray(msg.items)) {
+            const serverRooms = (msg.items as PodcastBroadcast[]).map((item) => ({
+              ...item,
+              isMine: item.hostId === user.uid,
+            }));
+            setPodcasts((prev) => mergeById(serverRooms, prev));
+          } else if (msg.type === 'joinRequests:syncAll' && Array.isArray(msg.items)) {
+            setWsJoinRequests(msg.items as PodcastJoinRequest[]);
+          }
+        } catch {
+          // Ignore malformed WS packets
+        }
+      };
+    } catch {
+      // Non-fatal WS error
+    }
+
+    const unsubCloudPodcasts =
+      user.isCloudSynced && auth.currentUser
+        ? subscribeToPodcasts(auth.currentUser.uid, (cloudPods) => {
+            setPodcasts((prev) => mergeById(cloudPods, prev));
+          })
+        : () => {};
+
+    return () => {
+      disposed = true;
+      unsubCloudPodcasts();
+      try {
+        ws?.close();
+      } catch {
+        // Ignore close error
+      }
+    };
+  }, [currentScreen, user.isCloudSynced, user.uid]);
+
+  // Real-time Firestore guest join requests listeners for active room + all rooms owned by host
+  const ownedCloudPodcastIdsKey = useMemo(
+    () =>
+      podcasts
+        .filter(
+          (p) =>
+            (p.hostId === user.uid || p.isMine) &&
+            !p.id.startsWith('pod-seed') &&
+            !p.id.startsWith('pod-sched') &&
+            !p.id.startsWith('pod-mine') &&
+            !p.id.includes('-local-')
+        )
+        .map((p) => p.id)
+        .join(','),
+    [podcasts, user.uid]
+  );
+
+  useEffect(() => {
+    if (currentScreen !== 'podcast' || !user.isCloudSynced || !auth.currentUser) return;
+
+    const uid = auth.currentUser.uid;
+    const roomIds = new Set<string>();
+    if (activePodcastId) roomIds.add(activePodcastId);
+    ownedCloudPodcastIdsKey
+      .split(',')
+      .filter(Boolean)
+      .forEach((id) => roomIds.add(id));
+
+    const unsubs: Array<() => void> = [];
+    for (const roomId of roomIds) {
+      const pod = podcasts.find((p) => p.id === roomId);
+      const isHostOrAdmin = Boolean(
+        pod && (pod.hostId === uid || pod.isMine || user.role === 'admin')
+      );
+      const unsub = subscribeToPodcastJoinRequests(
+        roomId,
+        uid,
+        isHostOrAdmin,
+        (items) => {
+          setCloudJoinRequests((prev) => {
+            const others = prev.filter((r) => r.podcastId !== roomId);
+            return [...items, ...others];
+          });
+        },
+        pod?.hostId
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [currentScreen, activePodcastId, ownedCloudPodcastIdsKey, user.isCloudSynced, user.role]);
+
+  // Real-time WebSocket + Firestore hub for public/private Karaoke Duet Rooms
+  useEffect(() => {
+    if (currentScreen !== 'karaoke') return;
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/karaoke-rooms`;
+    let ws: WebSocket | null = null;
+    let disposed = false;
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (event) => {
+        if (disposed) return;
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            items?: unknown[];
+          };
+          if (msg.type === 'karaokeRooms:sync' && Array.isArray(msg.items)) {
+            const serverRooms = (msg.items as KaraokeRoom[]).map((item) => ({
+              ...item,
+              isMine: item.hostId === user.uid,
+            }));
+            setKaraokeRooms((prev) =>
+              mergeById(
+                serverRooms,
+                prev.filter((r) => !r.id.startsWith('kar-room-'))
+              )
+            );
+          } else if (msg.type === 'karaokeDuetRequests:syncAll' && Array.isArray(msg.items)) {
+            setWsKaraokeDuetRequests(msg.items as KaraokeDuetRequest[]);
+          }
+        } catch {
+          // Ignore malformed WS packets
+        }
+      };
+    } catch {
+      // Non-fatal WS error
+    }
+
+    const unsubCloudRooms =
+      user.isCloudSynced && auth.currentUser
+        ? subscribeToKaraokeRooms(auth.currentUser.uid, (cloudRooms) => {
+            setKaraokeRooms((prev) => mergeById(cloudRooms, prev));
+          })
+        : () => {};
+
+    return () => {
+      disposed = true;
+      unsubCloudRooms();
+      try {
+        ws?.close();
+      } catch {
+        // Ignore close error
+      }
+    };
+  }, [currentScreen, user.isCloudSynced, user.uid]);
+
+  const ownedCloudKaraokeRoomIdsKey = useMemo(
+    () =>
+      karaokeRooms
+        .filter((r) => (r.hostId === user.uid || r.isMine) && !r.id.startsWith('kar-room-') && !r.id.includes('-local-'))
+        .map((r) => r.id)
+        .join(','),
+    [karaokeRooms, user.uid]
+  );
+
+  useEffect(() => {
+    if (currentScreen !== 'karaoke' || !user.isCloudSynced || !auth.currentUser) return;
+
+    const uid = auth.currentUser.uid;
+    const roomIds = new Set<string>();
+    if (activeKaraokeRoomId) roomIds.add(activeKaraokeRoomId);
+    ownedCloudKaraokeRoomIdsKey
+      .split(',')
+      .filter(Boolean)
+      .forEach((id) => roomIds.add(id));
+
+    const unsubs: Array<() => void> = [];
+    for (const roomId of roomIds) {
+      const room = karaokeRooms.find((r) => r.id === roomId);
+      const isHostOrAdmin = Boolean(
+        room && (room.hostId === uid || room.isMine || user.role === 'admin')
+      );
+      const unsub = subscribeToKaraokeDuetRequests(
+        roomId,
+        uid,
+        isHostOrAdmin,
+        (items) => {
+          setCloudKaraokeDuetRequests((prev) => {
+            const others = prev.filter((r) => r.roomId !== roomId);
+            return [...items, ...others];
+          });
+        },
+        room?.hostId
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [currentScreen, activeKaraokeRoomId, ownedCloudKaraokeRoomIdsKey, user.isCloudSynced, user.role]);
+
+  // Visitor counter once per browser mount + offline beacon
+  useEffect(() => {
+    const visitorId = visitorIdRef.current;
+    void fetch('/api/analytics/visit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        visitorId,
+        uid: user.uid,
+        displayName: isSignedInLocally ? user.displayName : 'Tamu Lunea',
+        username: isSignedInLocally ? user.username : 'tamu',
+        screen: currentScreen,
+        isAuthenticated: Boolean(user.isCloudSynced),
+      }),
+    }).catch(() => {});
+
+    const handlePageHide = () => {
+      try {
+        const blob = new Blob([JSON.stringify({ visitorId })], {
+          type: 'application/json',
+        });
+        navigator.sendBeacon('/api/analytics/offline', blob);
+      } catch {
+        // Ignore beacon failure on unload
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, []);
+
+  // Periodic live heartbeat + Firestore online presence
+  useEffect(() => {
+    const sendHeartbeat = () => {
+      void fetch('/api/analytics/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          visitorId: visitorIdRef.current,
+          uid: user.uid,
+          displayName: isSignedInLocally ? user.displayName : 'Tamu Lunea',
+          username: isSignedInLocally ? user.username : 'tamu',
+          screen: currentScreen,
+          isAuthenticated: Boolean(user.isCloudSynced),
+        }),
+      }).catch(() => {});
+    };
+
+    sendHeartbeat();
+    const intervalId = window.setInterval(sendHeartbeat, 25_000);
+
+    if (auth.currentUser && user.isCloudSynced) {
+      void updateUserPresenceInFirestore(auth.currentUser.uid, true, currentScreen);
+    }
+
+    return () => window.clearInterval(intervalId);
+  }, [currentScreen, isSignedInLocally, user.uid, user.displayName, user.username, user.isCloudSynced]);
+
+  const refreshAdminAnalytics = useCallback(async () => {
+    setAnalyticsLoading(true);
+    try {
+      const [analyticsRes, cloudUsers] = await Promise.all([
+        fetch('/api/analytics/admin').then((r) => (r.ok ? (r.json() as Promise<AdminAnalyticsSummary>) : null)),
+        auth.currentUser && user.role === 'admin'
+          ? loadAdminUsersFromFirestore().catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      if (analyticsRes) {
+        setAdminAnalytics(analyticsRes);
+      }
+      if (cloudUsers.length > 0) {
+        setAdminUsers(cloudUsers);
+      }
+    } catch {
+      // Non-fatal analytics refresh error
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, [user.role]);
 
   const handleNavigate = (
     screen: ScreenId,
@@ -414,27 +786,43 @@ export default function App() {
     }
   };
 
-  const handleUsernameLogin = (rawUsername: string) => {
+  const handleUsernameLogin = async (
+    rawUsername: string,
+    rawPassword: string
+  ): Promise<{ ok: boolean; message?: string }> => {
     const clean = sanitizeUsername(rawUsername);
+    const valid = await verifyLocalAccountPassword(clean, rawPassword);
+    if (!valid) {
+      return { ok: false, message: 'Password tidak sesuai untuk username ini.' };
+    }
     setAuthError(null);
     setUser((prev) => ({
       ...prev,
       username: clean,
-      displayName: clean.charAt(0).toUpperCase() + clean.slice(1),
+      displayName:
+        prev.username === clean && prev.displayName
+          ? prev.displayName
+          : clean.charAt(0).toUpperCase() + clean.slice(1),
       isCloudSynced: Boolean(auth.currentUser),
     }));
     setIsSignedInLocally(true);
     handleNavigate('beranda');
+    return { ok: true };
   };
 
   const handleCompleteRegistration = async (data: {
     username: string;
+    password: string;
     displayName: string;
     avatarId: AvatarId;
     syncGoogle: boolean;
   }) => {
     setAuthError(null);
     const cleanUsername = sanitizeUsername(data.username);
+
+    if (data.password) {
+      await saveLocalAccountPassword(cleanUsername, data.password);
+    }
 
     if (data.syncGoogle) {
       setAuthLoading(true);
@@ -471,16 +859,28 @@ export default function App() {
     handleNavigate('beranda');
   };
 
-  const handleCreatePost = async (content: string) => {
+  const handleCreatePost = async (
+    content: string,
+    options?: { imageDataUrl?: string; allowRandomSpotlight?: boolean }
+  ) => {
     const trimmed = content.trim();
     if (!trimmed) return;
+    const postAuthorLabel = user.postAlias?.trim() || 'Anonim';
+    const allowRandom = options?.allowRandomSpotlight !== false;
+    const randomStatus = allowRandom ? 'pending' : 'rejected';
+
     let id = `post-local-${Date.now()}`;
     if (auth.currentUser) {
       try {
         id = await createCommunityPostInFirestore(
           auth.currentUser.uid,
-          'Anonim',
-          trimmed
+          postAuthorLabel,
+          trimmed,
+          {
+            imageDataUrl: options?.imageDataUrl,
+            allowRandomSpotlight: allowRandom,
+            randomSpotlightStatus: randomStatus,
+          }
         );
         void updateUserProfileInFirestore(auth.currentUser.uid, {
           postsCount: user.postsCount + 1,
@@ -493,16 +893,19 @@ export default function App() {
     const newPost: CommunityPost = {
       id,
       authorId: auth.currentUser?.uid || user.uid,
-      authorLabel: 'Anonim',
+      authorLabel: postAuthorLabel,
       timeLabel: 'Baru saja',
       content: trimmed,
       imageKey: 'none',
+      imageDataUrl: options?.imageDataUrl,
       likesCount: 0,
       commentsCount: 0,
       isLiked: false,
       isBookmarked: false,
       isChallengeFeatured: false,
       pointsReward: 10,
+      allowRandomSpotlight: allowRandom,
+      randomSpotlightStatus: randomStatus,
       comments: [],
     };
     setPosts((prev) => [newPost, ...prev]);
@@ -510,7 +913,14 @@ export default function App() {
   };
 
   const handleDeletePost = async (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
     setPosts((prev) => prev.filter((p) => p.id !== postId));
+    if (spotlightOffer?.sourceType === 'post' && spotlightOffer.sourceId === postId) {
+      setSpotlightOffer(null);
+    }
+    if (target && (target.authorId === user.uid || target.authorId === 'me' || target.authorId === 'local-dreamer')) {
+      setUser((prev) => ({ ...prev, postsCount: Math.max(0, prev.postsCount - 1) }));
+    }
     if (auth.currentUser) {
       await deleteCommunityPostInFirestore(postId);
     }
@@ -643,7 +1053,7 @@ export default function App() {
     }
   };
 
-  const handleSendEloraMessage = async (text: string, mode: 'chat' | 'voice') => {
+  const handleSendEloraMessage = async (text: string, mode: 'chat' | 'voice', mood?: string) => {
     const trimmed = text.trim();
     if (!trimmed || eloraSending) return;
 
@@ -677,6 +1087,7 @@ export default function App() {
           history: historySnapshot,
           userName: user.displayName,
           mode,
+          mood,
         }),
       });
       const payload = (await response.json()) as { reply?: string; error?: string };
@@ -707,6 +1118,22 @@ export default function App() {
     }
   };
 
+  const handleAppendEloraVoiceTurn = useCallback((role: 'user' | 'model', text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const timeLabel = nowTimeLabel();
+    const newMsg: EloraMessage = {
+      id: `elora-live-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role,
+      text: trimmed,
+      timeLabel,
+    };
+    setEloraMessages((prev) => [...prev, newMsg]);
+    if (auth.currentUser) {
+      void saveEloraMessageInFirestore(auth.currentUser.uid, role, trimmed, timeLabel);
+    }
+  }, []);
+
   const handleToggleFavoriteDiary = (id: string) => {
     const target = diaries.find((d) => d.id === id);
     const nextFav = target ? !target.isFavorite : true;
@@ -722,6 +1149,8 @@ export default function App() {
     title: string;
     content: string;
     visibility: 'pribadi' | 'publik';
+    imageDataUrl?: string;
+    allowRandomSpotlight?: boolean;
   }) => {
     const dateLabel = new Date().toLocaleDateString('id-ID', {
       day: 'numeric',
@@ -729,7 +1158,9 @@ export default function App() {
       year: 'numeric',
     });
     const imageKey: DiaryEntry['imageKey'] =
-      data.visibility === 'publik' ? 'lake' : 'sunset';
+      data.imageDataUrl ? 'none' : data.visibility === 'publik' ? 'lake' : 'sunset';
+    const allowRandom = data.allowRandomSpotlight !== false;
+    const randomStatus = allowRandom ? 'pending' : 'rejected';
 
     let id = `diary-local-${Date.now()}`;
     if (auth.currentUser) {
@@ -742,6 +1173,9 @@ export default function App() {
           visibility: data.visibility,
           isFavorite: false,
           imageKey,
+          imageDataUrl: data.imageDataUrl,
+          allowRandomSpotlight: allowRandom,
+          randomSpotlightStatus: randomStatus,
           dateLabel,
         });
       } catch (err) {
@@ -758,6 +1192,9 @@ export default function App() {
       visibility: data.visibility,
       isFavorite: false,
       imageKey,
+      imageDataUrl: data.imageDataUrl,
+      allowRandomSpotlight: allowRandom,
+      randomSpotlightStatus: randomStatus,
       dateLabel,
       createdAtMs: Date.now(),
     };
@@ -766,33 +1203,421 @@ export default function App() {
 
   const handleUpdateDiary = async (
     id: string,
-    data: { title: string; content: string; visibility: 'pribadi' | 'publik' }
+    data: {
+      title: string;
+      content: string;
+      visibility: 'pribadi' | 'publik';
+      imageDataUrl?: string;
+      allowRandomSpotlight?: boolean;
+    }
   ) => {
+    const nextStatus =
+      data.allowRandomSpotlight === false
+        ? 'rejected'
+        : data.allowRandomSpotlight === true
+        ? 'pending'
+        : undefined;
     setDiaries((prev) =>
-      prev.map((d) => (d.id === id ? { ...d, ...data } : d))
+      prev.map((d) =>
+        d.id === id
+          ? {
+              ...d,
+              title: data.title,
+              content: data.content,
+              visibility: data.visibility,
+              imageDataUrl: data.imageDataUrl !== undefined ? data.imageDataUrl || undefined : d.imageDataUrl,
+              allowRandomSpotlight:
+                data.allowRandomSpotlight !== undefined ? data.allowRandomSpotlight : d.allowRandomSpotlight,
+              randomSpotlightStatus: nextStatus || d.randomSpotlightStatus,
+            }
+          : d
+      )
     );
     if (auth.currentUser) {
-      await updateDiaryInFirestore(id, data);
+      await updateDiaryInFirestore(id, {
+        ...data,
+        randomSpotlightStatus: nextStatus,
+      });
     }
   };
 
   const handleDeleteDiary = async (id: string) => {
     setDiaries((prev) => prev.filter((d) => d.id !== id));
+    if (spotlightOffer?.sourceType === 'diary' && spotlightOffer.sourceId === id) {
+      setSpotlightOffer(null);
+    }
     if (auth.currentUser) {
       await deleteDiaryInFirestore(id);
     }
   };
 
-  const handleAddKaraokePlaylist = async (name: string, songsCountLabel: string) => {
+  // Automatically pick a random eligible curhat/diary spotlight proposal if none active
+  useEffect(() => {
+    if (!isSignedInLocally) return;
+    if (spotlightOffer) {
+      const stillExists =
+        spotlightOffer.sourceType === 'diary'
+          ? diaries.some(
+              (d) =>
+                d.id === spotlightOffer.sourceId &&
+                d.randomSpotlightStatus !== 'rejected' &&
+                d.randomSpotlightStatus !== 'accepted'
+            )
+          : posts.some(
+              (p) =>
+                p.id === spotlightOffer.sourceId &&
+                p.randomSpotlightStatus !== 'rejected' &&
+                p.randomSpotlightStatus !== 'accepted'
+            );
+      if (stillExists) return;
+    }
+
+    const nextOffer = pickRandomSpotlightOffer({
+      diaries,
+      posts,
+      userUid: user.uid,
+    });
+    setSpotlightOffer(nextOffer);
+  }, [isSignedInLocally, diaries, posts, user.uid, spotlightOffer]);
+
+  const handleRerollSpotlightOffer = useCallback(
+    (preferredSource?: 'diary' | 'post') => {
+      setSpotlightFeedback(null);
+      const excludeKey = spotlightOffer
+        ? `${spotlightOffer.sourceType}:${spotlightOffer.sourceId}`
+        : undefined;
+      const next = pickRandomSpotlightOffer({
+        diaries,
+        posts,
+        userUid: user.uid,
+        preferredSource,
+        excludeKey,
+      });
+      setSpotlightOffer(next);
+      if (!next) {
+        setSpotlightFeedback({
+          status: 'rejected',
+          message: 'Belum ada curhatan atau diary baru yang menunggu persetujuan acak sistem.',
+        });
+      }
+    },
+    [diaries, posts, user.uid, spotlightOffer]
+  );
+
+  const handlePublishSpotlightEntry = async (params: {
+    sourceType: 'diary' | 'post';
+    sourceId: string;
+    content: string;
+    imageDataUrl?: string;
+    imageKey?: 'sunset' | 'flowers' | 'lake' | 'none';
+    target: RandomSpotlightTarget;
+    proposedPollQuestion?: string;
+    proposedPollOptions?: [string, string, string];
+  }) => {
+    const anonAuthor = user.postAlias?.trim() || 'Anonim';
+    const uid = auth.currentUser?.uid || user.uid;
+
+    if (params.sourceType === 'diary') {
+      setDiaries((prev) =>
+        prev.map((d) =>
+          d.id === params.sourceId
+            ? {
+                ...d,
+                allowRandomSpotlight: true,
+                randomSpotlightStatus: 'accepted',
+                spotlightTarget: params.target,
+              }
+            : d
+        )
+      );
+      if (auth.currentUser) {
+        void updateDiarySpotlightInFirestore(params.sourceId, {
+          allowRandomSpotlight: true,
+          randomSpotlightStatus: 'accepted',
+          spotlightTarget: params.target,
+        });
+      }
+    } else {
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === params.sourceId
+            ? {
+                ...p,
+                allowRandomSpotlight: true,
+                randomSpotlightStatus: 'accepted',
+                spotlightTarget: params.target,
+                isChallengeFeatured: params.target === 'tantangan' ? true : p.isChallengeFeatured,
+                pointsReward: params.target === 'tantangan' ? 15 : p.pointsReward,
+              }
+            : p
+        )
+      );
+      if (auth.currentUser) {
+        void updateCommunityPostSpotlightInFirestore(params.sourceId, {
+          allowRandomSpotlight: true,
+          randomSpotlightStatus: 'accepted',
+          spotlightTarget: params.target,
+          isChallengeFeatured: params.target === 'tantangan' ? true : undefined,
+        });
+      }
+    }
+
+    if (params.target === 'tantangan') {
+      if (params.sourceType === 'diary') {
+        const mappedImageKey: CommunityPost['imageKey'] =
+          params.imageKey === 'lake' || params.imageKey === 'sunset' ? params.imageKey : 'none';
+        let postId = `post-challenge-local-${Date.now()}`;
+        if (auth.currentUser) {
+          try {
+            postId = await createCommunityPostInFirestore(
+              auth.currentUser.uid,
+              anonAuthor,
+              params.content,
+              {
+                imageDataUrl: params.imageDataUrl,
+                imageKey: mappedImageKey,
+                isChallengeFeatured: true,
+                pointsReward: 15,
+                allowRandomSpotlight: true,
+                randomSpotlightStatus: 'accepted',
+                spotlightTarget: 'tantangan',
+                sourceDiaryId: params.sourceId,
+              }
+            );
+          } catch (err) {
+            console.error(err);
+          }
+        }
+        const challengeCreated: CommunityPost = {
+          id: postId,
+          authorId: uid,
+          authorLabel: anonAuthor,
+          timeLabel: 'Tantangan Pilihan Acak',
+          content: params.content,
+          imageKey: mappedImageKey,
+          imageDataUrl: params.imageDataUrl,
+          likesCount: 0,
+          commentsCount: 0,
+          isLiked: false,
+          isBookmarked: false,
+          isChallengeFeatured: true,
+          pointsReward: 15,
+          allowRandomSpotlight: true,
+          randomSpotlightStatus: 'accepted',
+          spotlightTarget: 'tantangan',
+          sourceDiaryId: params.sourceId,
+          comments: [],
+        };
+        setPosts((prev) => [challengeCreated, ...prev]);
+      } else {
+        // Move accepted curhat post to the top as the active featured challenge
+        setPosts((prev) => {
+          const picked = prev.find((p) => p.id === params.sourceId);
+          if (!picked) return prev;
+          const updated: CommunityPost = {
+            ...picked,
+            isChallengeFeatured: true,
+            pointsReward: 15,
+            randomSpotlightStatus: 'accepted',
+            spotlightTarget: 'tantangan',
+          };
+          return [updated, ...prev.filter((p) => p.id !== params.sourceId)];
+        });
+      }
+
+      setSpotlightFeedback({
+        status: 'accepted',
+        message: 'Diterima! Catatanmu sekarang tampil secara anonim di Tantangan Harian (+15 Poin).',
+      });
+    } else {
+      const { buildPollFromText } = await import('./lib/spotlightGenerator');
+      const drafted =
+        params.proposedPollQuestion && params.proposedPollOptions
+          ? { question: params.proposedPollQuestion, options: params.proposedPollOptions }
+          : buildPollFromText(params.content);
+
+      let pollId = `poll-local-${Date.now()}`;
+      if (auth.currentUser) {
+        try {
+          pollId = await createCommunityPollInFirestore({
+            authorId: auth.currentUser.uid,
+            sourceLabel: `Dari ${params.sourceType === 'diary' ? 'Diary' : 'Curhat'} Anonim Komunitas`,
+            imageDataUrl: params.imageDataUrl,
+            question: drafted.question,
+            labelA: drafted.options[0],
+            labelB: drafted.options[1],
+            labelC: drafted.options[2],
+          });
+        } catch (err) {
+          console.error(err);
+        }
+      }
+
+      setPoll({
+        id: pollId,
+        authorId: uid,
+        sourceLabel: `Dari ${params.sourceType === 'diary' ? 'Diary' : 'Curhat'} Anonim Komunitas`,
+        imageDataUrl: params.imageDataUrl,
+        question: drafted.question,
+        options: [
+          { id: 'a', label: drafted.options[0], votes: 0 },
+          { id: 'b', label: drafted.options[1], votes: 0 },
+          { id: 'c', label: drafted.options[2], votes: 0 },
+        ],
+        votedOptionId: null,
+      });
+
+      setSpotlightFeedback({
+        status: 'accepted',
+        message: 'Diterima! Curhatanmu telah dijadikan Jejak Pendapat baru untuk komunitas.',
+      });
+    }
+  };
+
+  const handleAcceptSpotlightOffer = async (offer: RandomSpotlightOffer) => {
+    await handlePublishSpotlightEntry(offer);
+    setSpotlightOffer(null);
+  };
+
+  const handleRejectSpotlightOffer = async (offer: RandomSpotlightOffer) => {
+    if (offer.sourceType === 'diary') {
+      setDiaries((prev) =>
+        prev.map((d) =>
+          d.id === offer.sourceId
+            ? { ...d, allowRandomSpotlight: false, randomSpotlightStatus: 'rejected' }
+            : d
+        )
+      );
+      if (auth.currentUser) {
+        void updateDiarySpotlightInFirestore(offer.sourceId, {
+          allowRandomSpotlight: false,
+          randomSpotlightStatus: 'rejected',
+        });
+      }
+    } else {
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === offer.sourceId
+            ? { ...p, allowRandomSpotlight: false, randomSpotlightStatus: 'rejected' }
+            : p
+        )
+      );
+      if (auth.currentUser) {
+        void updateCommunityPostSpotlightInFirestore(offer.sourceId, {
+          allowRandomSpotlight: false,
+          randomSpotlightStatus: 'rejected',
+        });
+      }
+    }
+
+    setSpotlightOffer(null);
+    setSpotlightFeedback({
+      status: 'rejected',
+      message: 'Ditolak. Catatan ini tetap aman dan tidak akan diposting ke Tantangan Harian atau Jejak Pendapat.',
+    });
+  };
+
+  const handleRespondEntrySpotlight = async (
+    sourceType: 'diary' | 'post',
+    sourceId: string,
+    decision: 'accept' | 'reject',
+    target: RandomSpotlightTarget = 'tantangan'
+  ) => {
+    if (decision === 'reject') {
+      if (sourceType === 'diary') {
+        setDiaries((prev) =>
+          prev.map((d) =>
+            d.id === sourceId
+              ? { ...d, allowRandomSpotlight: false, randomSpotlightStatus: 'rejected' }
+              : d
+          )
+        );
+        if (auth.currentUser) {
+          void updateDiarySpotlightInFirestore(sourceId, {
+            allowRandomSpotlight: false,
+            randomSpotlightStatus: 'rejected',
+          });
+        }
+      } else {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === sourceId
+              ? { ...p, allowRandomSpotlight: false, randomSpotlightStatus: 'rejected', isChallengeFeatured: false }
+              : p
+          )
+        );
+        if (auth.currentUser) {
+          void updateCommunityPostSpotlightInFirestore(sourceId, {
+            allowRandomSpotlight: false,
+            randomSpotlightStatus: 'rejected',
+            isChallengeFeatured: false,
+          });
+        }
+      }
+      if (spotlightOffer?.sourceType === sourceType && spotlightOffer.sourceId === sourceId) {
+        setSpotlightOffer(null);
+      }
+      setSpotlightFeedback({
+        status: 'rejected',
+        message: 'Pilihan acak untuk catatan ini ditolak. Tetap terjaga privat untukmu.',
+      });
+      return;
+    }
+
+    if (sourceType === 'diary') {
+      const entry = diaries.find((d) => d.id === sourceId);
+      if (!entry) return;
+      await handlePublishSpotlightEntry({
+        sourceType: 'diary',
+        sourceId,
+        content: entry.content,
+        imageDataUrl: entry.imageDataUrl,
+        imageKey: entry.imageKey,
+        target,
+      });
+    } else {
+      const post = posts.find((p) => p.id === sourceId);
+      if (!post) return;
+      await handlePublishSpotlightEntry({
+        sourceType: 'post',
+        sourceId,
+        content: post.content,
+        imageDataUrl: post.imageDataUrl,
+        imageKey: post.imageKey,
+        target,
+      });
+    }
+  };
+
+  const handleDeletePoll = async (pollId: string) => {
+    setPoll(INITIAL_POLL);
+    if (auth.currentUser) {
+      await deleteCommunityPollInFirestore(pollId);
+    }
+  };
+
+  const handleAddKaraokePlaylist = async (
+    name: string,
+    songsCountLabel: string,
+    options?: { visibility?: 'saya' | 'publik'; youtubeUrl?: string; youtubeVideoId?: string }
+  ) => {
+    const visibility = options?.visibility || 'saya';
+    const youtubeUrl = options?.youtubeUrl;
+    const youtubeVideoId = options?.youtubeVideoId;
+    const karaokeOwnerLabel = user.karaokeAlias?.trim() || user.displayName;
+
     let id = `kar-local-${Date.now()}`;
     if (auth.currentUser) {
       try {
         id = await createKaraokePlaylistInFirestore({
           ownerId: auth.currentUser.uid,
+          ownerLabel: karaokeOwnerLabel,
           name,
           songsCountLabel,
-          visibility: 'saya',
+          visibility,
           imageKey: 'stage',
+          youtubeUrl,
+          youtubeVideoId,
         });
       } catch (err) {
         console.error(err);
@@ -802,16 +1627,25 @@ export default function App() {
     const newPlaylist: KaraokePlaylist = {
       id,
       ownerId: auth.currentUser?.uid || user.uid,
+      ownerLabel: karaokeOwnerLabel,
       name,
       songsCountLabel,
-      visibility: 'saya',
+      visibility,
       imageKey: 'stage',
+      youtubeUrl,
+      youtubeVideoId,
       durationSec: 210,
-      sampleLyrics: [
-        `Menyanyikan lagu pilihan dari ${name}...`,
-        'Lepaskan beban pikiran lewat alunan nada yang hangat...',
-        'Lunea selalu menjadi ruang aman untuk suaramu.',
-      ],
+      sampleLyrics: youtubeVideoId
+        ? [
+            `Memutar lagu YouTube untuk ${name}...`,
+            'Nyanyikan dengan mikrofonmu sesuai irama video...',
+            'Rekam suaramu kapan saja di Lunea Karaoke Room.',
+          ]
+        : [
+            `Menyanyikan lagu pilihan dari ${name}...`,
+            'Lepaskan beban pikiran lewat alunan nada yang hangat...',
+            'Lunea selalu menjadi ruang aman untuk suaramu.',
+          ],
     };
     setPlaylists((prev) => [newPlaylist, ...prev]);
   };
@@ -835,47 +1669,450 @@ export default function App() {
     }
   };
 
+  const handleSaveKaraokeRoom = async (config: {
+    roomId?: string;
+    title: string;
+    songTitle: string;
+    playlistId?: string;
+    privacyMode: 'public' | 'private';
+    allowDuetRequests: boolean;
+    invitedPartnerName?: string;
+  }): Promise<string> => {
+    const karaokeHostName = user.karaokeAlias?.trim() || user.displayName;
+    const hostId = auth.currentUser?.uid || user.uid;
+    const existing = config.roomId ? karaokeRooms.find((r) => r.id === config.roomId) : undefined;
+    const trimmedTitle = config.title.trim() || `Room Duet ${karaokeHostName}`;
+    const trimmedSong = config.songTitle.trim() || 'Lagu Pilihan';
+    const trimmedInvite = config.invitedPartnerName?.trim() || undefined;
+
+    if (existing) {
+      const updatedRoom: KaraokeRoom = {
+        ...existing,
+        hostName: karaokeHostName,
+        hostAvatarId: user.avatarId,
+        title: trimmedTitle,
+        songTitle: trimmedSong,
+        playlistId: config.playlistId ?? existing.playlistId,
+        privacyMode: config.privacyMode,
+        allowDuetRequests: config.allowDuetRequests,
+        invitedPartnerName: trimmedInvite,
+        maxDuetGuests: 1,
+        isActive: true,
+        isMine: true,
+      };
+      setKaraokeRooms((prev) => prev.map((r) => (r.id === existing.id ? updatedRoom : r)));
+
+      if (auth.currentUser && !existing.id.startsWith('kar-room-') && !existing.id.includes('-local-')) {
+        await updateKaraokeRoomSettingsInFirestore(existing.id, {
+          title: trimmedTitle,
+          songTitle: trimmedSong,
+          playlistId: config.playlistId,
+          privacyMode: config.privacyMode,
+          allowDuetRequests: config.allowDuetRequests,
+          invitedPartnerName: trimmedInvite || '',
+          isActive: true,
+        });
+      } else {
+        await fetch(`/api/karaoke-rooms/${encodeURIComponent(existing.id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: trimmedTitle,
+            songTitle: trimmedSong,
+            playlistId: config.playlistId,
+            privacyMode: config.privacyMode,
+            allowDuetRequests: config.allowDuetRequests,
+            invitedPartnerName: trimmedInvite || '',
+            isActive: true,
+          }),
+        }).catch(() => {});
+      }
+      return existing.id;
+    }
+
+    let id = `kar-room-${Date.now()}`;
+    if (auth.currentUser) {
+      try {
+        id = await createKaraokeRoomInFirestore({
+          hostId: auth.currentUser.uid,
+          hostName: karaokeHostName,
+          hostAvatarId: user.avatarId,
+          title: trimmedTitle,
+          songTitle: trimmedSong,
+          playlistId: config.playlistId,
+          privacyMode: config.privacyMode,
+          allowDuetRequests: config.allowDuetRequests,
+          invitedPartnerName: trimmedInvite,
+          maxDuetGuests: 1,
+          isActive: true,
+          listenersCount: 1,
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    } else {
+      try {
+        const res = await fetch('/api/karaoke-rooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            hostId,
+            hostName: karaokeHostName,
+            hostAvatarId: user.avatarId,
+            title: trimmedTitle,
+            songTitle: trimmedSong,
+            playlistId: config.playlistId,
+            privacyMode: config.privacyMode,
+            allowDuetRequests: config.allowDuetRequests,
+            invitedPartnerName: trimmedInvite,
+            maxDuetGuests: 1,
+            isActive: true,
+            listenersCount: 1,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { item?: KaraokeRoom };
+          if (data.item?.id) id = data.item.id;
+        }
+      } catch {
+        // Non-fatal server fallback
+      }
+    }
+
+    const newRoom: KaraokeRoom = {
+      id,
+      hostId,
+      hostName: karaokeHostName,
+      hostAvatarId: user.avatarId,
+      title: trimmedTitle,
+      songTitle: trimmedSong,
+      playlistId: config.playlistId,
+      privacyMode: config.privacyMode,
+      allowDuetRequests: config.allowDuetRequests,
+      invitedPartnerName: trimmedInvite,
+      maxDuetGuests: 1,
+      isActive: true,
+      listenersCount: 1,
+      isMine: true,
+    };
+    setKaraokeRooms((prev) => [newRoom, ...prev.filter((r) => r.id !== id)]);
+    setActiveKaraokeRoomId(id);
+    return id;
+  };
+
+  const handleDeleteKaraokeRoom = async (roomId: string) => {
+    setKaraokeRooms((prev) => prev.filter((r) => r.id !== roomId));
+    setActiveKaraokeRoomId((prev) => (prev === roomId ? null : prev));
+    if (auth.currentUser && !roomId.startsWith('kar-room-') && !roomId.includes('-local-')) {
+      await deleteKaraokeRoomInFirestore(roomId);
+    } else {
+      await fetch(`/api/karaoke-rooms/${encodeURIComponent(roomId)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    }
+  };
+
+  const handleRequestKaraokeDuet = async (room: KaraokeRoom, note?: string) => {
+    const requesterName = user.karaokeAlias?.trim() || user.displayName;
+    const requesterId = auth.currentUser?.uid || user.uid;
+    const isServerOnlyRoom = room.id.startsWith('kar-room-') || room.id.includes('-local-');
+
+    if (auth.currentUser && !isServerOnlyRoom) {
+      const reqId = await submitKaraokeDuetRequestInFirestore({
+        roomId: room.id,
+        hostId: room.hostId,
+        requesterId: auth.currentUser.uid,
+        requesterName,
+        avatarId: user.avatarId,
+        note,
+      });
+      setCloudKaraokeDuetRequests((prev) => [
+        {
+          id: reqId,
+          roomId: room.id,
+          hostId: room.hostId,
+          requesterId: auth.currentUser!.uid,
+          requesterName,
+          avatarId: user.avatarId,
+          note,
+          status: 'Menunggu',
+          createdAtLabel: nowTimeLabel(),
+        },
+        ...prev.filter((r) => !(r.roomId === room.id && r.requesterId === auth.currentUser!.uid)),
+      ]);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/karaoke-rooms/${encodeURIComponent(room.id)}/duet-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostId: room.hostId,
+          requesterId,
+          requesterName,
+          avatarId: user.avatarId,
+          note,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { item?: KaraokeDuetRequest };
+        if (data.item) {
+          setWsKaraokeDuetRequests((prev) => [
+            data.item!,
+            ...prev.filter((r) => !(r.roomId === room.id && r.requesterId === requesterId)),
+          ]);
+        }
+      }
+    } catch {
+      setWsKaraokeDuetRequests((prev) => [
+        {
+          id: `kdr-${Date.now()}`,
+          roomId: room.id,
+          hostId: room.hostId,
+          requesterId,
+          requesterName,
+          avatarId: user.avatarId,
+          note,
+          status: 'Menunggu',
+          createdAtLabel: nowTimeLabel(),
+        },
+        ...prev.filter((r) => !(r.roomId === room.id && r.requesterId === requesterId)),
+      ]);
+    }
+  };
+
+  const handleRespondKaraokeDuetRequest = async (
+    roomId: string,
+    requestId: string,
+    status: 'Disetujui' | 'Ditolak' | 'Selesai'
+  ) => {
+    const targetReq = karaokeDuetRequests.find((r) => r.id === requestId);
+    const previousApproved =
+      status === 'Disetujui'
+        ? karaokeDuetRequests.filter((r) => r.roomId === roomId && r.id !== requestId && r.status === 'Disetujui')
+        : [];
+
+    const applyLocalStatus = (list: KaraokeDuetRequest[]) =>
+      list.map((r) => {
+        if (r.id === requestId) return { ...r, status };
+        if (status === 'Disetujui' && r.roomId === roomId && r.status === 'Disetujui') {
+          return { ...r, status: 'Selesai' as const };
+        }
+        return r;
+      });
+
+    setCloudKaraokeDuetRequests(applyLocalStatus);
+    setWsKaraokeDuetRequests(applyLocalStatus);
+
+    if (targetReq) {
+      setKaraokeRooms((prev) =>
+        prev.map((room) => {
+          if (room.id !== roomId) return room;
+          if (status === 'Disetujui') {
+            return {
+              ...room,
+              activePartnerId: targetReq.requesterId,
+              activePartnerName: targetReq.requesterName,
+            };
+          }
+          if (room.activePartnerId === targetReq.requesterId) {
+            return {
+              ...room,
+              activePartnerId: undefined,
+              activePartnerName: undefined,
+            };
+          }
+          return room;
+        })
+      );
+    }
+
+    if (auth.currentUser && !requestId.startsWith('kdr-')) {
+      for (const old of previousApproved) {
+        if (!old.id.startsWith('kdr-')) {
+          await updateKaraokeDuetRequestStatusInFirestore(roomId, old.id, 'Selesai');
+        }
+      }
+      await updateKaraokeDuetRequestStatusInFirestore(roomId, requestId, status);
+      if (targetReq) {
+        await updateKaraokeRoomSettingsInFirestore(
+          roomId,
+          status === 'Disetujui'
+            ? {
+                activePartnerId: targetReq.requesterId,
+                activePartnerName: targetReq.requesterName,
+              }
+            : {
+                activePartnerId: '',
+                activePartnerName: '',
+              }
+        );
+      }
+    } else {
+      await fetch(
+        `/api/karaoke-rooms/${encodeURIComponent(roomId)}/duet-requests/${encodeURIComponent(requestId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        }
+      ).catch(() => {});
+    }
+  };
+
+  const handleCancelKaraokeDuetRequest = async (roomId: string, requestId: string) => {
+    const targetReq = karaokeDuetRequests.find((r) => r.id === requestId);
+    setCloudKaraokeDuetRequests((prev) => prev.filter((r) => r.id !== requestId));
+    setWsKaraokeDuetRequests((prev) => prev.filter((r) => r.id !== requestId));
+
+    if (targetReq) {
+      setKaraokeRooms((prev) =>
+        prev.map((room) =>
+          room.id === roomId && room.activePartnerId === targetReq.requesterId
+            ? { ...room, activePartnerId: undefined, activePartnerName: undefined }
+            : room
+        )
+      );
+    }
+
+    if (auth.currentUser && !requestId.startsWith('kdr-')) {
+      await cancelKaraokeDuetRequestInFirestore(roomId, requestId);
+      if (targetReq && targetReq.status === 'Disetujui') {
+        await updateKaraokeRoomSettingsInFirestore(roomId, {
+          activePartnerId: '',
+          activePartnerName: '',
+        });
+      }
+    } else {
+      await fetch(
+        `/api/karaoke-rooms/${encodeURIComponent(roomId)}/duet-requests/${encodeURIComponent(requestId)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+    }
+  };
+
   const handleTogglePodcastRemind = (id: string) => {
     setPodcasts((prev) =>
       prev.map((p) => (p.id === id ? { ...p, isReminded: !p.isReminded } : p))
     );
   };
 
-  const handleCreatePodcast = async (title: string, scheduleLabel: string) => {
+  const handleCreatePodcast = async (config: PodcastRoomConfig): Promise<string> => {
+    const podcastHostName = user.podcastAlias?.trim() || user.displayName;
+    const hostId = auth.currentUser?.uid || user.uid;
+    const resolvedSchedule = config.startLiveNow ? 'Sedang Mengudara' : config.scheduleLabel;
+    const resolvedTheme = config.theme.trim() || 'Self-Care & Ketenangan';
     let id = `pod-local-${Date.now()}`;
     if (auth.currentUser) {
       try {
         id = await createPodcastInFirestore({
           hostId: auth.currentUser.uid,
-          hostName: user.displayName,
-          title,
-          category: 'Terjadwal',
+          hostName: podcastHostName,
+          title: config.title,
+          theme: resolvedTheme,
+          category: resolvedTheme,
           durationLabel: '30 mnt',
-          scheduleLabel,
-          listenersCount: 0,
-          isLive: false,
-          imageKey: 'studio',
+          scheduleLabel: resolvedSchedule,
+          listenersCount: config.startLiveNow ? 1 : 0,
+          isLive: config.startLiveNow,
+          maxGuests: config.maxGuests,
+          allowGuestRequests: config.allowGuestRequests,
+          invitedGuests: config.invitedGuests,
+          linkedPlaylistId: config.linkedPlaylistId,
+          imageKey: config.imageKey,
         });
       } catch (err) {
         console.error(err);
+      }
+    } else {
+      try {
+        const res = await fetch('/api/podcasts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            hostId,
+            hostName: podcastHostName,
+            title: config.title,
+            theme: resolvedTheme,
+            category: resolvedTheme,
+            durationLabel: '30 mnt',
+            scheduleLabel: resolvedSchedule,
+            listenersCount: config.startLiveNow ? 1 : 0,
+            isLive: config.startLiveNow,
+            maxGuests: config.maxGuests,
+            allowGuestRequests: config.allowGuestRequests,
+            invitedGuests: config.invitedGuests,
+            linkedPlaylistId: config.linkedPlaylistId,
+            imageKey: config.imageKey,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { item?: PodcastBroadcast };
+          if (data.item?.id) id = data.item.id;
+        }
+      } catch {
+        // Non-fatal server fallback
       }
     }
 
     const newPod: PodcastBroadcast = {
       id,
-      hostId: auth.currentUser?.uid || user.uid,
-      hostName: user.displayName,
-      title,
-      category: 'Terjadwal',
+      hostId,
+      hostName: podcastHostName,
+      title: config.title,
+      theme: resolvedTheme,
+      category: resolvedTheme,
       durationLabel: '30 mnt',
-      scheduleLabel,
-      listenersCount: 0,
-      isLive: false,
+      scheduleLabel: resolvedSchedule,
+      listenersCount: config.startLiveNow ? 1 : 0,
+      isLive: config.startLiveNow,
       isMine: true,
       isReminded: true,
-      imageKey: 'studio',
+      maxGuests: config.maxGuests,
+      allowGuestRequests: config.allowGuestRequests,
+      invitedGuests: config.invitedGuests,
+      linkedPlaylistId: config.linkedPlaylistId,
+      imageKey: config.imageKey,
     };
-    setPodcasts((prev) => [newPod, ...prev]);
+    setPodcasts((prev) => [newPod, ...prev.filter((p) => p.id !== id)]);
+    setActivePodcastId(id);
+    return id;
+  };
+
+  const handleUpdatePodcastSettings = async (
+    podcastId: string,
+    updates: {
+      title?: string;
+      theme?: string;
+      maxGuests?: number;
+      allowGuestRequests?: boolean;
+      invitedGuests?: string[];
+      linkedPlaylistId?: string;
+    }
+  ) => {
+    setPodcasts((prev) =>
+      prev.map((p) =>
+        p.id === podcastId
+          ? {
+              ...p,
+              ...updates,
+              category: updates.theme || p.category,
+            }
+          : p
+      )
+    );
+    if (auth.currentUser && !podcastId.includes('-local-')) {
+      await updatePodcastSettingsInFirestore(podcastId, updates);
+    } else {
+      await fetch(`/api/podcasts/${encodeURIComponent(podcastId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      }).catch(() => {});
+    }
   };
 
   const handleTogglePodcastLive = async (podcastId: string, nextLive: boolean) => {
@@ -890,15 +2127,28 @@ export default function App() {
           : p
       )
     );
-    if (auth.currentUser) {
+    if (auth.currentUser && !podcastId.includes('-local-')) {
       await togglePodcastLiveInFirestore(podcastId, nextLive);
+    } else {
+      await fetch(`/api/podcasts/${encodeURIComponent(podcastId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          isLive: nextLive,
+          scheduleLabel: nextLive ? 'Sedang Mengudara' : 'Rekaman Komunitas',
+        }),
+      }).catch(() => {});
     }
   };
 
   const handleDeletePodcast = async (podcastId: string) => {
     setPodcasts((prev) => prev.filter((p) => p.id !== podcastId));
-    if (auth.currentUser) {
+    if (auth.currentUser && !podcastId.includes('-local-')) {
       await deletePodcastInFirestore(podcastId);
+    } else {
+      await fetch(`/api/podcasts/${encodeURIComponent(podcastId)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
     }
   };
 
@@ -907,11 +2157,12 @@ export default function App() {
     text: string,
     isHeart: boolean
   ) => {
+    const podcastAuthorName = user.podcastAlias?.trim() || user.displayName;
     const newMsg: PodcastMessage = {
       id: `pm-${Date.now()}`,
       podcastId,
       authorId: auth.currentUser?.uid || user.uid,
-      authorName: user.displayName,
+      authorName: podcastAuthorName,
       avatarId: user.avatarId,
       text,
       isHeart,
@@ -922,11 +2173,126 @@ export default function App() {
       void sendPodcastMessageInFirestore({
         podcastId,
         authorId: auth.currentUser.uid,
-        authorName: user.displayName,
+        authorName: podcastAuthorName,
         avatarId: user.avatarId,
         text,
         isHeart,
       });
+    }
+  };
+
+  const handleRequestJoinPodcast = async (podcast: PodcastBroadcast, note?: string) => {
+    const requesterName = user.podcastAlias?.trim() || user.displayName;
+    const requesterId = auth.currentUser?.uid || user.uid;
+
+    const isSeedOrLocalRoom =
+      podcast.id.startsWith('pod-seed') ||
+      podcast.id.startsWith('pod-sched') ||
+      podcast.id.startsWith('pod-mine') ||
+      podcast.id.includes('-local-');
+
+    if (auth.currentUser && !isSeedOrLocalRoom) {
+      const reqId = await submitPodcastJoinRequestInFirestore({
+        podcastId: podcast.id,
+        hostId: podcast.hostId,
+        requesterId: auth.currentUser.uid,
+        requesterName,
+        avatarId: user.avatarId,
+        note,
+      });
+      setCloudJoinRequests((prev) => [
+        {
+          id: reqId,
+          podcastId: podcast.id,
+          hostId: podcast.hostId,
+          requesterId: auth.currentUser!.uid,
+          requesterName,
+          avatarId: user.avatarId,
+          note,
+          status: 'Menunggu',
+          createdAtLabel: nowTimeLabel(),
+        },
+        ...prev.filter((r) => !(r.podcastId === podcast.id && r.requesterId === auth.currentUser!.uid)),
+      ]);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/podcasts/${encodeURIComponent(podcast.id)}/join-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostId: podcast.hostId,
+          requesterId,
+          requesterName,
+          avatarId: user.avatarId,
+          note,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { item?: PodcastJoinRequest };
+        if (data.item) {
+          setWsJoinRequests((prev) => [
+            data.item!,
+            ...prev.filter((r) => !(r.podcastId === podcast.id && r.requesterId === requesterId)),
+          ]);
+        }
+      }
+    } catch {
+      setWsJoinRequests((prev) => [
+        {
+          id: `pjr-local-${Date.now()}`,
+          podcastId: podcast.id,
+          hostId: podcast.hostId,
+          requesterId,
+          requesterName,
+          avatarId: user.avatarId,
+          note,
+          status: 'Menunggu',
+          createdAtLabel: nowTimeLabel(),
+        },
+        ...prev.filter((r) => !(r.podcastId === podcast.id && r.requesterId === requesterId)),
+      ]);
+    }
+  };
+
+  const handleRespondJoinRequest = async (
+    podcastId: string,
+    requestId: string,
+    status: 'Disetujui' | 'Ditolak' | 'Selesai'
+  ) => {
+    setCloudJoinRequests((prev) =>
+      prev.map((r) => (r.id === requestId ? { ...r, status } : r))
+    );
+    setWsJoinRequests((prev) =>
+      prev.map((r) => (r.id === requestId ? { ...r, status } : r))
+    );
+
+    if (auth.currentUser && !requestId.startsWith('pjr-')) {
+      await updatePodcastJoinRequestStatusInFirestore(podcastId, requestId, status);
+    } else {
+      await fetch(
+        `/api/podcasts/${encodeURIComponent(podcastId)}/join-requests/${encodeURIComponent(requestId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        }
+      ).catch(() => {});
+    }
+  };
+
+  const handleCancelJoinRequest = async (podcastId: string, requestId: string) => {
+    setCloudJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
+    setWsJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
+
+    if (auth.currentUser && !requestId.startsWith('pjr-')) {
+      await cancelPodcastJoinRequestInFirestore(podcastId, requestId);
+    } else {
+      await fetch(
+        `/api/podcasts/${encodeURIComponent(podcastId)}/join-requests/${encodeURIComponent(requestId)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
     }
   };
 
@@ -1087,9 +2453,37 @@ export default function App() {
     }
   };
 
+  const handleUpdateAliases = async (aliases: {
+    podcastAlias: string;
+    karaokeAlias: string;
+    postAlias: string;
+  }) => {
+    setUser((prev) => ({
+      ...prev,
+      podcastAlias: aliases.podcastAlias,
+      karaokeAlias: aliases.karaokeAlias,
+      postAlias: aliases.postAlias,
+    }));
+    if (auth.currentUser) {
+      await updateUserProfileInFirestore(auth.currentUser.uid, aliases);
+    }
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    return updateAccountPassword({
+      username: user.username,
+      currentPassword,
+      newPassword,
+    });
+  };
+
   const handleLogout = async () => {
     try {
       if (auth.currentUser) {
+        await updateUserPresenceInFirestore(auth.currentUser.uid, false, 'welcome');
         await signOutFirebase();
       }
     } catch (err) {
@@ -1234,6 +2628,8 @@ export default function App() {
             user={user}
             posts={posts}
             notifications={notifications}
+            spotlightOffer={spotlightOffer}
+            spotlightFeedback={spotlightFeedback}
             onNavigate={handleNavigate}
             onToggleLikePost={handleToggleLikePost}
             onToggleBookmarkPost={handleToggleBookmarkPost}
@@ -1242,6 +2638,10 @@ export default function App() {
             onDeletePost={handleDeletePost}
             onReportPost={handleReportPost}
             onExpandComments={handleExpandComments}
+            onAcceptSpotlight={handleAcceptSpotlightOffer}
+            onRejectSpotlight={handleRejectSpotlightOffer}
+            onRerollSpotlight={() => handleRerollSpotlightOffer('post')}
+            onRespondEntrySpotlight={handleRespondEntrySpotlight}
             onMarkNotificationsRead={() =>
               setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
             }
@@ -1253,6 +2653,7 @@ export default function App() {
             user={user}
             messages={eloraMessages}
             onSendMessage={handleSendEloraMessage}
+            onAppendVoiceTurn={handleAppendEloraVoiceTurn}
             onNavigate={handleNavigate}
             isSending={eloraSending}
             errorMsg={eloraError}
@@ -1263,11 +2664,17 @@ export default function App() {
           <DiaryScreen
             userUid={user.uid}
             diaries={diaries}
+            spotlightOffer={spotlightOffer}
+            spotlightFeedback={spotlightFeedback}
             onNavigate={handleNavigate}
             onToggleFavorite={handleToggleFavoriteDiary}
             onCreateDiary={handleCreateDiary}
             onUpdateDiary={handleUpdateDiary}
             onDeleteDiary={handleDeleteDiary}
+            onAcceptSpotlight={handleAcceptSpotlightOffer}
+            onRejectSpotlight={handleRejectSpotlightOffer}
+            onRerollSpotlight={() => handleRerollSpotlightOffer('diary')}
+            onRespondEntrySpotlight={handleRespondEntrySpotlight}
           />
         )}
 
@@ -1277,17 +2684,35 @@ export default function App() {
             user={user}
             challengePost={challengePost}
             poll={poll}
+            spotlightOffer={spotlightOffer}
+            spotlightFeedback={spotlightFeedback}
             initialTab={tantanganTab}
             onNavigate={handleNavigate}
             onSubmitChallengeComment={handleSubmitChallengeComment}
             onVotePoll={handleVotePoll}
+            onDeleteChallengePost={handleDeletePost}
+            onDeletePoll={handleDeletePoll}
+            onAcceptSpotlight={handleAcceptSpotlightOffer}
+            onRejectSpotlight={handleRejectSpotlightOffer}
+            onRerollSpotlight={() => handleRerollSpotlightOffer()}
           />
         )}
 
         {currentScreen === 'karaoke' && (
           <KaraokeScreen
+            user={user}
             userUid={user.uid}
             playlists={playlists}
+            initialPlaylistId={activeKaraokePlaylistId}
+            karaokeRooms={karaokeRooms}
+            activeRoomId={activeKaraokeRoomId}
+            duetRequests={karaokeDuetRequests}
+            onSelectRoom={(roomId) => setActiveKaraokeRoomId(roomId)}
+            onSaveRoom={handleSaveKaraokeRoom}
+            onDeleteRoom={handleDeleteKaraokeRoom}
+            onRequestDuet={handleRequestKaraokeDuet}
+            onRespondDuetRequest={handleRespondKaraokeDuetRequest}
+            onCancelDuetRequest={handleCancelKaraokeDuetRequest}
             onNavigate={handleNavigate}
             onAddPlaylist={handleAddKaraokePlaylist}
             onTogglePlaylistVisibility={handleTogglePlaylistVisibility}
@@ -1299,14 +2724,21 @@ export default function App() {
           <PodcastScreen
             user={user}
             podcasts={podcasts}
+            playlists={playlists}
             messages={podcastMessages}
+            joinRequests={podcastJoinRequests}
             onNavigate={handleNavigate}
             onSelectPodcast={(pid) => setActivePodcastId(pid)}
             onToggleRemind={handleTogglePodcastRemind}
             onCreatePodcast={handleCreatePodcast}
+            onAddPlaylist={handleAddKaraokePlaylist}
+            onUpdatePodcastSettings={handleUpdatePodcastSettings}
             onTogglePodcastLive={handleTogglePodcastLive}
             onDeletePodcast={handleDeletePodcast}
             onSendLiveMessage={handleSendLiveMessage}
+            onRequestJoinPodcast={handleRequestJoinPodcast}
+            onRespondJoinRequest={handleRespondJoinRequest}
+            onCancelJoinRequest={handleCancelJoinRequest}
           />
         )}
 
@@ -1329,11 +2761,21 @@ export default function App() {
           <ProfilScreen
             user={user}
             diaries={diaries}
+            playlists={playlists}
             isDark={isDark}
             onToggleTheme={() => setIsDark((prev) => !prev)}
             onNavigate={handleNavigate}
             onUpdateProfile={handleUpdateProfile}
             onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
+            onAddKaraokePlaylist={handleAddKaraokePlaylist}
+            onTogglePlaylistVisibility={handleTogglePlaylistVisibility}
+            onDeletePlaylist={handleDeletePlaylist}
+            onOpenKaraokePlaylist={(playlistId) => {
+              setActiveKaraokePlaylistId(playlistId);
+              handleNavigate('karaoke');
+            }}
+            onUpdateAliases={handleUpdateAliases}
+            onChangePassword={handleChangePassword}
             onGoogleSync={handleGoogleLogin}
             onLogout={handleLogout}
           />
@@ -1347,6 +2789,9 @@ export default function App() {
             adminUsers={adminUsers}
             reports={reports}
             adoptionSettings={adoptionSettings}
+            analytics={adminAnalytics}
+            analyticsLoading={analyticsLoading}
+            onRefreshAnalytics={refreshAdminAnalytics}
             onNavigate={handleNavigate}
             onAddPet={handleAdminAddPet}
             onUpdatePet={handleAdminUpdatePet}

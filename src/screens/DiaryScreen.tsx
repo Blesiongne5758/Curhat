@@ -1,26 +1,79 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDiaryImage } from '../data/luneaAssets';
+import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
-import type { DiaryEntry, ScreenId } from '../types/lunea';
+import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import { buildWsUrl, startMic16kCapture } from '../lib/liveAudioClient';
+import type {
+  DiaryEntry,
+  RandomSpotlightOffer,
+  RandomSpotlightTarget,
+  ScreenId,
+} from '../types/lunea';
 
 interface DiaryScreenProps {
   userUid: string;
   diaries: DiaryEntry[];
-  onNavigate: (screen: ScreenId) => void;
+  spotlightOffer: RandomSpotlightOffer | null;
+  spotlightFeedback?: { status: 'accepted' | 'rejected'; message: string } | null;
+  onNavigate: (screen: ScreenId, options?: { tantanganTab?: 'tantangan' | 'polling' }) => void;
   onToggleFavorite: (id: string) => void;
-  onCreateDiary: (data: { title: string; content: string; visibility: 'pribadi' | 'publik' }) => Promise<void>;
-  onUpdateDiary: (id: string, data: { title: string; content: string; visibility: 'pribadi' | 'publik' }) => Promise<void>;
+  onCreateDiary: (data: {
+    title: string;
+    content: string;
+    visibility: 'pribadi' | 'publik';
+    imageDataUrl?: string;
+    allowRandomSpotlight?: boolean;
+  }) => Promise<void>;
+  onUpdateDiary: (
+    id: string,
+    data: {
+      title: string;
+      content: string;
+      visibility: 'pribadi' | 'publik';
+      imageDataUrl?: string;
+      allowRandomSpotlight?: boolean;
+    }
+  ) => Promise<void>;
   onDeleteDiary: (id: string) => Promise<void>;
+  onAcceptSpotlight: (offer: RandomSpotlightOffer) => Promise<void>;
+  onRejectSpotlight: (offer: RandomSpotlightOffer) => Promise<void>;
+  onRerollSpotlight: () => void;
+  onRespondEntrySpotlight: (
+    sourceType: 'diary' | 'post',
+    sourceId: string,
+    decision: 'accept' | 'reject',
+    target?: RandomSpotlightTarget
+  ) => Promise<void>;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca berkas audio.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function DiaryScreen({
   userUid,
   diaries,
+  spotlightOffer,
+  spotlightFeedback,
   onNavigate,
   onToggleFavorite,
   onCreateDiary,
   onUpdateDiary,
   onDeleteDiary,
+  onAcceptSpotlight,
+  onRejectSpotlight,
+  onRerollSpotlight,
+  onRespondEntrySpotlight,
 }: DiaryScreenProps) {
   const [activeTab, setActiveTab] = useState<'pribadi' | 'publik' | 'favorit'>('pribadi');
   const [showNewModal, setShowNewModal] = useState(false);
@@ -28,8 +81,168 @@ export function DiaryScreen({
   const [isEditingSelected, setIsEditingSelected] = useState(false);
   const [editDraftContent, setEditDraftContent] = useState('');
   const [editDraftVis, setEditDraftVis] = useState<'pribadi' | 'publik'>('pribadi');
+  const [editDraftImageUrl, setEditDraftImageUrl] = useState<string | undefined>(undefined);
+  const [editDraftAllowSpotlight, setEditDraftAllowSpotlight] = useState(true);
   const [newContent, setNewContent] = useState('');
   const [newVisibility, setNewVisibility] = useState<'pribadi' | 'publik'>('pribadi');
+  const [newImageUrl, setNewImageUrl] = useState<string | undefined>(undefined);
+  const [newAllowSpotlight, setNewAllowSpotlight] = useState(true);
+  const [imageUploading, setImageUploading] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [confirmDeleteDiaryId, setConfirmDeleteDiaryId] = useState<string | null>(null);
+
+  // Voice transcription (live streaming & uploaded audio)
+  const [isLiveDictating, setIsLiveDictating] = useState(false);
+  const [isConnectingDictation, setIsConnectingDictation] = useState(false);
+  const [interimText, setInterimText] = useState('');
+  const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [transcribeError, setTranscribeError] = useState<string | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const stopMicRef = useRef<(() => void) | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const newPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const editPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopLiveDictation = useCallback(() => {
+    stopMicRef.current?.();
+    stopMicRef.current = null;
+    if (wsRef.current) {
+      try {
+        wsRef.current.close();
+      } catch {
+        // Ignore
+      }
+      wsRef.current = null;
+    }
+    setIsLiveDictating(false);
+    setIsConnectingDictation(false);
+    setInterimText('');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopLiveDictation();
+    };
+  }, [stopLiveDictation]);
+
+  const startLiveDictation = async () => {
+    stopLiveDictation();
+    setTranscribeError(null);
+    setIsConnectingDictation(true);
+
+    try {
+      const ws = new WebSocket(buildWsUrl('/ws/transcribe-live'));
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as {
+            type?: string;
+            text?: string;
+            message?: string;
+          };
+          if (msg.type === 'ready') {
+            setIsConnectingDictation(false);
+            setIsLiveDictating(true);
+          } else if (msg.type === 'interimTranscript' && msg.text) {
+            setInterimText(msg.text);
+          } else if (msg.type === 'transcript' && msg.text) {
+            setInterimText('');
+            setNewContent((prev) => {
+              const spacer = prev.trim().length > 0 && !prev.endsWith(' ') && !prev.endsWith('\n') ? ' ' : '';
+              return `${prev}${spacer}${msg.text}`;
+            });
+          } else if (msg.type === 'error' && msg.message) {
+            setTranscribeError(msg.message);
+            stopLiveDictation();
+          } else if (msg.type === 'closed') {
+            stopLiveDictation();
+          }
+        } catch {
+          // Ignore invalid JSON frames
+        }
+      };
+
+      ws.onerror = () => {
+        setTranscribeError('Gagal menghubungkan transkripsi suara langsung.');
+        stopLiveDictation();
+      };
+
+      ws.onopen = async () => {
+        try {
+          const stopCapture = await startMic16kCapture((base64Audio) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ audio: base64Audio }));
+            }
+          });
+          stopMicRef.current = stopCapture;
+        } catch (err) {
+          setTranscribeError(
+            err instanceof Error
+              ? err.message
+              : 'Tidak dapat mengakses mikrofon. Pastikan izin mikrofon aktif.'
+          );
+          stopLiveDictation();
+        }
+      };
+    } catch (err) {
+      setTranscribeError(err instanceof Error ? err.message : 'Gagal memulai dikte suara.');
+      stopLiveDictation();
+    }
+  };
+
+  const handleAudioFileUpload = async (file: File) => {
+    setTranscribeError(null);
+    setIsUploadingAudio(true);
+    try {
+      if (file.size > 10 * 1024 * 1024) {
+        throw new Error('Ukuran berkas audio maksimal 10 MB.');
+      }
+      const audioBase64 = await fileToBase64(file);
+      const mimeType = file.type && file.type.startsWith('audio/') ? file.type : 'audio/mpeg';
+      const response = await fetch('/api/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audioBase64, mimeType }),
+      });
+      const payload = (await response.json()) as { transcript?: string; error?: string };
+      if (!response.ok || !payload.transcript) {
+        throw new Error(payload.error || 'Gagal mengubah rekaman suara menjadi teks.');
+      }
+      setNewContent((prev) => {
+        const spacer = prev.trim().length > 0 ? '\n' : '';
+        return `${prev}${spacer}${payload.transcript}`;
+      });
+    } catch (err) {
+      setTranscribeError(err instanceof Error ? err.message : 'Gagal membaca berkas audio.');
+    } finally {
+      setIsUploadingAudio(false);
+    }
+  };
+
+  const isEntryOwnedByUser = (entry: DiaryEntry) =>
+    entry.authorId === userUid ||
+    entry.authorId === 'me' ||
+    entry.authorId === 'local-dreamer' ||
+    entry.authorId === 'seed';
+
+  const handleDiaryPhotoSelect = async (file: File, target: 'new' | 'edit') => {
+    setImageError(null);
+    setImageUploading(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      if (target === 'new') {
+        setNewImageUrl(dataUrl);
+      } else {
+        setEditDraftImageUrl(dataUrl);
+      }
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Gagal memproses foto.');
+    } finally {
+      setImageUploading(false);
+    }
+  };
 
   const filtered = diaries.filter((d) => {
     if (activeTab === 'pribadi') return d.visibility === 'pribadi';
@@ -37,10 +250,11 @@ export function DiaryScreen({
     return d.isFavorite;
   });
 
-  const featuredEntry = filtered.find((d) => d.imageKey === 'sunset') || filtered[0];
+  const featuredEntry = filtered.find((d) => d.imageDataUrl || d.imageKey === 'sunset') || filtered[0];
   const secondaryEntries = filtered.filter((d) => d.id !== featuredEntry?.id);
 
   const handleSave = async () => {
+    stopLiveDictation();
     const trimmed = newContent.trim();
     if (!trimmed) return;
     const firstSentence = trimmed.split('\n')[0].slice(0, 80);
@@ -48,8 +262,13 @@ export function DiaryScreen({
       title: firstSentence,
       content: trimmed,
       visibility: newVisibility,
+      imageDataUrl: newImageUrl,
+      allowRandomSpotlight: newAllowSpotlight,
     });
     setNewContent('');
+    setNewImageUrl(undefined);
+    setNewAllowSpotlight(true);
+    setImageError(null);
     setShowNewModal(false);
     setActiveTab(newVisibility);
   };
@@ -69,23 +288,52 @@ export function DiaryScreen({
               arrow_back
             </span>
           </button>
-          <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-            Diary Pribadi
-          </h1>
+          <div>
+            <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+              Diary Pribadi
+            </h1>
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Tulis, ceritakan lewat suara, atau unggah memo hatimu
+            </p>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowNewModal(true)}
-          className="hidden md:inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md shadow-sm hover:bg-light-primary-container"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            add
-          </span>
-          Tulis Diary
-        </button>
+        <div className="hidden md:flex items-center gap-gutter-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewModal(true);
+              void startLiveDictation();
+            }}
+            className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md shadow-sm hover:opacity-90"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              mic
+            </span>
+            Curhat Suara
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNewModal(true)}
+            className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md shadow-sm hover:bg-light-primary-container"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              add
+            </span>
+            Tulis Diary
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-5xl w-full">
+        <RandomSpotlightBanner
+          offer={spotlightOffer}
+          lastFeedback={spotlightFeedback}
+          onAccept={onAcceptSpotlight}
+          onReject={onRejectSpotlight}
+          onReroll={onRerollSpotlight}
+          onNavigateToResult={(target) => onNavigate('tantangan', { tantanganTab: target })}
+        />
+
         {/* Filter Tabs */}
         <div role="tablist" aria-label="Filter Diary" className="grid grid-cols-3 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-md">
           {(['pribadi', 'publik', 'favorit'] as const).map((tab) => {
@@ -119,7 +367,7 @@ export function DiaryScreen({
               Belum ada catatan di kategori ini
             </p>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Mulai tulis perasaanmu hari ini untuk menyimpannya di sini.
+              Mulai tulis atau rekam suaramu hari ini untuk menyimpannya dengan aman di sini.
             </p>
           </div>
         ) : (
@@ -127,9 +375,9 @@ export function DiaryScreen({
             {/* Featured Diary Card */}
             {featuredEntry && (
               <article className="lg:col-span-6 relative rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant shadow-sm bg-light-inverse-surface">
-                {getDiaryImage(featuredEntry.imageKey) ? (
+                {featuredEntry.imageDataUrl || getDiaryImage(featuredEntry.imageKey) ? (
                   <ResilientImage
-                    src={getDiaryImage(featuredEntry.imageKey)!}
+                    src={(featuredEntry.imageDataUrl || getDiaryImage(featuredEntry.imageKey))!}
                     alt={featuredEntry.title}
                     fallbackIcon="wb_twilight"
                     className="w-full h-56 md:h-64 object-cover"
@@ -145,28 +393,75 @@ export function DiaryScreen({
                   >
                     {featuredEntry.title}
                   </button>
-                  <div className="flex items-center justify-between pt-gutter-xs">
+                  <div className="flex items-center justify-between pt-gutter-xs gap-2">
                     <span className="font-body text-body-sm text-white/90 tabular-nums">
                       {featuredEntry.dateLabel}
+                      {featuredEntry.randomSpotlightStatus === 'accepted'
+                        ? ' · Tampil di Komunitas'
+                        : featuredEntry.randomSpotlightStatus === 'rejected'
+                        ? ' · Privat Tetap'
+                        : ''}
                     </span>
-                    <button
-                      type="button"
-                      aria-label="Sukai catatan diary"
-                      onClick={() => onToggleFavorite(featuredEntry.id)}
-                      className={`w-10 h-10 rounded-full bg-white/20 flex items-center justify-center transition-colors ${
-                        featuredEntry.isFavorite ? 'text-accent-container' : 'text-white'
-                      }`}
-                    >
-                      <span
-                        className={`material-symbols-outlined text-title-md ${
-                          featuredEntry.isFavorite ? 'material-symbols-filled' : ''
+                    <div className="flex items-center gap-1.5">
+                      {isEntryOwnedByUser(featuredEntry) && (
+                        <button
+                          type="button"
+                          aria-label="Hapus catatan diary"
+                          onClick={() =>
+                            setConfirmDeleteDiaryId((prev) =>
+                              prev === featuredEntry.id ? null : featuredEntry.id
+                            )
+                          }
+                          className="w-10 h-10 rounded-full bg-white/20 text-white flex items-center justify-center hover:bg-red-500/70 transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                            delete
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Sukai catatan diary"
+                        onClick={() => onToggleFavorite(featuredEntry.id)}
+                        className={`w-10 h-10 rounded-full bg-white/20 flex items-center justify-center transition-colors ${
+                          featuredEntry.isFavorite ? 'text-accent-container' : 'text-white'
                         }`}
-                        aria-hidden="true"
                       >
-                        {featuredEntry.isFavorite ? 'favorite' : 'favorite_border'}
-                      </span>
-                    </button>
+                        <span
+                          className={`material-symbols-outlined text-title-md ${
+                            featuredEntry.isFavorite ? 'material-symbols-filled' : ''
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {featuredEntry.isFavorite ? 'favorite' : 'favorite_border'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
+                  {confirmDeleteDiaryId === featuredEntry.id && (
+                    <div className="rounded-md bg-black/80 px-gutter-sm py-gutter-xs flex items-center justify-between gap-2">
+                      <span className="font-body text-body-sm text-white">Hapus diary ini?</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteDiaryId(null)}
+                          className="px-2.5 py-1 rounded-full bg-white/20 text-white font-label text-label-sm"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteDiary(featuredEntry.id);
+                            setConfirmDeleteDiaryId(null);
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-red-600 text-white font-label text-label-sm"
+                        >
+                          Ya, Hapus
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </article>
             )}
@@ -174,59 +469,107 @@ export function DiaryScreen({
             {/* Secondary Diary Cards */}
             <div className="lg:col-span-6 flex flex-col gap-gutter-md">
               {secondaryEntries.map((entry) => {
-                const imgUrl = getDiaryImage(entry.imageKey);
+                const imgUrl = entry.imageDataUrl || getDiaryImage(entry.imageKey);
                 return (
                   <article
                     key={entry.id}
-                    className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex items-center gap-gutter-md"
+                    className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-gutter-xs"
                   >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedEntry(entry)}
-                      className="flex-1 flex items-center gap-gutter-md text-left min-w-0"
-                    >
-                      {imgUrl ? (
-                        <ResilientImage
-                          src={imgUrl}
-                          alt={entry.title}
-                          fallbackIcon="edit_note"
-                          className="w-20 h-20 rounded-md object-cover shrink-0"
-                        />
-                      ) : (
-                        <div className="w-20 h-20 rounded-md bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
-                          <span className="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">
-                            edit_note
+                    <div className="flex items-center gap-gutter-md">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEntry(entry)}
+                        className="flex-1 flex items-center gap-gutter-md text-left min-w-0"
+                      >
+                        {imgUrl ? (
+                          <ResilientImage
+                            src={imgUrl}
+                            alt={entry.title}
+                            fallbackIcon="edit_note"
+                            className="w-20 h-20 rounded-md object-cover shrink-0"
+                          />
+                        ) : (
+                          <div className="w-20 h-20 rounded-md bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
+                            <span className="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                              edit_note
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex-1 flex flex-col gap-gutter-xs min-w-0">
+                          <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface text-pretty line-clamp-2">
+                            {entry.title}
+                          </h2>
+                          <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                            {entry.dateLabel}
+                            {entry.randomSpotlightStatus === 'accepted'
+                              ? ' · Disetujui Komunitas'
+                              : entry.randomSpotlightStatus === 'rejected'
+                              ? ' · Acak Ditolak'
+                              : ''}
                           </span>
                         </div>
-                      )}
-                      <div className="flex-1 flex flex-col gap-gutter-xs min-w-0">
-                        <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface text-pretty line-clamp-2">
-                          {entry.title}
-                        </h2>
-                        <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                          {entry.dateLabel}
-                        </span>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isEntryOwnedByUser(entry) && (
+                          <button
+                            type="button"
+                            aria-label="Hapus catatan"
+                            onClick={() =>
+                              setConfirmDeleteDiaryId((prev) => (prev === entry.id ? null : entry.id))
+                            }
+                            className="w-10 h-10 rounded-full flex items-center justify-center text-light-error dark:text-dark-error hover:bg-light-error-container/40"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                              delete
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Sukai catatan"
+                          onClick={() => onToggleFavorite(entry.id)}
+                          className={`w-10 h-10 rounded-full flex items-center justify-center ${
+                            entry.isFavorite
+                              ? 'text-accent'
+                              : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                          }`}
+                        >
+                          <span
+                            className={`material-symbols-outlined text-title-md ${
+                              entry.isFavorite ? 'material-symbols-filled' : ''
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {entry.isFavorite ? 'favorite' : 'favorite_border'}
+                          </span>
+                        </button>
                       </div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Sukai catatan"
-                      onClick={() => onToggleFavorite(entry.id)}
-                      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        entry.isFavorite
-                          ? 'text-accent'
-                          : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                      }`}
-                    >
-                      <span
-                        className={`material-symbols-outlined text-title-md ${
-                          entry.isFavorite ? 'material-symbols-filled' : ''
-                        }`}
-                        aria-hidden="true"
-                      >
-                        {entry.isFavorite ? 'favorite' : 'favorite_border'}
-                      </span>
-                    </button>
+                    </div>
+
+                    {confirmDeleteDiaryId === entry.id && (
+                      <div className="rounded-md bg-light-error-container/50 text-light-on-error-container px-gutter-sm py-gutter-xs flex items-center justify-between gap-2">
+                        <span className="font-body text-body-sm">Hapus catatan diary ini?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDiaryId(null)}
+                            className="px-2.5 py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteDiary(entry.id);
+                              setConfirmDeleteDiaryId(null);
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-light-error text-white font-label text-label-sm"
+                          >
+                            Ya, Hapus
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -247,7 +590,7 @@ export function DiaryScreen({
         </span>
       </button>
 
-      {/* New Diary Modal */}
+      {/* New Diary Modal (with Live Voice Dictation, Audio Upload & Photo Upload) */}
       {showNewModal && (
         <div
           className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
@@ -255,7 +598,7 @@ export function DiaryScreen({
           aria-modal="true"
           aria-labelledby="diary-modal-title"
         >
-          <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between">
               <h2 id="diary-modal-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
                 Tulis Diary Baru
@@ -263,7 +606,11 @@ export function DiaryScreen({
               <button
                 type="button"
                 aria-label="Tutup"
-                onClick={() => setShowNewModal(false)}
+                onClick={() => {
+                  stopLiveDictation();
+                  setImageError(null);
+                  setShowNewModal(false);
+                }}
                 className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center text-light-on-surface-variant"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -289,17 +636,135 @@ export function DiaryScreen({
               ))}
             </div>
 
+            {/* Voice-to-Diary & Photo Upload Controls */}
+            <div className="flex flex-wrap items-center gap-gutter-xs">
+              <button
+                type="button"
+                disabled={isConnectingDictation}
+                onClick={() => {
+                  if (isLiveDictating) {
+                    stopLiveDictation();
+                  } else {
+                    void startLiveDictation();
+                  }
+                }}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md transition-colors ${
+                  isLiveDictating
+                    ? 'bg-accent text-on-accent'
+                    : 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container'
+                }`}
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  {isLiveDictating ? 'stop_circle' : 'mic'}
+                </span>
+                {isConnectingDictation
+                  ? 'Menghubungkan...'
+                  : isLiveDictating
+                  ? 'Berhenti Dikte'
+                  : 'Dikte Suara'}
+              </button>
+
+              <button
+                type="button"
+                disabled={isUploadingAudio}
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  audio_file
+                </span>
+                {isUploadingAudio ? 'Mentranskripsi...' : 'Audio'}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleAudioFileUpload(file);
+                }}
+              />
+
+              <button
+                type="button"
+                disabled={imageUploading}
+                onClick={() => newPhotoInputRef.current?.click()}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  add_photo_alternate
+                </span>
+                {imageUploading ? 'Memproses...' : newImageUrl ? 'Ganti Foto' : 'Upload Foto'}
+              </button>
+              <input
+                ref={newPhotoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleDiaryPhotoSelect(file, 'new');
+                }}
+              />
+            </div>
+
+            {interimText && (
+              <p className="font-body text-body-sm italic text-light-primary dark:text-dark-primary px-1">
+                Mendengarkan: “{interimText}”
+              </p>
+            )}
+
+            {(transcribeError || imageError) && (
+              <div className="rounded-lg bg-light-error-container text-light-on-error-container px-gutter-md py-gutter-xs">
+                <p className="font-body text-body-sm">{transcribeError || imageError}</p>
+              </div>
+            )}
+
+            {newImageUrl && (
+              <div className="relative rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                <img
+                  src={newImageUrl}
+                  alt="Pratinjau foto diary"
+                  className="w-full max-h-48 object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => setNewImageUrl(undefined)}
+                  className="absolute top-2 right-2 px-gutter-sm py-1 rounded-full bg-black/70 text-white font-label text-label-sm"
+                >
+                  Hapus Foto
+                </button>
+              </div>
+            )}
+
             <textarea
-              rows={4}
+              rows={5}
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
-              placeholder="Ceritakan perasaanmu hari ini..."
+              placeholder="Ceritakan perasaanmu hari ini, atau ketuk Dikte Suara untuk berbicara..."
               className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
             />
+
+            <label className="flex items-start gap-gutter-sm rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newAllowSpotlight}
+                onChange={(e) => setNewAllowSpotlight(e.target.checked)}
+                className="mt-1 rounded-sm text-light-primary"
+              />
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Izinkan sistem mengusulkan isi diary ini secara acak untuk Tantangan Harian atau Jejak Pendapat (anonim &amp; menunggu persetujuanmu).
+              </span>
+            </label>
+
             <button
               type="button"
+              disabled={!newContent.trim() || imageUploading}
               onClick={() => void handleSave()}
-              className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg"
+              className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg disabled:opacity-50"
             >
               Simpan Catatan
             </button>
@@ -314,7 +779,7 @@ export function DiaryScreen({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between gap-2">
               <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                 {selectedEntry.dateLabel} · {selectedEntry.visibility === 'pribadi' ? 'Pribadi' : 'Publik'} · {selectedEntry.authorName}
@@ -325,6 +790,7 @@ export function DiaryScreen({
                 onClick={() => {
                   setSelectedEntry(null);
                   setIsEditingSelected(false);
+                  setImageError(null);
                 }}
                 className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
               >
@@ -352,12 +818,70 @@ export function DiaryScreen({
                     </button>
                   ))}
                 </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={imageUploading}
+                    onClick={() => editPhotoInputRef.current?.click()}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      add_photo_alternate
+                    </span>
+                    {imageUploading ? 'Memproses...' : editDraftImageUrl ? 'Ganti Foto' : 'Upload Foto'}
+                  </button>
+                  {editDraftImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditDraftImageUrl('')}
+                      className="px-gutter-sm py-1 rounded-full text-light-error font-label text-label-sm"
+                    >
+                      Hapus Foto
+                    </button>
+                  )}
+                  <input
+                    ref={editPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void handleDiaryPhotoSelect(file, 'edit');
+                    }}
+                  />
+                </div>
+
+                {editDraftImageUrl && (
+                  <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                    <img
+                      src={editDraftImageUrl}
+                      alt="Foto diary"
+                      className="w-full max-h-48 object-cover"
+                    />
+                  </div>
+                )}
+
                 <textarea
                   rows={5}
                   value={editDraftContent}
                   onChange={(e) => setEditDraftContent(e.target.value)}
                   className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary focus:outline-none"
                 />
+
+                <label className="flex items-start gap-gutter-sm rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editDraftAllowSpotlight}
+                    onChange={(e) => setEditDraftAllowSpotlight(e.target.checked)}
+                    className="mt-1 rounded-sm text-light-primary"
+                  />
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Izinkan dipilih acak sistem untuk Tantangan Harian / Jejak Pendapat
+                  </span>
+                </label>
+
                 <div className="flex gap-gutter-sm">
                   <button
                     type="button"
@@ -376,12 +900,16 @@ export function DiaryScreen({
                         title: firstLine,
                         content: trimmed,
                         visibility: editDraftVis,
+                        imageDataUrl: editDraftImageUrl,
+                        allowRandomSpotlight: editDraftAllowSpotlight,
                       });
                       setSelectedEntry({
                         ...selectedEntry,
                         title: firstLine,
                         content: trimmed,
                         visibility: editDraftVis,
+                        imageDataUrl: editDraftImageUrl || undefined,
+                        allowRandomSpotlight: editDraftAllowSpotlight,
                       });
                       setIsEditingSelected(false);
                     }}
@@ -393,38 +921,113 @@ export function DiaryScreen({
               </div>
             ) : (
               <>
+                {(selectedEntry.imageDataUrl || getDiaryImage(selectedEntry.imageKey)) && (
+                  <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                    <ResilientImage
+                      src={(selectedEntry.imageDataUrl || getDiaryImage(selectedEntry.imageKey))!}
+                      alt={selectedEntry.title}
+                      fallbackIcon="image"
+                      className="w-full max-h-60 object-cover"
+                    />
+                  </div>
+                )}
+
                 <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
                   {selectedEntry.title}
                 </h2>
                 <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-pre-wrap">
                   {selectedEntry.content}
                 </p>
-                {(selectedEntry.authorId === userUid || selectedEntry.authorId === 'seed') && (
-                  <div className="flex items-center justify-end gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditDraftContent(selectedEntry.content);
-                        setEditDraftVis(selectedEntry.visibility);
-                        setIsEditingSelected(true);
-                      }}
-                      className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md min-h-[36px]"
-                    >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">edit</span>
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await onDeleteDiary(selectedEntry.id);
-                        setSelectedEntry(null);
-                      }}
-                      className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md min-h-[36px]"
-                    >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">delete</span>
-                      Hapus
-                    </button>
-                  </div>
+
+                {isEntryOwnedByUser(selectedEntry) && (
+                  <>
+                    <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm flex flex-col gap-gutter-xs">
+                      <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                        Pilihan Acak Sistem (Tantangan Harian / Jejak Pendapat)
+                      </span>
+                      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {selectedEntry.randomSpotlightStatus === 'accepted'
+                          ? `Sudah diterima untuk ${selectedEntry.spotlightTarget === 'polling' ? 'Jejak Pendapat' : 'Tantangan Harian'} (anonim).`
+                          : selectedEntry.randomSpotlightStatus === 'rejected'
+                          ? 'Saat ini ditolak agar tetap privat untukmu sendiri.'
+                          : 'Belum diputuskan. Kamu dapat menerima atau menolak isi diary ini diposting acak oleh sistem.'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-gutter-xs pt-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onRespondEntrySpotlight('diary', selectedEntry.id, 'accept', 'tantangan');
+                            setSelectedEntry({
+                              ...selectedEntry,
+                              allowRandomSpotlight: true,
+                              randomSpotlightStatus: 'accepted',
+                              spotlightTarget: 'tantangan',
+                            });
+                          }}
+                          className="px-gutter-sm py-1.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm"
+                        >
+                          Terima ke Tantangan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onRespondEntrySpotlight('diary', selectedEntry.id, 'accept', 'polling');
+                            setSelectedEntry({
+                              ...selectedEntry,
+                              allowRandomSpotlight: true,
+                              randomSpotlightStatus: 'accepted',
+                              spotlightTarget: 'polling',
+                            });
+                          }}
+                          className="px-gutter-sm py-1.5 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm"
+                        >
+                          Terima ke Polling
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onRespondEntrySpotlight('diary', selectedEntry.id, 'reject');
+                            setSelectedEntry({
+                              ...selectedEntry,
+                              allowRandomSpotlight: false,
+                              randomSpotlightStatus: 'rejected',
+                            });
+                          }}
+                          className="px-gutter-sm py-1.5 rounded-full border border-light-outline-variant text-light-error font-label text-label-sm"
+                        >
+                          Tolak
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditDraftContent(selectedEntry.content);
+                          setEditDraftVis(selectedEntry.visibility);
+                          setEditDraftImageUrl(selectedEntry.imageDataUrl);
+                          setEditDraftAllowSpotlight(selectedEntry.allowRandomSpotlight !== false);
+                          setIsEditingSelected(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md min-h-[36px]"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">edit</span>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onDeleteDiary(selectedEntry.id);
+                          setSelectedEntry(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md min-h-[36px]"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">delete</span>
+                        Hapus
+                      </button>
+                    </div>
+                  </>
                 )}
               </>
             )}

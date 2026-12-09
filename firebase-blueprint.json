@@ -46,6 +46,29 @@
           "type": "string",
           "enum": ["user", "admin"]
         },
+        "podcastAlias": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "karaokeAlias": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "postAlias": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "currentScreen": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -154,6 +177,21 @@
           "type": "string",
           "enum": ["sunset", "flowers", "lake", "none"]
         },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "allowRandomSpotlight": {
+          "type": "boolean"
+        },
+        "randomSpotlightStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "rejected"]
+        },
+        "spotlightTarget": {
+          "type": "string",
+          "enum": ["tantangan", "polling"]
+        },
         "dateLabel": {
           "type": "string",
           "minLength": 1,
@@ -195,6 +233,10 @@
           "type": "string",
           "enum": ["lake", "sunset", "none"]
         },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 300000
+        },
         "likesCount": {
           "type": "number"
         },
@@ -206,6 +248,22 @@
         },
         "pointsReward": {
           "type": "number"
+        },
+        "allowRandomSpotlight": {
+          "type": "boolean"
+        },
+        "randomSpotlightStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "rejected"]
+        },
+        "spotlightTarget": {
+          "type": "string",
+          "enum": ["tantangan", "polling"]
+        },
+        "sourceDiaryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": {
           "type": "string",
@@ -257,6 +315,20 @@
       "description": "Daily community poll (Jejak Pendapat) with aggregated option vote counts.",
       "type": "object",
       "properties": {
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 300000
+        },
         "question": {
           "type": "string",
           "minLength": 1,
@@ -444,6 +516,11 @@
           "minLength": 1,
           "maxLength": 140
         },
+        "theme": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
         "category": {
           "type": "string",
           "minLength": 1,
@@ -464,6 +541,24 @@
         },
         "isLive": {
           "type": "boolean"
+        },
+        "maxGuests": {
+          "type": "number"
+        },
+        "allowGuestRequests": {
+          "type": "boolean"
+        },
+        "invitedGuests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "linkedPlaylistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "imageKey": {
           "type": "string",
@@ -521,6 +616,57 @@
       },
       "required": ["podcastId", "authorId", "authorName", "avatarId", "text", "isHeart", "createdAt"]
     },
+    "PodcastJoinRequest": {
+      "title": "PodcastJoinRequest",
+      "description": "Listener request to join a live podcast broadcast awaiting host approval.",
+      "type": "object",
+      "properties": {
+        "podcastId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["cat", "calico", "paw", "milo"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Menunggu", "Disetujui", "Ditolak", "Selesai"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["podcastId", "hostId", "requesterId", "requesterName", "avatarId", "status", "createdAt", "updatedAt"]
+    },
     "KaraokePlaylist": {
       "title": "KaraokePlaylist",
       "description": "User or public karaoke playlist.",
@@ -531,6 +677,10 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerLabel": {
+          "type": "string",
+          "maxLength": 40
         },
         "name": {
           "type": "string",
@@ -549,6 +699,18 @@
         "imageKey": {
           "type": "string",
           "enum": ["stage", "sunset", "lake", "flowers"]
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 300,
+          "pattern": "^https://(www\\.|m\\.|music\\.)?(youtube\\.com|youtu\\.be)/.+$"
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": {
           "type": "string",
@@ -616,6 +778,133 @@
         }
       },
       "required": ["adminFeeLabel", "waiveDowry", "updatedAt"]
+    },
+    "KaraokeRoom": {
+      "title": "KaraokeRoom",
+      "description": "Public or private karaoke duet room supporting max 1 active duet partner.",
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "hostAvatarId": {
+          "type": "string",
+          "enum": ["cat", "calico", "paw", "milo"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "songTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "playlistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "privacyMode": {
+          "type": "string",
+          "enum": ["public", "private"]
+        },
+        "allowDuetRequests": {
+          "type": "boolean"
+        },
+        "invitedPartnerName": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "maxDuetGuests": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "listenersCount": {
+          "type": "number"
+        },
+        "activePartnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activePartnerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["hostId", "hostName", "hostAvatarId", "title", "songTitle", "privacyMode", "allowDuetRequests", "maxDuetGuests", "isActive", "listenersCount", "createdAt", "updatedAt"]
+    },
+    "KaraokeDuetRequest": {
+      "title": "KaraokeDuetRequest",
+      "description": "Listener request to join a public karaoke room as the single duet partner.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["cat", "calico", "paw", "milo"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Menunggu", "Disetujui", "Ditolak", "Selesai"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "hostId", "requesterId", "requesterName", "avatarId", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -667,9 +956,21 @@
       "schema": { "$ref": "#/entities/PodcastMessage" },
       "description": "Live chat messages in a podcast room."
     },
+    "/podcasts/{podcastId}/joinRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PodcastJoinRequest" },
+      "description": "Real-time guest join requests for a live podcast awaiting host approval."
+    },
     "/karaokePlaylists/{playlistId}": {
       "schema": { "$ref": "#/entities/KaraokePlaylist" },
       "description": "User and public karaoke playlists."
+    },
+    "/karaokeRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/KaraokeRoom" },
+      "description": "Live public or private karaoke rooms supporting 1-on-1 WebRTC duet."
+    },
+    "/karaokeRooms/{roomId}/duetRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/KaraokeDuetRequest" },
+      "description": "Listener requests to duet inside a public karaoke room."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/ModerationReport" },

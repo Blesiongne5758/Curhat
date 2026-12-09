@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ADMIN_USER_LIST } from '../data/luneaAssets';
 import type {
+  AdminAnalyticsSummary,
   AdminUserEntry,
   AdoptionRequest,
   AdoptionSettings,
@@ -16,6 +17,9 @@ interface AdminScreenProps {
   adminUsers: AdminUserEntry[];
   reports: ModerationReport[];
   adoptionSettings: AdoptionSettings;
+  analytics: AdminAnalyticsSummary | null;
+  analyticsLoading: boolean;
+  onRefreshAnalytics: () => Promise<void>;
   onNavigate: (screen: ScreenId) => void;
   onAddPet: (data: { name: string; feeLabel: string; status: PetListing['status']; location: string }) => Promise<void>;
   onUpdatePet: (petId: string, data: { name: string; feeLabel: string; status: PetListing['status'] }) => Promise<void>;
@@ -35,6 +39,9 @@ export function AdminScreen({
   adminUsers,
   reports,
   adoptionSettings,
+  analytics,
+  analyticsLoading,
+  onRefreshAnalytics,
   onNavigate,
   onAddPet,
   onUpdatePet,
@@ -44,7 +51,7 @@ export function AdminScreen({
   onUpdateReportStatus,
   onSeedDatabase,
 }: AdminScreenProps) {
-  const [activeTab, setActiveTab] = useState<'pets' | 'pengguna' | 'laporan'>('pets');
+  const [activeTab, setActiveTab] = useState<'analytics' | 'pets' | 'pengguna' | 'laporan'>('analytics');
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
   const [waiveDowry, setWaiveDowry] = useState(adoptionSettings.waiveDowry);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -66,7 +73,22 @@ export function AdminScreen({
     setWaiveDowry(adoptionSettings.waiveDowry);
   }, [adoptionSettings.adminFeeLabel, adoptionSettings.waiveDowry]);
 
-  const displayedUsers = adminUsers.length > 0 ? adminUsers : ADMIN_USER_LIST;
+  useEffect(() => {
+    void onRefreshAnalytics();
+    if (activeTab !== 'analytics') return;
+    const id = window.setInterval(() => {
+      void onRefreshAnalytics();
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [activeTab, onRefreshAnalytics]);
+
+  const displayedUsers: AdminUserEntry[] = adminUsers.length > 0 ? adminUsers : ADMIN_USER_LIST;
+  const activeVisitors = analytics?.activeVisitors || [];
+  const sessionUids = new Set(activeVisitors.map((v) => v.uid).filter(Boolean));
+  const cloudOnlyOnlineUsers = displayedUsers.filter((u) => u.isOnline && !sessionUids.has(u.uid));
+  const totalOnlineCount = Math.max(analytics?.onlineCount ?? 0, activeVisitors.length + cloudOnlyOnlineUsers.length);
+  const screenBreakdown = analytics?.screenBreakdown || [];
+  const maxScreenCount = Math.max(1, ...screenBreakdown.map((item) => item.count));
 
   const handleOpenEdit = (pet: PetListing) => {
     setEditingPet(pet);
@@ -136,8 +158,9 @@ export function AdminScreen({
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         {/* Admin Tabs */}
-        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-3 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-md">
+        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-xl">
           {([
+            { id: 'analytics', label: 'Analytics' },
             { id: 'pets', label: 'Pets Adoption' },
             { id: 'pengguna', label: 'Pengguna' },
             { id: 'laporan', label: 'Laporan' },
@@ -161,6 +184,223 @@ export function AdminScreen({
             );
           })}
         </div>
+
+        {activeTab === 'analytics' && (
+          <div className="flex flex-col gap-gutter-lg">
+            {/* Top Summary Header + Refresh */}
+            <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+              <div>
+                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  Statistik Pengunjung &amp; Kehadiran Langsung
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Pantau jumlah pengunjung dan siapa saja yang sedang aktif membuka Lunea saat ini.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={analyticsLoading}
+                onClick={() => void onRefreshAnalytics()}
+                className="min-h-[38px] inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  refresh
+                </span>
+                {analyticsLoading ? 'Memuat...' : 'Perbarui Data'}
+              </button>
+            </div>
+
+            {/* 4 KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-gutter-md">
+              <article className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Sedang Online
+                  </span>
+                  <span className="w-2.5 h-2.5 rounded-full bg-light-primary animate-pulse" aria-hidden="true" />
+                </div>
+                <p className="font-headline text-headline-lg text-light-primary dark:text-dark-primary tabular-nums">
+                  {totalOnlineCount}
+                </p>
+                <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Pengguna aktif sekarang
+                </p>
+              </article>
+
+              <article className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Pengunjung Hari Ini
+                </span>
+                <p className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                  {analytics?.todayVisits ?? 0}
+                </p>
+                <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Sesi kunjungan hari ini
+                </p>
+              </article>
+
+              <article className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Total Pengunjung
+                </span>
+                <p className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                  {analytics?.totalVisits ?? 0}
+                </p>
+                <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Akumulasi kunjungan aplikasi
+                </p>
+              </article>
+
+              <article className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Pengunjung Unik
+                </span>
+                <p className="font-headline text-headline-lg text-accent tabular-nums">
+                  {analytics?.uniqueVisitorsCount ?? 0}
+                </p>
+                <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Perangkat berbeda tercatat
+                </p>
+              </article>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+              {/* Siapa Saja yang Sedang Online */}
+              <section className="lg:col-span-7 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+                <div className="flex items-center justify-between gap-gutter-sm">
+                  <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                    Siapa Saja yang Sedang Online
+                  </h3>
+                  <span className="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-md tabular-nums">
+                    {totalOnlineCount} Online
+                  </span>
+                </div>
+
+                {totalOnlineCount === 0 ? (
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-sm">
+                    Belum ada pengunjung online yang tercatat saat ini.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-gutter-sm">
+                    {activeVisitors.map((visitor) => {
+                      const matchedUser = visitor.uid
+                        ? displayedUsers.find((u) => u.uid === visitor.uid)
+                        : undefined;
+                      return (
+                        <article
+                          key={visitor.visitorId}
+                          className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm"
+                        >
+                          <div className="flex items-start gap-gutter-sm min-w-0">
+                            <span className="mt-1.5 w-2.5 h-2.5 rounded-full bg-light-primary shrink-0" aria-hidden="true" />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-gutter-xs">
+                                <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                  {visitor.displayName}
+                                </span>
+                                <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                  @{visitor.username}
+                                </span>
+                              </div>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                Halaman: <strong className="text-light-on-surface dark:text-dark-on-surface">{visitor.screen}</strong> ·{' '}
+                                {visitor.lastSeenAgoSec <= 10 ? 'Aktif baru saja' : `${visitor.lastSeenAgoSec} dtk lalu`}
+                              </p>
+                              {matchedUser && (matchedUser.podcastAlias || matchedUser.karaokeAlias || matchedUser.postAlias) && (
+                                <p className="font-body text-label-sm text-light-primary dark:text-dark-primary mt-0.5">
+                                  Samaran: {[
+                                    matchedUser.podcastAlias ? `Podcast: ${matchedUser.podcastAlias}` : null,
+                                    matchedUser.karaokeAlias ? `Karaoke: ${matchedUser.karaokeAlias}` : null,
+                                    matchedUser.postAlias ? `Curhat: ${matchedUser.postAlias}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-gutter-sm py-0.5 rounded-full font-label text-label-md shrink-0 self-start sm:self-center ${
+                              visitor.isAuthenticated
+                                ? 'bg-success-container text-on-success-container'
+                                : 'bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                            }`}
+                          >
+                            {visitor.isAuthenticated ? 'Terverifikasi' : 'Pengguna'}
+                          </span>
+                        </article>
+                      );
+                    })}
+
+                    {cloudOnlyOnlineUsers.map((u) => (
+                      <article
+                        key={u.uid}
+                        className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex items-center justify-between gap-gutter-sm"
+                      >
+                        <div className="flex items-start gap-gutter-sm min-w-0">
+                          <span className="mt-1.5 w-2.5 h-2.5 rounded-full bg-light-primary shrink-0" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-gutter-xs">
+                              <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                {u.displayName}
+                              </span>
+                              <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                @{u.username}
+                              </span>
+                            </div>
+                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              {u.currentScreen ? `Halaman: ${u.currentScreen} · ` : ''}
+                              {u.lastSeenLabel || 'Online sekarang'}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-md shrink-0">
+                          Cloud Online
+                        </span>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Halaman Terpopuler Saat Ini */}
+              <section className="lg:col-span-5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+                <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  Halaman Sedang Dikunjungi
+                </h3>
+                {screenBreakdown.length === 0 ? (
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Belum ada aktivitas halaman yang tercatat.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-gutter-sm">
+                    {screenBreakdown.map((item) => {
+                      const widthPct = Math.max(12, Math.round((item.count / maxScreenCount) * 100));
+                      return (
+                        <div key={item.screen} className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-gutter-sm">
+                            <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                              {item.screen}
+                            </span>
+                            <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+                              {item.count} org
+                            </span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all"
+                              style={{ width: `${widthPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        )}
 
         {activeTab === 'pets' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
@@ -368,7 +608,7 @@ export function AdminScreen({
         {activeTab === 'pengguna' && (
           <section className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
             <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-              Daftar Pengguna Aktif
+              Daftar Pengguna &amp; Kehadiran
             </h2>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -383,14 +623,31 @@ export function AdminScreen({
                 <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
                   {displayedUsers.map((u) => (
                     <tr key={u.uid}>
-                      <td className="py-gutter-sm pr-gutter-sm font-body text-body-md">{u.displayName}</td>
+                      <td className="py-gutter-sm pr-gutter-sm font-body text-body-md">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              u.isOnline ? 'bg-light-primary animate-pulse' : 'bg-light-outline-variant'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{u.displayName}</span>
+                        </div>
+                      </td>
                       <td className="py-gutter-sm px-gutter-xs font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        {u.username}
+                        @{u.username}
+                        {u.lastSeenLabel ? ` · ${u.lastSeenLabel}` : ''}
                       </td>
                       <td className="py-gutter-sm px-gutter-xs font-mono text-mono-sm tabular-nums">{u.points}</td>
                       <td className="py-gutter-sm pl-gutter-xs text-right">
-                        <span className="inline-block px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container font-label text-label-md">
-                          {u.status}
+                        <span
+                          className={`inline-block px-gutter-sm py-gutter-xs rounded-full font-label text-label-md ${
+                            u.isOnline
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                          }`}
+                        >
+                          {u.isOnline ? 'Online' : u.status}
                         </span>
                       </td>
                     </tr>

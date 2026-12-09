@@ -6,6 +6,7 @@ import type {
   CommunityPost,
   DiaryEntry,
   KaraokePlaylist,
+  KaraokeRoom,
   ModerationReport,
   PetListing,
   PodcastBroadcast,
@@ -465,6 +466,24 @@ export const INITIAL_KARAOKE_PLAYLISTS: KaraokePlaylist[] = [
       'Kamu aman di sini, tak perlu terburu-buru...',
       'Semua akan baik-baik saja pada waktunya.',
     ],
+  },
+];
+
+export const INITIAL_KARAOKE_ROOMS: KaraokeRoom[] = [
+  {
+    id: 'kar-room-seed-1',
+    hostId: 'seed-nara',
+    hostName: 'Kak Nara',
+    hostAvatarId: 'calico',
+    title: 'Duet Akustik Senja',
+    songTitle: 'Lagu Hits Indonesia',
+    playlistId: 'kar-1',
+    privacyMode: 'public',
+    allowDuetRequests: true,
+    maxDuetGuests: 1,
+    isActive: true,
+    listenersCount: 18,
+    isMine: false,
   },
 ];
 

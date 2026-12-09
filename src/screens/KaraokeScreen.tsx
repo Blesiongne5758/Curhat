@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioSoundSystemPanel, CompactAudioStatusBar } from '../components/AudioSoundSystemPanel';
 import { AvatarBadge } from '../components/AvatarBadge';
+import {
+  PlaylistSearchFilterBar,
+  filterPlaylists,
+  getPlaylistCounts,
+  type PlaylistVisibilityFilter,
+} from '../components/PlaylistSearchFilterBar';
 import { ResilientImage } from '../components/ResilientImage';
 import { getKaraokeImage } from '../data/luneaAssets';
 import {
@@ -89,7 +95,8 @@ export function KaraokeScreen({
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylist?.id) || playlists[0];
   const [isPlayingStage, setIsPlayingStage] = useState(false);
   const [stageSeconds, setStageSeconds] = useState(84);
-  const [playlistTab, setPlaylistTab] = useState<'saya' | 'publik'>('saya');
+  const [playlistTab, setPlaylistTab] = useState<PlaylistVisibilityFilter>('all');
+  const [playlistSearchQuery, setPlaylistSearchQuery] = useState('');
 
   // Room & 1-on-1 Duet configuration state
   const myHostedRoom = useMemo(
@@ -145,6 +152,7 @@ export function KaraokeScreen({
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [newPlaylistCount, setNewPlaylistCount] = useState('');
   const [newPlaylistYtUrl, setNewPlaylistYtUrl] = useState('');
+  const [newPlaylistVisibility, setNewPlaylistVisibility] = useState<'saya' | 'publik'>('saya');
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showLyrics, setShowLyrics] = useState(true);
 
@@ -419,22 +427,16 @@ export function KaraokeScreen({
     const parsedYt = newPlaylistYtUrl.trim() ? parseYouTubeLink(newPlaylistYtUrl) : null;
     const name = newPlaylistName.trim() || (parsedYt ? 'Lagu YouTube Pilihan' : 'Playlist Baru');
     const count = newPlaylistCount.trim() || (parsedYt ? '1 lagu · YouTube' : '10 lagu');
-    await onAddPlaylist(
-      name,
-      count,
-      parsedYt
-        ? {
-            visibility: 'saya',
-            youtubeUrl: parsedYt.canonicalUrl,
-            youtubeVideoId: parsedYt.id,
-          }
-        : undefined
-    );
+    await onAddPlaylist(name, count, {
+      visibility: newPlaylistVisibility,
+      youtubeUrl: parsedYt?.canonicalUrl,
+      youtubeVideoId: parsedYt?.id,
+    });
     setNewPlaylistName('');
     setNewPlaylistCount('');
     setNewPlaylistYtUrl('');
     setShowAddModal(false);
-    setPlaylistTab('saya');
+    setPlaylistTab(newPlaylistVisibility);
   };
 
   const handleSaveHostRoomSettings = async (overridePrivacy?: 'public' | 'private') => {
@@ -479,7 +481,12 @@ export function KaraokeScreen({
     [karaokeRooms, userUid]
   );
 
-  const displayedPlaylists = playlists.filter((p) => p.visibility === playlistTab);
+  const playlistCounts = useMemo(() => getPlaylistCounts(playlists), [playlists]);
+  const displayedPlaylists = useMemo(
+    () => filterPlaylists(playlists, playlistSearchQuery, playlistTab),
+    [playlists, playlistSearchQuery, playlistTab]
+  );
+  const hasPlaylistFilter = playlistTab !== 'all' || playlistSearchQuery.trim().length > 0;
   const progressPct = activePlaylist
     ? Math.min(100, Math.round((stageSeconds / activePlaylist.durationSec) * 100))
     : 0;
@@ -1633,130 +1640,151 @@ export function KaraokeScreen({
               </div>
             </section>
 
-            {/* Playlist Tabs */}
-            <div className="flex flex-col gap-gutter-md">
-              <div role="tablist" aria-label="Playlist Karaoke" className="grid grid-cols-2 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container">
-                {(['saya', 'publik'] as const).map((tab) => {
-                  const selected = playlistTab === tab;
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setPlaylistTab(tab)}
-                      className={`min-h-[40px] py-gutter-sm px-gutter-md rounded-full text-center transition-colors ${
-                        selected
-                          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
-                          : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      <span className="font-label text-label-md">
-                        {tab === 'saya' ? 'Playlist Saya' : 'Playlist Publik'}
-                      </span>
-                    </button>
-                  );
-                })}
+            {/* Playlist Search & Private/Public Filter */}
+            <section aria-label="Playlist Musik Karaoke" className="flex flex-col gap-gutter-md">
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  Playlist Musik
+                </h2>
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  {displayedPlaylists.length} playlist
+                </span>
               </div>
 
-              <div className="flex flex-col gap-gutter-sm">
-                {displayedPlaylists.map((pl) => {
-                  const isCurrent = activePlaylist?.id === pl.id;
-                  const isMine = pl.ownerId === userUid || pl.ownerId === 'me';
-                  const ytThumb = getYouTubeThumbnailUrl(pl.youtubeVideoId, pl.youtubeUrl);
-                  return (
-                    <div
-                      key={pl.id}
-                      className={`w-full rounded-lg border p-gutter-md flex items-center justify-between gap-gutter-sm transition-colors ${
-                        isCurrent
-                          ? 'bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 border-light-primary dark:border-dark-primary'
-                          : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
-                      }`}
+              <PlaylistSearchFilterBar
+                searchQuery={playlistSearchQuery}
+                onSearchChange={setPlaylistSearchQuery}
+                visibilityFilter={playlistTab}
+                onVisibilityChange={setPlaylistTab}
+                counts={playlistCounts}
+                placeholder="Cari playlist musik, lagu, atau YouTube..."
+                ariaLabel="Filter pencarian playlist musik karaoke"
+              />
+
+              {displayedPlaylists.length === 0 ? (
+                <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg text-center flex flex-col items-center gap-gutter-sm">
+                  <span className="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                    music_off
+                  </span>
+                  <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                    Tidak ada playlist musik yang cocok
+                  </p>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Ubah kata kunci pencarian atau pilih kategori Playlist Pribadi / Publik lainnya.
+                  </p>
+                  {hasPlaylistFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlaylistSearchQuery('');
+                        setPlaylistTab('all');
+                      }}
+                      className="min-h-[40px] px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedPlaylist(pl);
-                          setStageSeconds(0);
-                          const hasYt = Boolean(pl.youtubeVideoId);
-                          setIsPlayingStage(!hasYt);
-                          void audio.setPlaybackActive(!hasYt);
-                        }}
-                        className="flex-1 flex items-center gap-gutter-md min-w-0 text-left"
+                      Reset Filter
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-gutter-sm">
+                  {displayedPlaylists.map((pl) => {
+                    const isCurrent = activePlaylist?.id === pl.id;
+                    const isMine = pl.ownerId === userUid || pl.ownerId === 'me';
+                    const ytThumb = getYouTubeThumbnailUrl(pl.youtubeVideoId, pl.youtubeUrl);
+                    return (
+                      <div
+                        key={pl.id}
+                        className={`w-full rounded-lg border p-gutter-md flex items-center justify-between gap-gutter-sm transition-colors ${
+                          isCurrent
+                            ? 'bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 border-light-primary dark:border-dark-primary'
+                            : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
+                        }`}
                       >
-                        <ResilientImage
-                          src={ytThumb || getKaraokeImage(pl.imageKey)}
-                          alt={pl.name}
-                          fallbackIcon="music_note"
-                          className="w-12 h-12 rounded-md object-cover shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                            {pl.name}
-                          </h3>
-                          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                            {pl.visibility === 'publik' && pl.ownerLabel ? `Oleh ${pl.ownerLabel} · ` : ''}
-                            {pl.youtubeVideoId ? 'YouTube · ' : ''}
-                            {pl.songsCountLabel}
-                          </p>
-                        </div>
-                      </button>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isMine && (
-                          <>
-                            <button
-                              type="button"
-                              aria-label={pl.visibility === 'publik' ? 'Ubah ke pribadi' : 'Bagikan ke publik'}
-                              onClick={() =>
-                                void onTogglePlaylistVisibility(
-                                  pl.id,
-                                  pl.visibility === 'publik' ? 'saya' : 'publik'
-                                )
-                              }
-                              className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low"
-                            >
-                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                                {pl.visibility === 'publik' ? 'public' : 'lock'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Hapus ${pl.name}`}
-                              onClick={() => void onDeletePlaylist(pl.id)}
-                              className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
-                            >
-                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                                delete
-                              </span>
-                            </button>
-                          </>
-                        )}
                         <button
                           type="button"
-                          aria-label={`Putar ${pl.name}`}
                           onClick={() => {
-                            const hasYt = Boolean(pl.youtubeVideoId);
-                            const nextPlaying = isCurrent ? !isPlayingStage : true;
                             setSelectedPlaylist(pl);
                             setStageSeconds(0);
-                            setIsPlayingStage(nextPlaying);
-                            void audio.setPlaybackActive(nextPlaying && !hasYt);
-                            if (hasYt && isCurrent) {
-                              sendYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
-                            }
+                            const hasYt = Boolean(pl.youtubeVideoId);
+                            setIsPlayingStage(!hasYt);
+                            void audio.setPlaybackActive(!hasYt);
                           }}
-                          className="w-9 h-9 rounded-full flex items-center justify-center text-light-primary dark:text-dark-primary"
+                          className="flex-1 flex items-center gap-gutter-md min-w-0 text-left"
                         >
-                          <span className="material-symbols-outlined" aria-hidden="true">
-                            {isCurrent && isPlayingStage ? 'pause' : 'play_arrow'}
-                          </span>
+                          <ResilientImage
+                            src={ytThumb || getKaraokeImage(pl.imageKey)}
+                            alt={pl.name}
+                            fallbackIcon="music_note"
+                            className="w-12 h-12 rounded-md object-cover shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                              {pl.name}
+                            </h3>
+                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                              {pl.visibility === 'publik' ? 'Publik' : 'Pribadi'}
+                              {pl.visibility === 'publik' && pl.ownerLabel ? ` · Oleh ${pl.ownerLabel}` : ''}
+                              {pl.youtubeVideoId ? ' · YouTube' : ''} · {pl.songsCountLabel}
+                            </p>
+                          </div>
                         </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isMine && (
+                            <>
+                              <button
+                                type="button"
+                                aria-label={pl.visibility === 'publik' ? 'Ubah ke pribadi' : 'Bagikan ke publik'}
+                                onClick={() =>
+                                  void onTogglePlaylistVisibility(
+                                    pl.id,
+                                    pl.visibility === 'publik' ? 'saya' : 'publik'
+                                  )
+                                }
+                                className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low"
+                              >
+                                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                  {pl.visibility === 'publik' ? 'public' : 'lock'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Hapus ${pl.name}`}
+                                onClick={() => void onDeletePlaylist(pl.id)}
+                                className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
+                              >
+                                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                  delete
+                                </span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Putar ${pl.name}`}
+                            onClick={() => {
+                              const hasYt = Boolean(pl.youtubeVideoId);
+                              const nextPlaying = isCurrent ? !isPlayingStage : true;
+                              setSelectedPlaylist(pl);
+                              setStageSeconds(0);
+                              setIsPlayingStage(nextPlaying);
+                              void audio.setPlaybackActive(nextPlaying && !hasYt);
+                              if (hasYt && isCurrent) {
+                                sendYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
+                              }
+                            }}
+                            className="w-9 h-9 rounded-full flex items-center justify-center text-light-primary dark:text-dark-primary"
+                          >
+                            <span className="material-symbols-outlined" aria-hidden="true">
+                              {isCurrent && isPlayingStage ? 'pause' : 'play_arrow'}
+                            </span>
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
             {/* Bottom Actions */}
             <div className="flex flex-col gap-gutter-sm pt-gutter-xs">
@@ -1845,6 +1873,36 @@ export function KaraokeScreen({
                 className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
               />
             </label>
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Visibilitas Playlist
+              </span>
+              <div className="grid grid-cols-2 gap-gutter-xs">
+                <button
+                  type="button"
+                  onClick={() => setNewPlaylistVisibility('saya')}
+                  className={`min-h-[40px] rounded-full font-label text-label-md transition-colors ${
+                    newPlaylistVisibility === 'saya'
+                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                      : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
+                  }`}
+                >
+                  Playlist Pribadi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewPlaylistVisibility('publik')}
+                  className={`min-h-[40px] rounded-full font-label text-label-md transition-colors ${
+                    newPlaylistVisibility === 'publik'
+                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                      : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
+                  }`}
+                >
+                  Playlist Publik
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
               disabled={Boolean(newPlaylistYtUrl.trim() && !parseYouTubeLink(newPlaylistYtUrl))}

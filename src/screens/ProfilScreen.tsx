@@ -1,6 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { getKaraokeImage, LUNEA_IMAGES } from '../data/luneaAssets';
 import { AvatarBadge } from '../components/AvatarBadge';
+import {
+  PlaylistSearchFilterBar,
+  filterPlaylists,
+  getPlaylistCounts,
+  type PlaylistVisibilityFilter,
+} from '../components/PlaylistSearchFilterBar';
 import { ResilientImage } from '../components/ResilientImage';
 import { getYouTubeThumbnailUrl, parseYouTubeLink } from '../lib/youtube';
 import type { AvatarId, DiaryEntry, KaraokePlaylist, ScreenId, UserProfile } from '../types/lunea';
@@ -89,9 +95,18 @@ export function ProfilScreen({
   const [musicVisibility, setMusicVisibility] = useState<'saya' | 'publik'>('saya');
   const [musicSubmitting, setMusicSubmitting] = useState(false);
   const [musicFeedback, setMusicFeedback] = useState<string | null>(null);
+  const [playlistSearchQuery, setPlaylistSearchQuery] = useState('');
+  const [playlistVisibilityFilter, setPlaylistVisibilityFilter] =
+    useState<PlaylistVisibilityFilter>('all');
 
   const parsedYt = ytLinkInput.trim() ? parseYouTubeLink(ytLinkInput) : null;
-  const myPlaylists = playlists.filter((pl) => pl.ownerId === user.uid || pl.ownerId === 'me');
+  const playlistCounts = useMemo(() => getPlaylistCounts(playlists), [playlists]);
+  const filteredPlaylists = useMemo(
+    () => filterPlaylists(playlists, playlistSearchQuery, playlistVisibilityFilter),
+    [playlists, playlistSearchQuery, playlistVisibilityFilter]
+  );
+  const hasPlaylistFilter =
+    playlistVisibilityFilter !== 'all' || playlistSearchQuery.trim().length > 0;
 
   const openEdit = () => {
     setEditName(user.displayName);
@@ -513,23 +528,51 @@ export function ProfilScreen({
                   </button>
                 </div>
 
-                <div className="flex flex-col gap-gutter-xs">
+                <div className="flex flex-col gap-gutter-sm">
                   <div className="flex items-center justify-between">
                     <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                      Daftar Playlist Saya
+                      Daftar Playlist Musik
                     </h3>
                     <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                      {myPlaylists.length} item
+                      {filteredPlaylists.length} item
                     </span>
                   </div>
 
-                  {myPlaylists.length === 0 ? (
-                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-sm">
-                      Belum ada playlist musik. Tambahkan tautan YouTube pertamamu di atas.
-                    </p>
+                  <PlaylistSearchFilterBar
+                    compact
+                    searchQuery={playlistSearchQuery}
+                    onSearchChange={setPlaylistSearchQuery}
+                    visibilityFilter={playlistVisibilityFilter}
+                    onVisibilityChange={setPlaylistVisibilityFilter}
+                    counts={playlistCounts}
+                    placeholder="Cari playlist pribadi atau publik..."
+                    ariaLabel="Cari daftar playlist pribadi dan publik"
+                  />
+
+                  {filteredPlaylists.length === 0 ? (
+                    <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col items-center gap-gutter-xs text-center">
+                      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {hasPlaylistFilter
+                          ? 'Tidak ada playlist musik yang cocok dengan pencarianmu.'
+                          : 'Belum ada playlist musik. Tambahkan tautan YouTube pertamamu di atas.'}
+                      </p>
+                      {hasPlaylistFilter && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlaylistSearchQuery('');
+                            setPlaylistVisibilityFilter('all');
+                          }}
+                          className="min-h-[38px] px-gutter-md py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm"
+                        >
+                          Reset Filter
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <div className="flex flex-col gap-gutter-xs">
-                      {myPlaylists.map((pl) => {
+                      {filteredPlaylists.map((pl) => {
+                        const isMine = pl.ownerId === user.uid || pl.ownerId === 'me';
                         const ytThumb = getYouTubeThumbnailUrl(pl.youtubeVideoId, pl.youtubeUrl);
                         return (
                           <div
@@ -548,8 +591,9 @@ export function ProfilScreen({
                                   {pl.name}
                                 </p>
                                 <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                                  {pl.youtubeVideoId ? 'YouTube · ' : ''}
-                                  {pl.songsCountLabel}
+                                  {pl.visibility === 'publik' ? 'Publik' : 'Pribadi'}
+                                  {pl.visibility === 'publik' && pl.ownerLabel ? ` · Oleh ${pl.ownerLabel}` : ''}
+                                  {pl.youtubeVideoId ? ' · YouTube' : ''} · {pl.songsCountLabel}
                                 </p>
                               </div>
                             </div>
@@ -567,31 +611,35 @@ export function ProfilScreen({
                                   play_arrow
                                 </span>
                               </button>
-                              <button
-                                type="button"
-                                aria-label={pl.visibility === 'publik' ? 'Jadikan pribadi' : 'Bagikan publik'}
-                                onClick={() =>
-                                  void onTogglePlaylistVisibility(
-                                    pl.id,
-                                    pl.visibility === 'publik' ? 'saya' : 'publik'
-                                  )
-                                }
-                                className="w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-lowest flex items-center justify-center"
-                              >
-                                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                                  {pl.visibility === 'publik' ? 'public' : 'lock'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Hapus ${pl.name}`}
-                                onClick={() => void onDeletePlaylist(pl.id)}
-                                className="w-8 h-8 rounded-full text-light-error hover:bg-light-error-container/40 flex items-center justify-center"
-                              >
-                                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                                  delete
-                                </span>
-                              </button>
+                              {isMine && (
+                                <>
+                                  <button
+                                    type="button"
+                                    aria-label={pl.visibility === 'publik' ? 'Jadikan pribadi' : 'Bagikan publik'}
+                                    onClick={() =>
+                                      void onTogglePlaylistVisibility(
+                                        pl.id,
+                                        pl.visibility === 'publik' ? 'saya' : 'publik'
+                                      )
+                                    }
+                                    className="w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-lowest flex items-center justify-center"
+                                  >
+                                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                      {pl.visibility === 'publik' ? 'public' : 'lock'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Hapus ${pl.name}`}
+                                    onClick={() => void onDeletePlaylist(pl.id)}
+                                    className="w-8 h-8 rounded-full text-light-error hover:bg-light-error-container/40 flex items-center justify-center"
+                                  >
+                                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                      delete
+                                    </span>
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
                         );

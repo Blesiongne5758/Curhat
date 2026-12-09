@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getKaraokeImage, getPodcastImage } from '../data/luneaAssets';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { AudioSoundSystemPanel, CompactAudioStatusBar } from '../components/AudioSoundSystemPanel';
+import {
+  PlaylistSearchFilterBar,
+  filterPlaylists,
+  getPlaylistCounts,
+  type PlaylistVisibilityFilter,
+} from '../components/PlaylistSearchFilterBar';
 import { PreBroadcastSoundCheck } from '../components/PreBroadcastSoundCheck';
 import { ResilientImage } from '../components/ResilientImage';
 import { CalmingSoundscapeEngine, SOUNDSCAPE_PRESETS } from '../lib/soundscapeEngine';
@@ -103,12 +109,29 @@ export function PodcastScreen({
   const [inviteDraft, setInviteDraft] = useState('');
   const [liveInviteDraft, setLiveInviteDraft] = useState('');
 
-  // Personal playlist & music player state for live broadcast
+  // Personal & public playlist search/filter state for live broadcast music player
   const personalPlaylists = playlists.filter(
     (p) => p.ownerId === user.uid || p.visibility === 'saya'
   );
   const availableMusicPlaylists =
     personalPlaylists.length > 0 ? personalPlaylists : playlists;
+  const playlistCounts = useMemo(() => getPlaylistCounts(playlists), [playlists]);
+  const [musicSearchQuery, setMusicSearchQuery] = useState('');
+  const [musicVisibilityFilter, setMusicVisibilityFilter] =
+    useState<PlaylistVisibilityFilter>('all');
+  const filteredPodcastPlaylists = useMemo(
+    () => filterPlaylists(playlists, musicSearchQuery, musicVisibilityFilter),
+    [playlists, musicSearchQuery, musicVisibilityFilter]
+  );
+
+  const [createPlaylistSearch, setCreatePlaylistSearch] = useState('');
+  const [createPlaylistFilter, setCreatePlaylistFilter] =
+    useState<PlaylistVisibilityFilter>('all');
+  const filteredCreatePlaylists = useMemo(
+    () => filterPlaylists(playlists, createPlaylistSearch, createPlaylistFilter),
+    [playlists, createPlaylistSearch, createPlaylistFilter]
+  );
+
   const [newLinkedPlaylistId, setNewLinkedPlaylistId] = useState<string>(
     () => availableMusicPlaylists[0]?.id || ''
   );
@@ -129,8 +152,8 @@ export function PodcastScreen({
   const audio = useAudioSystem({ mode: 'podcast' });
 
   const activeMusicTrack =
-    availableMusicPlaylists.find((p) => p.id === selectedMusicId) ||
     playlists.find((p) => p.id === selectedMusicId) ||
+    filteredPodcastPlaylists[0] ||
     availableMusicPlaylists[0];
   const musicYtEmbedUrl = activeMusicTrack
     ? getYouTubeEmbedUrl(
@@ -292,12 +315,11 @@ export function PodcastScreen({
   };
 
   const handleStepMusicTrack = (delta: number) => {
-    if (availableMusicPlaylists.length === 0) return;
-    const idx = availableMusicPlaylists.findIndex((p) => p.id === activeMusicTrack?.id);
-    const nextIdx =
-      (idx === -1 ? 0 : idx + delta + availableMusicPlaylists.length) %
-      availableMusicPlaylists.length;
-    handleSelectMusicTrack(availableMusicPlaylists[nextIdx].id, isMusicPlaying);
+    const pool = filteredPodcastPlaylists.length > 0 ? filteredPodcastPlaylists : playlists;
+    if (pool.length === 0) return;
+    const idx = pool.findIndex((p) => p.id === activeMusicTrack?.id);
+    const nextIdx = (idx === -1 ? 0 : idx + delta + pool.length) % pool.length;
+    handleSelectMusicTrack(pool[nextIdx].id, isMusicPlaying);
   };
 
   const handleQuickAddMusic = async () => {
@@ -346,6 +368,12 @@ export function PodcastScreen({
     const title = newTitle.trim();
     if (!title) return;
     const schedule = newSchedule.trim() || 'Malam ini · 21:00 WIB';
+    const resolvedLinkedPlaylistId =
+      (filteredCreatePlaylists.some((pl) => pl.id === newLinkedPlaylistId)
+        ? newLinkedPlaylistId
+        : filteredCreatePlaylists[0]?.id) ||
+      newLinkedPlaylistId ||
+      availableMusicPlaylists[0]?.id;
     const createdId = await onCreatePodcast({
       title,
       theme: newTheme.trim() || PODCAST_THEME_PRESETS[0],
@@ -354,15 +382,15 @@ export function PodcastScreen({
       maxGuests: newMaxGuests,
       allowGuestRequests: newAllowGuestRequests,
       invitedGuests: newInvitedGuests,
-      linkedPlaylistId: newLinkedPlaylistId || availableMusicPlaylists[0]?.id,
+      linkedPlaylistId: resolvedLinkedPlaylistId,
       imageKey: newImageKey,
     });
     if (typeof createdId === 'string' && createdId) {
       setNowPlayingId(createdId);
       onSelectPodcast(createdId);
     }
-    if (newLinkedPlaylistId) {
-      setSelectedMusicId(newLinkedPlaylistId);
+    if (resolvedLinkedPlaylistId) {
+      setSelectedMusicId(resolvedLinkedPlaylistId);
     }
     if (startLiveNow) {
       audio.clearVoiceTest();
@@ -751,10 +779,10 @@ export function PodcastScreen({
                   </div>
                   <div>
                     <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                      Pemutar Musik Siaran (Playlist Pribadi)
+                      Pemutar Musik Siaran (Playlist Musik)
                     </h2>
                     <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      Terhubung dengan playlist pribadi milikmu untuk diputar saat siaran berlangsung
+                      Cari &amp; pilih dari playlist pribadi maupun publik untuk diputar saat siaran berlangsung
                     </p>
                   </div>
                 </div>
@@ -954,31 +982,63 @@ export function PodcastScreen({
                 </div>
               )}
 
-              {/* Connected Personal Playlist Track Selector */}
-              <div className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                  Daftar Lagu Playlist Pribadi ({availableMusicPlaylists.length})
-                </span>
-                <div className="flex gap-gutter-xs overflow-x-auto pb-1">
-                  {availableMusicPlaylists.map((pl) => {
-                    const selected = activeMusicTrack?.id === pl.id;
-                    return (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => handleSelectMusicTrack(pl.id, true)}
-                        className={`shrink-0 px-gutter-md py-gutter-xs rounded-full border font-label text-label-md transition-colors ${
-                          selected
-                            ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary border-light-primary'
-                            : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
-                        }`}
-                      >
-                        {pl.youtubeVideoId ? '▶ ' : '♪ '}
-                        {pl.name}
-                      </button>
-                    );
-                  })}
+              {/* Connected Playlist Search & Filter Selector */}
+              <div className="flex flex-col gap-gutter-sm">
+                <div className="flex items-center justify-between gap-gutter-sm">
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Daftar Lagu &amp; Playlist ({filteredPodcastPlaylists.length})
+                  </span>
                 </div>
+
+                <PlaylistSearchFilterBar
+                  compact
+                  searchQuery={musicSearchQuery}
+                  onSearchChange={setMusicSearchQuery}
+                  visibilityFilter={musicVisibilityFilter}
+                  onVisibilityChange={setMusicVisibilityFilter}
+                  counts={playlistCounts}
+                  placeholder="Cari playlist musik pribadi/publik..."
+                  ariaLabel="Cari playlist musik untuk siaran podcast"
+                />
+
+                {filteredPodcastPlaylists.length === 0 ? (
+                  <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm">
+                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Tidak ada playlist musik yang cocok dengan filter pencarian.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMusicSearchQuery('');
+                        setMusicVisibilityFilter('all');
+                      }}
+                      className="min-h-[36px] px-gutter-md py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm"
+                    >
+                      Reset Filter
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex gap-gutter-xs overflow-x-auto pb-1">
+                    {filteredPodcastPlaylists.map((pl) => {
+                      const selected = activeMusicTrack?.id === pl.id;
+                      return (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => handleSelectMusicTrack(pl.id, true)}
+                          className={`shrink-0 min-h-[40px] px-gutter-md py-gutter-xs rounded-full border font-label text-label-md whitespace-nowrap transition-colors ${
+                            selected
+                              ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary border-light-primary'
+                              : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
+                          }`}
+                        >
+                          {pl.youtubeVideoId ? '▶ ' : '♪ '}
+                          {pl.name} · {pl.visibility === 'publik' ? 'Publik' : 'Pribadi'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
 
@@ -1800,23 +1860,44 @@ export function PodcastScreen({
               )}
             </div>
 
-            {/* Connected Personal Playlist Selector */}
-            <label className="flex flex-col gap-gutter-xs">
+            {/* Connected Playlist Search & Selector */}
+            <div className="flex flex-col gap-gutter-xs">
               <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                Hubungkan Playlist Lagu Pribadi
+                Hubungkan Playlist Lagu (Pribadi / Publik)
               </span>
-              <select
-                value={newLinkedPlaylistId}
-                onChange={(e) => setNewLinkedPlaylistId(e.target.value)}
-                className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
-              >
-                {availableMusicPlaylists.map((pl) => (
-                  <option key={pl.id} value={pl.id}>
-                    {pl.name} ({pl.songsCountLabel})
-                  </option>
-                ))}
-              </select>
-            </label>
+              <PlaylistSearchFilterBar
+                compact
+                searchQuery={createPlaylistSearch}
+                onSearchChange={setCreatePlaylistSearch}
+                visibilityFilter={createPlaylistFilter}
+                onVisibilityChange={setCreatePlaylistFilter}
+                counts={playlistCounts}
+                placeholder="Cari playlist untuk room podcast..."
+                ariaLabel="Filter playlist musik saat membuat podcast"
+              />
+              {filteredCreatePlaylists.length === 0 ? (
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-1">
+                  Tidak ada playlist yang cocok dengan kata kunci atau filter tersebut.
+                </p>
+              ) : (
+                <select
+                  aria-label="Pilih playlist lagu podcast"
+                  value={
+                    filteredCreatePlaylists.some((pl) => pl.id === newLinkedPlaylistId)
+                      ? newLinkedPlaylistId
+                      : filteredCreatePlaylists[0]?.id || ''
+                  }
+                  onChange={(e) => setNewLinkedPlaylistId(e.target.value)}
+                  className="w-full min-h-[44px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                >
+                  {filteredCreatePlaylists.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name} · {pl.visibility === 'publik' ? 'Publik' : 'Pribadi'} ({pl.songsCountLabel})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
 
             {/* Guest Acceptance & Live Options */}
             <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm flex flex-col gap-gutter-xs">

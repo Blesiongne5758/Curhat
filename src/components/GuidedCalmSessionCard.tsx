@@ -287,7 +287,13 @@ function CalmingWaterWaves({
 }
 
 export function GuidedCalmSessionCard() {
-  const [mode, setMode] = useState<SessionMode>('breathing');
+  const [mode, setMode] = useState<SessionMode | null>(null);
+  const [closingMode, setClosingMode] = useState<SessionMode | null>(null);
+  const [lastMode, setLastMode] = useState<SessionMode>('breathing');
+  const [panelExpanded, setPanelExpanded] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const openRafRef = useRef<number | null>(null);
+  const renderedMode = mode ?? closingMode;
 
   // Breathing session unified state
   const [patternId, setPatternId] = useState<string>(BREATHING_PATTERNS[0].id);
@@ -373,14 +379,21 @@ export function GuidedCalmSessionCard() {
     [ambientEnabled]
   );
 
-  const isAnyRunning = mode === 'breathing' ? breathRunning : meditationRunning;
+  const isAnyRunning =
+    mode === 'breathing' ? breathRunning : mode === 'meditation' ? meditationRunning : false;
 
   useEffect(() => {
-    syncAmbientSoundscape(isAnyRunning, mode);
-  }, [isAnyRunning, mode, syncAmbientSoundscape]);
+    syncAmbientSoundscape(isAnyRunning, mode ?? lastMode);
+  }, [isAnyRunning, mode, lastMode, syncAmbientSoundscape]);
 
   useEffect(() => {
     return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+      if (openRafRef.current !== null) {
+        window.cancelAnimationFrame(openRafRef.current);
+      }
       soundscapeRef.current?.stop();
       if (chimeCtxRef.current && chimeCtxRef.current.state !== 'closed') {
         void chimeCtxRef.current.close().catch(() => {});
@@ -518,11 +531,49 @@ export function GuidedCalmSessionCard() {
     setSelectedPostMood(null);
   };
 
-  const handleSelectMode = (nextMode: SessionMode) => {
-    if (nextMode === mode) return;
+  const handleSelectMode = (nextMode: SessionMode | null) => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (openRafRef.current !== null) {
+      window.cancelAnimationFrame(openRafRef.current);
+      openRafRef.current = null;
+    }
+    const targetMode = nextMode !== null && nextMode === mode ? null : nextMode;
     setBreathRunning(false);
     setMeditationRunning(false);
-    setMode(nextMode);
+
+    if (targetMode === null) {
+      if (mode !== null) {
+        setClosingMode(mode);
+        setPanelExpanded(false);
+        closeTimerRef.current = window.setTimeout(() => {
+          setClosingMode(null);
+          closeTimerRef.current = null;
+        }, 340);
+      } else {
+        setPanelExpanded(false);
+      }
+      setMode(null);
+      return;
+    }
+
+    const wasClosed = mode === null && closingMode === null;
+    setLastMode(targetMode);
+    setClosingMode(null);
+    setMode(targetMode);
+    if (wasClosed) {
+      setPanelExpanded(false);
+      openRafRef.current = window.requestAnimationFrame(() => {
+        openRafRef.current = window.requestAnimationFrame(() => {
+          setPanelExpanded(true);
+          openRafRef.current = null;
+        });
+      });
+    } else {
+      setPanelExpanded(true);
+    }
   };
 
   const handleToggleBreathing = () => {
@@ -588,7 +639,7 @@ export function GuidedCalmSessionCard() {
   return (
     <section
       aria-label="Latihan Pernapasan dan Meditasi Terpandu"
-      className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+      className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col"
     >
       {/* Card Header + Mode Switch */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm">
@@ -603,41 +654,73 @@ export function GuidedCalmSessionCard() {
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Pilih mode ketenangan"
-          className="inline-flex items-center gap-1 p-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high shrink-0 self-start sm:self-auto"
-        >
+        <div className="flex items-center gap-gutter-xs shrink-0 self-start sm:self-auto">
+          <div
+            role="tablist"
+            aria-label="Pilih mode ketenangan"
+            className="inline-flex items-center gap-1 p-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'breathing'}
+              aria-expanded={mode === 'breathing'}
+              onClick={() => handleSelectMode('breathing')}
+              className={`min-h-[40px] px-gutter-md rounded-full font-label text-label-md whitespace-nowrap transition-colors ${
+                mode === 'breathing'
+                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              Pernapasan
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'meditation'}
+              aria-expanded={mode === 'meditation'}
+              onClick={() => handleSelectMode('meditation')}
+              className={`min-h-[40px] px-gutter-md rounded-full font-label text-label-md whitespace-nowrap transition-colors ${
+                mode === 'meditation'
+                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+              }`}
+            >
+              Meditasi
+            </button>
+          </div>
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === 'breathing'}
-            onClick={() => handleSelectMode('breathing')}
-            className={`min-h-[40px] px-gutter-md rounded-full font-label text-label-md whitespace-nowrap transition-colors ${
-              mode === 'breathing'
-                ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
-            }`}
+            aria-label={panelExpanded ? 'Tutup Ruang Meditasi' : 'Buka Ruang Meditasi'}
+            aria-expanded={panelExpanded}
+            title={panelExpanded ? 'Tutup Ruang Meditasi' : 'Buka Ruang Meditasi'}
+            onClick={() => handleSelectMode(mode !== null ? null : lastMode)}
+            className="w-10 h-10 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface flex items-center justify-center transition-colors shrink-0"
           >
-            Pernapasan
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'meditation'}
-            onClick={() => handleSelectMode('meditation')}
-            className={`min-h-[40px] px-gutter-md rounded-full font-label text-label-md whitespace-nowrap transition-colors ${
-              mode === 'meditation'
-                ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
-            }`}
-          >
-            Meditasi
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              {panelExpanded ? 'expand_less' : 'expand_more'}
+            </span>
           </button>
         </div>
       </div>
 
-      {mode === 'breathing' ? (
+      <div
+        aria-hidden={!panelExpanded}
+        className={`grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          panelExpanded
+            ? 'grid-rows-[1fr] opacity-100 translate-y-0'
+            : 'grid-rows-[0fr] opacity-0 -translate-y-3 pointer-events-none'
+        }`}
+      >
+        <div className="overflow-hidden">
+          {renderedMode && (
+            <div
+              key={renderedMode}
+              className={`pt-gutter-md transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                panelExpanded ? 'translate-y-0' : '-translate-y-3'
+              }`}
+            >
+              {renderedMode === 'breathing' ? (
         <div className="flex flex-col gap-gutter-md">
           {/* Technique Selector */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-xs">
@@ -1041,7 +1124,11 @@ export function GuidedCalmSessionCard() {
             </div>
           )}
         </div>
-      )}
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

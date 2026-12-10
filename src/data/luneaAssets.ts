@@ -1,3 +1,13 @@
+import petBirdImg from '../assets/images/pet_bird_1796926196403.jpg';
+import petDogImg from '../assets/images/pet_dog_1796926196473.jpg';
+import petFishImg from '../assets/images/pet_fish_1796926214114.jpg';
+import petHamsterImg from '../assets/images/pet_hamster_1796926197813.jpg';
+import petRabbitImg from '../assets/images/pet_rabbit_1796926197352.jpg';
+import petTurtleImg from '../assets/images/pet_turtle_1796926213811.jpg';
+import petshopCozyToyImg from '../assets/images/petshop_cozy_toy_1796926555704.jpg';
+import petshopFoodBagImg from '../assets/images/petshop_food_bag_1796926555316.jpg';
+import petshopPlushBedImg from '../assets/images/petshop_plush_bed_1796926554837.jpg';
+import petshopVitaminCareImg from '../assets/images/petshop_vitamin_care_1796926557388.jpg';
 import type {
   AdoptionSettings,
   AppNotification,
@@ -8,7 +18,12 @@ import type {
   KaraokePlaylist,
   KaraokeRoom,
   ModerationReport,
+  PetCategory,
   PetListing,
+  PetshopProduct,
+  PetshopProductCategory,
+  PetshopProductImageKey,
+  PetshopSettings,
   PodcastBroadcast,
   PodcastMessage,
 } from '../types/lunea';
@@ -68,6 +83,61 @@ export function getDiaryImage(key: DiaryEntry['imageKey']): string | null {
   }
 }
 
+export const PET_CATEGORY_OPTIONS: {
+  id: PetCategory;
+  label: string;
+  icon: string;
+  defaultImageKey: PetListing['imageKey'];
+}[] = [
+  { id: 'Kucing', label: 'Kucing', icon: 'pets', defaultImageKey: 'cat' },
+  { id: 'Anjing', label: 'Anjing', icon: 'pets', defaultImageKey: 'dog' },
+  { id: 'Kelinci', label: 'Kelinci', icon: 'cruelty_free', defaultImageKey: 'rabbit' },
+  { id: 'Burung', label: 'Burung', icon: 'flutter_dash', defaultImageKey: 'bird' },
+  { id: 'Hamster', label: 'Hamster', icon: 'cruelty_free', defaultImageKey: 'hamster' },
+  { id: 'Ikan', label: 'Ikan', icon: 'water_drop', defaultImageKey: 'fish' },
+  { id: 'Kura-kura', label: 'Kura-kura', icon: 'eco', defaultImageKey: 'turtle' },
+  { id: 'Reptil', label: 'Reptil', icon: 'eco', defaultImageKey: 'turtle' },
+  { id: 'Lainnya', label: 'Lainnya', icon: 'favorite', defaultImageKey: 'milo' },
+];
+
+export function getPetCategory(
+  pet: Pick<PetListing, 'category' | 'meta' | 'imageKey'>
+): PetCategory {
+  if (pet.category) return pet.category;
+  const metaLower = pet.meta.toLowerCase();
+  if (metaLower.includes('anjing') || metaLower.includes('dog') || pet.imageKey === 'dog') {
+    return 'Anjing';
+  }
+  if (metaLower.includes('kelinci') || metaLower.includes('rabbit') || pet.imageKey === 'rabbit') {
+    return 'Kelinci';
+  }
+  if (metaLower.includes('burung') || metaLower.includes('bird') || metaLower.includes('lovebird') || pet.imageKey === 'bird') {
+    return 'Burung';
+  }
+  if (metaLower.includes('hamster') || metaLower.includes('marmut') || pet.imageKey === 'hamster') {
+    return 'Hamster';
+  }
+  if (metaLower.includes('ikan') || metaLower.includes('cupang') || metaLower.includes('koi') || pet.imageKey === 'fish') {
+    return 'Ikan';
+  }
+  if (metaLower.includes('kura') || metaLower.includes('tortoise') || pet.imageKey === 'turtle') {
+    return 'Kura-kura';
+  }
+  if (metaLower.includes('reptil') || metaLower.includes('iguana') || metaLower.includes('gecko')) {
+    return 'Reptil';
+  }
+  if (
+    metaLower.includes('kucing') ||
+    metaLower.includes('cat') ||
+    pet.imageKey === 'milo' ||
+    pet.imageKey === 'cat' ||
+    pet.imageKey === 'calico'
+  ) {
+    return 'Kucing';
+  }
+  return 'Lainnya';
+}
+
 export function getPetImage(key: PetListing['imageKey']): string {
   switch (key) {
     case 'milo':
@@ -76,6 +146,18 @@ export function getPetImage(key: PetListing['imageKey']): string {
       return LUNEA_IMAGES.avatarCat;
     case 'calico':
       return LUNEA_IMAGES.avatarCalico;
+    case 'dog':
+      return petDogImg;
+    case 'rabbit':
+      return petRabbitImg;
+    case 'bird':
+      return petBirdImg;
+    case 'hamster':
+      return petHamsterImg;
+    case 'fish':
+      return petFishImg;
+    case 'turtle':
+      return petTurtleImg;
   }
 }
 
@@ -101,6 +183,36 @@ export function getKaraokeImage(key: KaraokePlaylist['imageKey']): string {
     case 'flowers':
       return LUNEA_IMAGES.diaryFlowers;
   }
+}
+
+export const PETSHOP_CATEGORY_OPTIONS: {
+  id: PetshopProductCategory;
+  label: string;
+  icon: string;
+  defaultImageKey: PetshopProductImageKey;
+}[] = [
+  { id: 'Makanan & Camilan', label: 'Makanan & Camilan', icon: 'restaurant', defaultImageKey: 'food' },
+  { id: 'Vitamin & Perawatan', label: 'Vitamin & Perawatan', icon: 'medication', defaultImageKey: 'care' },
+  { id: 'Mainan & Aksesori', label: 'Mainan & Aksesori', icon: 'toys', defaultImageKey: 'toy' },
+  { id: 'Kandang & Tempat Tidur', label: 'Kandang & Tidur', icon: 'bed', defaultImageKey: 'bed' },
+  { id: 'Kebersihan', label: 'Kebersihan', icon: 'cleaning_services', defaultImageKey: 'care' },
+];
+
+export function getPetshopProductImage(key: PetshopProductImageKey): string {
+  switch (key) {
+    case 'food':
+      return petshopFoodBagImg;
+    case 'care':
+      return petshopVitaminCareImg;
+    case 'toy':
+      return petshopCozyToyImg;
+    case 'bed':
+      return petshopPlushBedImg;
+  }
+}
+
+export function formatRupiah(amount: number): string {
+  return `Rp ${Math.max(0, Math.round(amount)).toLocaleString('id-ID')}`;
 }
 
 export const INITIAL_DIARIES: DiaryEntry[] = [
@@ -225,6 +337,7 @@ export const INITIAL_PETS: PetListing[] = [
     id: 'pet-seed-milo',
     ownerId: 'seed-owner',
     name: 'Milo',
+    category: 'Kucing',
     gender: 'male',
     meta: 'Kucing · 2 bulan · Sehat',
     location: 'Depok',
@@ -236,9 +349,70 @@ export const INITIAL_PETS: PetListing[] = [
     isMine: false,
   },
   {
+    id: 'pet-seed-bruno',
+    ownerId: 'seed-owner',
+    name: 'Bruno',
+    category: 'Anjing',
+    gender: 'male',
+    meta: 'Anjing Golden · 4 bulan · Vaksin',
+    location: 'Jakarta Barat',
+    feeLabel: 'Rp350.000',
+    description: 'Anak anjing ramah, penurut, dan suka bermain di halaman rumah yang aman.',
+    status: 'Tersedia',
+    imageKey: 'dog',
+    isFavorited: false,
+    isMine: false,
+  },
+  {
+    id: 'pet-seed-mochi',
+    ownerId: 'seed-owner',
+    name: 'Mochi',
+    category: 'Kelinci',
+    gender: 'female',
+    meta: 'Kelinci Lop · 5 bulan · Sehat',
+    location: 'Bogor',
+    feeLabel: 'Rp150.000',
+    description: 'Kelinci bertelinga panjang yang lembut, tenang, dan terbiasa makan hay segar.',
+    status: 'Tersedia',
+    imageKey: 'rabbit',
+    isFavorited: false,
+    isMine: false,
+  },
+  {
+    id: 'pet-seed-sky',
+    ownerId: 'seed-owner',
+    name: 'Pipit',
+    category: 'Burung',
+    gender: 'female',
+    meta: 'Burung Lovebird · 8 bulan · Jinak',
+    location: 'Yogyakarta',
+    feeLabel: 'Rp180.000',
+    description: 'Lovebird ceria bersuara merdu yang jinak dan senang bertengger di dekat jendela.',
+    status: 'Tersedia',
+    imageKey: 'bird',
+    isFavorited: false,
+    isMine: false,
+  },
+  {
+    id: 'pet-seed-boba',
+    ownerId: 'seed-owner',
+    name: 'Boba',
+    category: 'Hamster',
+    gender: 'male',
+    meta: 'Hamster Syrian · 3 bulan · Aktif',
+    location: 'Surabaya',
+    feeLabel: 'Rp75.000',
+    description: 'Hamster berbulu lembut keemasan yang bersih dan mudah dirawat untuk pemula.',
+    status: 'Tersedia',
+    imageKey: 'hamster',
+    isFavorited: false,
+    isMine: false,
+  },
+  {
     id: 'pet-seed-luna',
     ownerId: 'seed-owner',
     name: 'Luna',
+    category: 'Kucing',
     gender: 'female',
     meta: 'Kucing · 5 bulan · Vaksin',
     location: 'Bandung',
@@ -250,9 +424,40 @@ export const INITIAL_PETS: PetListing[] = [
     isMine: false,
   },
   {
+    id: 'pet-seed-coral',
+    ownerId: 'seed-owner',
+    name: 'Coral',
+    category: 'Ikan',
+    gender: 'male',
+    meta: 'Ikan Cupang Halfmoon · 6 bulan · Sehat',
+    location: 'Semarang',
+    feeLabel: 'Rp65.000',
+    description: 'Ikan hias tenang penuh warna untuk akuarium kecil di meja kerja atau ruang santai.',
+    status: 'Tersedia',
+    imageKey: 'fish',
+    isFavorited: false,
+    isMine: false,
+  },
+  {
+    id: 'pet-seed-toto',
+    ownerId: 'seed-owner',
+    name: 'Toto',
+    category: 'Kura-kura',
+    gender: 'male',
+    meta: 'Kura-kura Darat · 1 tahun · Sehat',
+    location: 'Bekasi',
+    feeLabel: 'Rp300.000',
+    description: 'Kura-kura tenang yang gemar berjemur pagi dan menyantap sayuran hijau segar.',
+    status: 'Tersedia',
+    imageKey: 'turtle',
+    isFavorited: false,
+    isMine: false,
+  },
+  {
     id: 'pet-seed-buddy',
     ownerId: 'seed-owner',
     name: 'Buddy',
+    category: 'Kucing',
     gender: 'male',
     meta: 'Kucing · 6 bulan · Steril',
     location: 'Tangerang',
@@ -267,6 +472,7 @@ export const INITIAL_PETS: PetListing[] = [
     id: 'pet-seed-kiko',
     ownerId: 'me',
     name: 'Kiko',
+    category: 'Kucing',
     gender: 'male',
     meta: 'Kucing · 4 bulan · Sehat',
     location: 'Jakarta Selatan',
@@ -292,6 +498,8 @@ export const INITIAL_PODCASTS: PodcastBroadcast[] = [
     isLive: true,
     isMine: false,
     isReminded: false,
+    maxGuests: 3,
+    allowGuestRequests: true,
     imageKey: 'studio',
   },
   {
@@ -301,11 +509,13 @@ export const INITIAL_PODCASTS: PodcastBroadcast[] = [
     title: 'Menghadapi Overthinking Malam',
     category: 'Mindfulness',
     durationLabel: '18 mnt',
-    scheduleLabel: 'Rekaman Komunitas',
+    scheduleLabel: 'Sedang Mengudara',
     listenersCount: 94,
-    isLive: false,
+    isLive: true,
     isMine: false,
     isReminded: false,
+    maxGuests: 3,
+    allowGuestRequests: true,
     imageKey: 'elora',
   },
   {
@@ -315,11 +525,13 @@ export const INITIAL_PODCASTS: PodcastBroadcast[] = [
     title: 'Cerita Senja: Pelan-Pelan Saja',
     category: 'Refleksi',
     durationLabel: '32 mnt',
-    scheduleLabel: 'Rekaman Komunitas',
+    scheduleLabel: 'Sedang Mengudara',
     listenersCount: 68,
-    isLive: false,
+    isLive: true,
     isMine: false,
     isReminded: false,
+    maxGuests: 2,
+    allowGuestRequests: true,
     imageKey: 'sunset',
   },
   {
@@ -515,6 +727,93 @@ export const INITIAL_ADOPTION_SETTINGS: AdoptionSettings = {
   adminFeeLabel: 'Rp 10.000',
   waiveDowry: true,
 };
+
+export const INITIAL_PETSHOP_SETTINGS: PetshopSettings = {
+  storeName: 'Lunea Petshop',
+  isOpen: true,
+  promoBanner: 'Gratis ongkir untuk belanja minimal Rp 150.000 hari ini.',
+  shippingFeeIdr: 12000,
+  freeShippingMinIdr: 150000,
+  handlingFeeIdr: 2000,
+};
+
+export const INITIAL_PETSHOP_PRODUCTS: PetshopProduct[] = [
+  {
+    id: 'shop-seed-1',
+    name: 'Nature Balance Holistic Kibble',
+    category: 'Makanan & Camilan',
+    petCategory: 'Kucing',
+    priceIdr: 89000,
+    stock: 24,
+    unitLabel: '1.5 kg',
+    description: 'Pakan harian bebas biji-bijian dengan salmon dan omega 3 & 6 untuk bulu sehat berkilau.',
+    status: 'Tersedia',
+    imageKey: 'food',
+    isFeatured: true,
+  },
+  {
+    id: 'shop-seed-2',
+    name: 'Golden Coat Omega Serum & Sisir Kayu',
+    category: 'Vitamin & Perawatan',
+    petCategory: 'Semua Hewan',
+    priceIdr: 68000,
+    stock: 16,
+    unitLabel: '1 paket',
+    description: 'Vitamin tetes alami untuk kelembapan kulit & bulu disertai sisir pin kayu lembut.',
+    status: 'Tersedia',
+    imageKey: 'care',
+    isFeatured: true,
+  },
+  {
+    id: 'shop-seed-3',
+    name: 'Set Mainan Kapas, Tikus Flanel & Feather Wand',
+    category: 'Mainan & Aksesori',
+    petCategory: 'Kucing',
+    priceIdr: 54000,
+    stock: 19,
+    unitLabel: '3 pcs',
+    description: 'Rangkaian mainan interaktif berbahan serat alami yang aman digigit untuk melatih kelincahan.',
+    status: 'Tersedia',
+    imageKey: 'toy',
+  },
+  {
+    id: 'shop-seed-4',
+    name: 'Plush Sage Donut Pet Bed',
+    category: 'Kandang & Tempat Tidur',
+    petCategory: 'Semua Hewan',
+    priceIdr: 165000,
+    stock: 8,
+    unitLabel: 'Diameter 55 cm',
+    description: 'Kasur donat berbahan bouclé empuk warna sage menenangkan, nyaman untuk tidur pulas anabul.',
+    status: 'Tersedia',
+    imageKey: 'bed',
+    isFeatured: true,
+  },
+  {
+    id: 'shop-seed-5',
+    name: 'Daily Vital Pellets Anjing & Anak Anjing',
+    category: 'Makanan & Camilan',
+    petCategory: 'Anjing',
+    priceIdr: 112000,
+    stock: 14,
+    unitLabel: '2 kg',
+    description: 'Nutrisi seimbang tinggi protein dan kalsium untuk menunjang energi bermain dan tulang kuat.',
+    status: 'Tersedia',
+    imageKey: 'food',
+  },
+  {
+    id: 'shop-seed-6',
+    name: 'Botanical Calm Bath & Spray Kebersihan',
+    category: 'Kebersihan',
+    petCategory: 'Kelinci',
+    priceIdr: 45000,
+    stock: 22,
+    unitLabel: '120 ml',
+    description: 'Pembersih tanpa bilas beraroma chamomile ringan untuk menjaga kebersihan kandang dan bulu.',
+    status: 'Tersedia',
+    imageKey: 'care',
+  },
+];
 
 export const INITIAL_NOTIFICATIONS: AppNotification[] = [
   {

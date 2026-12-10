@@ -15,6 +15,8 @@ import {
   INITIAL_KARAOKE_ROOMS,
   INITIAL_NOTIFICATIONS,
   INITIAL_PETS,
+  INITIAL_PETSHOP_PRODUCTS,
+  INITIAL_PETSHOP_SETTINGS,
   INITIAL_PODCAST_MESSAGES,
   INITIAL_PODCASTS,
   INITIAL_POLL,
@@ -38,6 +40,8 @@ import {
   createKaraokePlaylistInFirestore,
   createKaraokeRoomInFirestore,
   createPetInFirestore,
+  createPetshopOrderInFirestore,
+  createPetshopProductInFirestore,
   createPodcastInFirestore,
   createReportInFirestore,
   deleteCommunityPollInFirestore,
@@ -46,6 +50,7 @@ import {
   deleteKaraokePlaylistInFirestore,
   deleteKaraokeRoomInFirestore,
   deletePetInFirestore,
+  deletePetshopProductInFirestore,
   deletePodcastInFirestore,
   ensureUserProfileInFirestore,
   loadAdminUsersFromFirestore,
@@ -56,6 +61,7 @@ import {
   sanitizeUsername,
   saveAdoptionSettingsInFirestore,
   saveEloraMessageInFirestore,
+  savePetshopSettingsInFirestore,
   seedStarterDatabaseInFirestore,
   sendPodcastMessageInFirestore,
   submitAdoptionRequestInFirestore,
@@ -77,6 +83,8 @@ import {
   updateKaraokeDuetRequestStatusInFirestore,
   updateKaraokeRoomSettingsInFirestore,
   updatePetInFirestore,
+  updatePetshopOrderStatusInFirestore,
+  updatePetshopProductInFirestore,
   updatePodcastJoinRequestStatusInFirestore,
   updatePodcastSettingsInFirestore,
   updateReportStatusInFirestore,
@@ -97,6 +105,7 @@ import { DiaryScreen } from './screens/DiaryScreen';
 import { EloraScreen } from './screens/EloraScreen';
 import { KaraokeScreen } from './screens/KaraokeScreen';
 import { PetsScreen } from './screens/PetsScreen';
+import { PetshopScreen } from './screens/PetshopScreen';
 import { PodcastScreen } from './screens/PodcastScreen';
 import { ProfilScreen } from './screens/ProfilScreen';
 import { RegisterScreen } from './screens/RegisterScreen';
@@ -118,7 +127,12 @@ import type {
   KaraokeRoom,
   ModerationReport,
   MoodCategoryId,
+  PetCategory,
   PetListing,
+  PetshopOrder,
+  PetshopOrderStatus,
+  PetshopProduct,
+  PetshopSettings,
   PodcastBroadcast,
   PodcastJoinRequest,
   PodcastMessage,
@@ -195,6 +209,9 @@ interface PersistedLocalSnapshot {
   playlists: KaraokePlaylist[];
   reports: ModerationReport[];
   adoptionSettings: AdoptionSettings;
+  petshopProducts: PetshopProduct[];
+  petshopSettings: PetshopSettings;
+  petshopOrders: PetshopOrder[];
   notifications: AppNotification[];
   eloraMessages: EloraMessage[];
 }
@@ -286,6 +303,15 @@ export default function App() {
   const [adoptionSettings, setAdoptionSettings] = useState<AdoptionSettings>(
     () => initialSnapshot.adoptionSettings || INITIAL_ADOPTION_SETTINGS
   );
+  const [petshopProducts, setPetshopProducts] = useState<PetshopProduct[]>(
+    () => initialSnapshot.petshopProducts || INITIAL_PETSHOP_PRODUCTS
+  );
+  const [petshopSettings, setPetshopSettings] = useState<PetshopSettings>(
+    () => initialSnapshot.petshopSettings || INITIAL_PETSHOP_SETTINGS
+  );
+  const [petshopOrders, setPetshopOrders] = useState<PetshopOrder[]>(
+    () => initialSnapshot.petshopOrders || []
+  );
   const [notifications, setNotifications] = useState<AppNotification[]>(
     () => initialSnapshot.notifications || INITIAL_NOTIFICATIONS
   );
@@ -338,6 +364,9 @@ export default function App() {
         playlists,
         reports,
         adoptionSettings,
+        petshopProducts,
+        petshopSettings,
+        petshopOrders,
         notifications,
         eloraMessages: eloraMessages.slice(-40),
       };
@@ -359,6 +388,9 @@ export default function App() {
     playlists,
     reports,
     adoptionSettings,
+    petshopProducts,
+    petshopSettings,
+    petshopOrders,
     notifications,
     eloraMessages,
   ]);
@@ -403,6 +435,15 @@ export default function App() {
     }
     if (communityData.settings) {
       setAdoptionSettings(communityData.settings);
+    }
+    if (communityData.petshopProducts.length > 0) {
+      setPetshopProducts((prev) => mergeById(communityData.petshopProducts, prev));
+    }
+    if (communityData.petshopSettings) {
+      setPetshopSettings(communityData.petshopSettings);
+    }
+    if (communityData.petshopOrders.length > 0) {
+      setPetshopOrders((prev) => mergeById(communityData.petshopOrders, prev));
     }
   }, []);
 
@@ -2367,10 +2408,14 @@ export default function App() {
 
   const handleCreatePetOffer = async (data: {
     name: string;
+    category: PetCategory;
+    gender: 'male' | 'female';
     meta: string;
     location: string;
     feeLabel: string;
     description: string;
+    imageKey: PetListing['imageKey'];
+    imageDataUrl?: string;
   }) => {
     let id = `pet-local-${Date.now()}`;
     if (auth.currentUser) {
@@ -2378,13 +2423,15 @@ export default function App() {
         id = await createPetInFirestore({
           ownerId: auth.currentUser.uid,
           name: data.name,
-          gender: 'male',
+          category: data.category,
+          gender: data.gender,
           meta: data.meta,
           location: data.location,
           feeLabel: data.feeLabel,
           description: data.description,
           status: 'Tersedia',
-          imageKey: 'cat',
+          imageKey: data.imageKey,
+          imageDataUrl: data.imageDataUrl,
         });
       } catch (err) {
         console.error(err);
@@ -2395,13 +2442,15 @@ export default function App() {
       id,
       ownerId: auth.currentUser?.uid || user.uid,
       name: data.name,
-      gender: 'male',
+      category: data.category,
+      gender: data.gender,
       meta: data.meta,
       location: data.location,
       feeLabel: data.feeLabel,
       description: data.description,
       status: 'Tersedia',
-      imageKey: 'cat',
+      imageKey: data.imageKey,
+      imageDataUrl: data.imageDataUrl,
       isFavorited: false,
       isMine: true,
     };
@@ -2570,6 +2619,124 @@ export default function App() {
     setAdoptionSettings(settings);
     if (auth.currentUser) {
       await saveAdoptionSettingsInFirestore(settings);
+    }
+  };
+
+  const handlePlacePetshopOrder = async (payload: {
+    buyerName: string;
+    contact: string;
+    shippingAddress: string;
+    note?: string;
+    items: { product: PetshopProduct; quantity: number }[];
+    subtotalIdr: number;
+    shippingFeeIdr: number;
+    handlingFeeIdr: number;
+    totalIdr: number;
+  }) => {
+    const buyerId = auth.currentUser?.uid || user.uid;
+    const totalItemsCount = payload.items.reduce((sum, item) => sum + item.quantity, 0);
+    const itemsSummary = payload.items
+      .map((item) => `${item.product.name} x${item.quantity}`)
+      .join(', ');
+
+    let id = `order-local-${Date.now()}`;
+    if (auth.currentUser) {
+      id = await createPetshopOrderInFirestore({
+        buyerId,
+        buyerName: payload.buyerName,
+        contact: payload.contact,
+        shippingAddress: payload.shippingAddress,
+        note: payload.note,
+        itemsSummary,
+        totalItemsCount,
+        subtotalIdr: payload.subtotalIdr,
+        shippingFeeIdr: payload.shippingFeeIdr,
+        handlingFeeIdr: payload.handlingFeeIdr,
+        totalIdr: payload.totalIdr,
+        status: 'Menunggu',
+      });
+    }
+
+    const newOrder: PetshopOrder = {
+      id,
+      buyerId,
+      buyerName: payload.buyerName,
+      contact: payload.contact,
+      shippingAddress: payload.shippingAddress,
+      note: payload.note,
+      itemsSummary,
+      totalItemsCount,
+      subtotalIdr: payload.subtotalIdr,
+      shippingFeeIdr: payload.shippingFeeIdr,
+      handlingFeeIdr: payload.handlingFeeIdr,
+      totalIdr: payload.totalIdr,
+      status: 'Menunggu',
+      createdAtLabel: 'Baru saja',
+    };
+    setPetshopOrders((prev) => [newOrder, ...prev]);
+
+    const qtyByProductId = new Map(payload.items.map((item) => [item.product.id, item.quantity]));
+    setPetshopProducts((prev) =>
+      prev.map((prod) => {
+        const orderedQty = qtyByProductId.get(prod.id);
+        if (!orderedQty) return prod;
+        const nextStock = Math.max(0, prod.stock - orderedQty);
+        return {
+          ...prod,
+          stock: nextStock,
+          status: nextStock === 0 ? 'Habis' : prod.status,
+        };
+      })
+    );
+  };
+
+  const handleAdminAddPetshopProduct = async (data: Omit<PetshopProduct, 'id'>) => {
+    let id = `shop-local-${Date.now()}`;
+    if (auth.currentUser) {
+      try {
+        id = await createPetshopProductInFirestore(data);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    setPetshopProducts((prev) => [{ ...data, id }, ...prev]);
+  };
+
+  const handleAdminUpdatePetshopProduct = async (
+    productId: string,
+    updates: Partial<Omit<PetshopProduct, 'id'>>
+  ) => {
+    setPetshopProducts((prev) =>
+      prev.map((p) => (p.id === productId ? { ...p, ...updates } : p))
+    );
+    if (auth.currentUser) {
+      await updatePetshopProductInFirestore(productId, updates);
+    }
+  };
+
+  const handleAdminDeletePetshopProduct = async (productId: string) => {
+    setPetshopProducts((prev) => prev.filter((p) => p.id !== productId));
+    if (auth.currentUser) {
+      await deletePetshopProductInFirestore(productId);
+    }
+  };
+
+  const handleSavePetshopSettings = async (settings: PetshopSettings) => {
+    setPetshopSettings(settings);
+    if (auth.currentUser) {
+      await savePetshopSettingsInFirestore(settings);
+    }
+  };
+
+  const handleUpdatePetshopOrderStatus = async (
+    orderId: string,
+    status: PetshopOrderStatus
+  ) => {
+    setPetshopOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status } : o))
+    );
+    if (auth.currentUser) {
+      await updatePetshopOrderStatusInFirestore(orderId, status);
     }
   };
 
@@ -2768,6 +2935,17 @@ export default function App() {
           />
         )}
 
+        {currentScreen === 'petshop' && (
+          <PetshopScreen
+            user={user}
+            products={petshopProducts}
+            settings={petshopSettings}
+            orders={petshopOrders}
+            onNavigate={handleNavigate}
+            onPlaceOrder={handlePlacePetshopOrder}
+          />
+        )}
+
         {currentScreen === 'profil' && (
           <ProfilScreen
             user={user}
@@ -2800,6 +2978,9 @@ export default function App() {
             adminUsers={adminUsers}
             reports={reports}
             adoptionSettings={adoptionSettings}
+            petshopProducts={petshopProducts}
+            petshopSettings={petshopSettings}
+            petshopOrders={petshopOrders}
             analytics={adminAnalytics}
             analyticsLoading={analyticsLoading}
             onRefreshAnalytics={refreshAdminAnalytics}
@@ -2809,6 +2990,11 @@ export default function App() {
             onDeletePet={handleAdminDeletePet}
             onUpdateAdoptionStatus={handleUpdateAdoptionStatus}
             onSaveSettings={handleSaveAdoptionSettings}
+            onAddPetshopProduct={handleAdminAddPetshopProduct}
+            onUpdatePetshopProduct={handleAdminUpdatePetshopProduct}
+            onDeletePetshopProduct={handleAdminDeletePetshopProduct}
+            onSavePetshopSettings={handleSavePetshopSettings}
+            onUpdatePetshopOrderStatus={handleUpdatePetshopOrderStatus}
             onUpdateReportStatus={handleUpdateReportStatus}
             onSeedDatabase={handleSeedDatabase}
           />

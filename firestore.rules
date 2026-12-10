@@ -67,6 +67,60 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPetshopProduct(data) {
+      return data.keys().hasAll(['name', 'category', 'petCategory', 'priceIdr', 'stock', 'unitLabel', 'description', 'status', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'petCategory', 'priceIdr', 'stock', 'unitLabel', 'description', 'status', 'imageKey', 'imageDataUrl', 'isFeatured', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.category in ['Makanan & Camilan', 'Vitamin & Perawatan', 'Mainan & Aksesori', 'Kandang & Tempat Tidur', 'Kebersihan']
+        && data.petCategory in ['Semua Hewan', 'Kucing', 'Anjing', 'Kelinci', 'Burung', 'Hamster', 'Ikan', 'Kura-kura', 'Reptil', 'Lainnya']
+        && data.priceIdr is number && data.priceIdr >= 0 && data.priceIdr <= 100000000
+        && data.stock is number && data.stock >= 0 && data.stock <= 100000
+        && data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 40
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 600
+        && data.status in ['Tersedia', 'Habis']
+        && data.imageKey in ['food', 'care', 'toy', 'bed']
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
+        && (!('isFeatured' in data) || data.isFeatured is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPetshopSettings(data) {
+      return data.keys().hasAll(['storeName', 'isOpen', 'promoBanner', 'shippingFeeIdr', 'freeShippingMinIdr', 'handlingFeeIdr', 'updatedAt'])
+        && data.keys().hasOnly(['storeName', 'isOpen', 'promoBanner', 'shippingFeeIdr', 'freeShippingMinIdr', 'handlingFeeIdr', 'updatedAt'])
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 60
+        && data.isOpen is bool
+        && data.promoBanner is string && data.promoBanner.size() >= 1 && data.promoBanner.size() <= 200
+        && data.shippingFeeIdr is number && data.shippingFeeIdr >= 0 && data.shippingFeeIdr <= 1000000
+        && data.freeShippingMinIdr is number && data.freeShippingMinIdr >= 0 && data.freeShippingMinIdr <= 100000000
+        && data.handlingFeeIdr is number && data.handlingFeeIdr >= 0 && data.handlingFeeIdr <= 1000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppSetting(settingId, data) {
+      return (settingId == 'adoption' && isValidAdoptionSettings(data))
+        || (settingId == 'petshop' && isValidPetshopSettings(data));
+    }
+
+    function isValidPetshopOrder(data) {
+      return data.keys().hasAll(['buyerId', 'buyerName', 'contact', 'shippingAddress', 'itemsSummary', 'totalItemsCount', 'subtotalIdr', 'shippingFeeIdr', 'handlingFeeIdr', 'totalIdr', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['buyerId', 'buyerName', 'contact', 'shippingAddress', 'note', 'itemsSummary', 'totalItemsCount', 'subtotalIdr', 'shippingFeeIdr', 'handlingFeeIdr', 'totalIdr', 'status', 'createdAt', 'updatedAt'])
+        && data.buyerId is string && data.buyerId.size() >= 1 && data.buyerId.size() <= 128 && data.buyerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 80
+        && data.contact is string && data.contact.size() >= 4 && data.contact.size() <= 40
+        && data.shippingAddress is string && data.shippingAddress.size() >= 6 && data.shippingAddress.size() <= 300
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 600
+        && data.totalItemsCount is number && data.totalItemsCount >= 1 && data.totalItemsCount <= 1000
+        && data.subtotalIdr is number && data.subtotalIdr >= 0 && data.subtotalIdr <= 100000000
+        && data.shippingFeeIdr is number && data.shippingFeeIdr >= 0 && data.shippingFeeIdr <= 1000000
+        && data.handlingFeeIdr is number && data.handlingFeeIdr >= 0 && data.handlingFeeIdr <= 1000000
+        && data.totalIdr is number && data.totalIdr >= 0 && data.totalIdr <= 100000000
+        && data.status in ['Menunggu', 'Diproses', 'Dikirim', 'Selesai', 'Dibatalkan']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserPrivateInfo(data) {
       return data.keys().hasAll(['uid', 'notificationsEnabled', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'email', 'notificationsEnabled', 'communityNotificationsEnabled', 'updatedAt'])
@@ -165,16 +219,18 @@ service cloud.firestore {
 
     function isValidPetListing(data) {
       return data.keys().hasAll(['ownerId', 'name', 'gender', 'meta', 'location', 'feeLabel', 'description', 'status', 'imageKey', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'gender', 'meta', 'location', 'feeLabel', 'description', 'status', 'imageKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'gender', 'meta', 'location', 'feeLabel', 'description', 'status', 'imageKey', 'imageDataUrl', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && (!('category' in data) || data.category in ['Kucing', 'Anjing', 'Kelinci', 'Burung', 'Hamster', 'Ikan', 'Kura-kura', 'Reptil', 'Lainnya'])
         && data.gender in ['male', 'female']
         && data.meta is string && data.meta.size() >= 1 && data.meta.size() <= 120
         && data.location is string && data.location.size() >= 1 && data.location.size() <= 80
         && data.feeLabel is string && data.feeLabel.size() >= 1 && data.feeLabel.size() <= 40
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 600
         && data.status in ['Tersedia', 'Proses', 'Diadopsi']
-        && data.imageKey in ['milo', 'cat', 'calico']
+        && data.imageKey in ['milo', 'cat', 'calico', 'dog', 'rabbit', 'bird', 'hamster', 'fish', 'turtle']
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -203,7 +259,7 @@ service cloud.firestore {
         && data.scheduleLabel is string && data.scheduleLabel.size() >= 1 && data.scheduleLabel.size() <= 60
         && data.listenersCount is number && data.listenersCount >= 0
         && data.isLive is bool
-        && (!('maxGuests' in data) || (data.maxGuests is number && data.maxGuests >= 0 && data.maxGuests <= 8))
+        && (!('maxGuests' in data) || (data.maxGuests is number && data.maxGuests >= 0 && data.maxGuests <= 5))
         && (!('allowGuestRequests' in data) || data.allowGuestRequests is bool)
         && (!('invitedGuests' in data) || (data.invitedGuests is list && data.invitedGuests.size() <= 8))
         && (!('linkedPlaylistId' in data) || (data.linkedPlaylistId is string && data.linkedPlaylistId.size() >= 1 && data.linkedPlaylistId.size() <= 128 && data.linkedPlaylistId.matches('^[a-zA-Z0-9_\\-]+$')))
@@ -521,7 +577,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'meta', 'location', 'feeLabel', 'description', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'meta', 'location', 'feeLabel', 'description', 'status', 'imageDataUrl', 'updatedAt'])
           )
         );
       allow delete: if isValidId(petId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
@@ -779,19 +835,56 @@ service cloud.firestore {
       allow delete: if isValidId(reportId) && isAdmin();
     }
 
-    // 8. Global App Settings (Adoption Fee Configuration)
+    // 8. Global App Settings (Adoption Fee & Petshop Store Configuration)
     match /appSettings/{settingId} {
       allow get: if isValidId(settingId) && isVerified();
       allow list: if isAdmin();
       allow create: if isValidId(settingId)
         && isAdmin()
-        && isValidAdoptionSettings(incoming())
+        && isValidAppSetting(settingId, incoming())
         && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId)
         && isAdmin()
-        && isValidAdoptionSettings(incoming())
+        && isValidAppSetting(settingId, incoming())
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // 9. Petshop Products (Catalog managed by Admins)
+    match /petshopProducts/{productId} {
+      allow get: if isValidId(productId) && isVerified();
+      allow list: if isVerified() && (resource.data.status in ['Tersedia', 'Habis'] || isAdmin());
+      allow create: if isValidId(productId)
+        && isAdmin()
+        && isValidPetshopProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId)
+        && isAdmin()
+        && isValidPetshopProduct(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // 10. Petshop Orders (Buyer PII Isolated to Buyer & Admins)
+    match /petshopOrders/{orderId} {
+      allow get: if isValidId(orderId) && isVerified() && (existing().buyerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.buyerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(orderId)
+        && isVerified()
+        && isValidPetshopOrder(incoming())
+        && incoming().buyerId == request.auth.uid
+        && incoming().status == 'Menunggu'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isAdmin()
+        && isValidPetshopOrder(incoming())
+        && incoming().buyerId == existing().buyerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(orderId) && isAdmin();
     }
   }
 }

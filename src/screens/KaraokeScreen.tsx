@@ -62,6 +62,8 @@ interface KaraokeScreenProps {
   onDeletePlaylist: (playlistId: string) => Promise<void>;
 }
 
+type KaraokeMenuTabId = 'room' | 'pengaturan' | 'musik' | 'live';
+
 function formatTime(sec: number): string {
   const m = String(Math.floor(sec / 60)).padStart(2, '0');
   const s = String(sec % 60).padStart(2, '0');
@@ -147,14 +149,85 @@ export function KaraokeScreen({
   const [playingTakeId, setPlayingTakeId] = useState<string | null>(null);
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
 
-  // Modals & settings
+  // Modals & categorized menu tabs
+  const [activeMenuTab, setActiveMenuTab] = useState<KaraokeMenuTabId | null>(null);
+  const [closingMenuTab, setClosingMenuTab] = useState<KaraokeMenuTabId | null>(null);
+  const [menuExpanded, setMenuExpanded] = useState(false);
+  const closeMenuTabTimerRef = useRef<number | null>(null);
+  const openMenuRafRef = useRef<number | null>(null);
+  const renderedMenuTab = activeMenuTab ?? closingMenuTab;
+  const rightPanelRef = useRef<HTMLDivElement | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [newPlaylistCount, setNewPlaylistCount] = useState('');
   const [newPlaylistYtUrl, setNewPlaylistYtUrl] = useState('');
   const [newPlaylistVisibility, setNewPlaylistVisibility] = useState<'saya' | 'publik'>('saya');
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showLyrics, setShowLyrics] = useState(true);
+
+  const selectMenuTab = useCallback(
+    (nextTab: KaraokeMenuTabId | null) => {
+      if (closeMenuTabTimerRef.current !== null) {
+        window.clearTimeout(closeMenuTabTimerRef.current);
+        closeMenuTabTimerRef.current = null;
+      }
+      if (openMenuRafRef.current !== null) {
+        window.cancelAnimationFrame(openMenuRafRef.current);
+        openMenuRafRef.current = null;
+      }
+      if (nextTab === null) {
+        if (activeMenuTab !== null) {
+          setClosingMenuTab(activeMenuTab);
+          setMenuExpanded(false);
+          closeMenuTabTimerRef.current = window.setTimeout(() => {
+            setClosingMenuTab(null);
+            closeMenuTabTimerRef.current = null;
+          }, 340);
+        } else {
+          setMenuExpanded(false);
+        }
+        setActiveMenuTab(null);
+        return;
+      }
+      const wasClosed = activeMenuTab === null && closingMenuTab === null;
+      setClosingMenuTab(null);
+      setActiveMenuTab(nextTab);
+      if (wasClosed) {
+        setMenuExpanded(false);
+        openMenuRafRef.current = window.requestAnimationFrame(() => {
+          openMenuRafRef.current = window.requestAnimationFrame(() => {
+            setMenuExpanded(true);
+            openMenuRafRef.current = null;
+          });
+        });
+      } else {
+        setMenuExpanded(true);
+      }
+    },
+    [activeMenuTab, closingMenuTab]
+  );
+
+  useEffect(() => {
+    if (!isRoomHost) {
+      if (activeMenuTab === 'pengaturan' || activeMenuTab === 'musik') {
+        setActiveMenuTab('room');
+        setMenuExpanded(true);
+      }
+      if (closingMenuTab === 'pengaturan' || closingMenuTab === 'musik') {
+        setClosingMenuTab(null);
+      }
+    }
+  }, [isRoomHost, activeMenuTab, closingMenuTab]);
+
+  useEffect(() => {
+    return () => {
+      if (closeMenuTabTimerRef.current !== null) {
+        window.clearTimeout(closeMenuTabTimerRef.current);
+      }
+      if (openMenuRafRef.current !== null) {
+        window.cancelAnimationFrame(openMenuRafRef.current);
+      }
+    };
+  }, []);
 
   const audio = useAudioSystem({
     mode: 'karaoke',
@@ -473,12 +546,12 @@ export function KaraokeScreen({
     }
   };
 
-  const publicDiscoverRooms = useMemo(
+  const publicLiveRooms = useMemo(
     () =>
       karaokeRooms.filter(
-        (r) => r.isActive && (r.privacyMode === 'public' || r.hostId === userUid || r.isMine)
+        (r) => r.isActive && r.privacyMode === 'public'
       ),
-    [karaokeRooms, userUid]
+    [karaokeRooms]
   );
 
   const playlistCounts = useMemo(() => getPlaylistCounts(playlists), [playlists]);
@@ -547,16 +620,31 @@ export function KaraokeScreen({
               <span>Room Saya</span>
             </button>
           )}
-          <button
-            type="button"
-            aria-label="Pengaturan Karaoke"
-            onClick={() => setShowSettingsModal(true)}
-            className="w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low"
-          >
-            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-              settings
-            </span>
-          </button>
+          {isRoomHost && (
+            <button
+              type="button"
+              aria-label="Pengaturan Karaoke"
+              aria-expanded={activeMenuTab === 'pengaturan'}
+              title="Pengaturan Karaoke"
+              onClick={() => {
+                if (activeMenuTab === 'pengaturan') {
+                  selectMenuTab(null);
+                } else {
+                  selectMenuTab('pengaturan');
+                  rightPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+              }}
+              className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors ${
+                activeMenuTab === 'pengaturan'
+                  ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-primary'
+                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low'
+              }`}
+            >
+              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                settings
+              </span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -702,11 +790,35 @@ export function KaraokeScreen({
             >
               <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
                 <div className="flex items-center gap-gutter-sm min-w-0">
-                  <div className="w-9 h-9 rounded-full bg-light-primary-container/25 flex items-center justify-center shrink-0">
-                    <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
-                      group
-                    </span>
-                  </div>
+                  {(() => {
+                    const isStageLive = Boolean(activeRoom ? activeRoom.isActive : myHostedRoom?.isActive);
+                    return (
+                      <div
+                        className={`relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                          isStageLive
+                            ? 'bg-emerald-500/15 dark:bg-emerald-400/15 lunea-live-badge-glow'
+                            : 'bg-light-primary-container/25'
+                        }`}
+                      >
+                        {isStageLive && (
+                          <span
+                            className="lunea-live-aura absolute inset-0 rounded-full bg-emerald-400/40 blur-[2px]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={`material-symbols-outlined text-title-md relative ${
+                            isStageLive
+                              ? 'lunea-live-icon-glow text-emerald-600 dark:text-emerald-400'
+                              : 'text-light-primary dark:text-dark-primary'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {isStageLive ? 'sensors' : 'group'}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <div className="min-w-0">
                     <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
                       Panggung Duet Live · {activeRoom?.title || roomTitleInput}
@@ -1045,777 +1157,1147 @@ export function KaraokeScreen({
                 </p>
               )}
             </section>
-
-            {/* Studio Audio & Microphone Panel */}
-            <AudioSoundSystemPanel audio={audio} mode="karaoke" />
-
-            {/* Room Karaoke & 1-User Duet Settings Card */}
-            <section
-              aria-label="Pengaturan Room & Duet Karaoke"
-              className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md shadow-sm"
-            >
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <div className="min-w-0">
-                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                    Pengaturan Room & Duet (Maks. 1 Tamu)
-                  </h2>
-                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Atur room publik untuk menerima permintaan duet atau mengundang 1 pengguna lainnya
-                  </p>
-                </div>
-                <span
-                  className={`font-label text-label-md px-gutter-sm py-0.5 rounded-full shrink-0 ${
-                    privacyMode === 'public'
-                      ? 'bg-success-container text-on-success-container'
-                      : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                  }`}
-                >
-                  {privacyMode === 'public' ? 'Publik · Terbuka' : 'Private'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-gutter-sm">
-                <button
-                  type="button"
-                  aria-pressed={privacyMode === 'public'}
-                  onClick={() => {
-                    setPrivacyMode('public');
-                    if (myHostedRoom) {
-                      void handleSaveHostRoomSettings('public');
-                    }
-                  }}
-                  className={`min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full transition-colors ${
-                    privacyMode === 'public'
-                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                      : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    public
-                  </span>
-                  <span className="font-label text-label-lg">Publik</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={privacyMode === 'private'}
-                  onClick={() => {
-                    setPrivacyMode('private');
-                    if (myHostedRoom) {
-                      void handleSaveHostRoomSettings('private');
-                    }
-                  }}
-                  className={`min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full transition-colors ${
-                    privacyMode === 'private'
-                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                      : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    lock
-                  </span>
-                  <span className="font-label text-label-lg">Private</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                    Judul Room Karaoke
-                  </span>
-                  <input
-                    type="text"
-                    value={roomTitleInput}
-                    onChange={(e) => setRoomTitleInput(e.target.value)}
-                    placeholder="Contoh: Karaoke Malam Santai"
-                    maxLength={80}
-                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                    Undang 1 Pengguna Lainnya
-                  </span>
-                  <input
-                    type="text"
-                    value={invitedPartnerInput}
-                    onChange={(e) => setInvitedPartnerInput(e.target.value)}
-                    placeholder="Masukkan 1 nama / alias partner"
-                    maxLength={40}
-                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
-                  />
-                </label>
-              </div>
-
-              <label className="flex items-center justify-between gap-gutter-sm py-gutter-xs cursor-pointer">
-                <div className="min-w-0">
-                  <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
-                    Terima permintaan duet dari pendengar
-                  </p>
-                  <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Dibatasi maksimal 1 pengguna duet aktif agar audio tetap sinkron
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  disabled={privacyMode === 'private'}
-                  checked={privacyMode === 'public' && allowDuetRequests}
-                  onChange={(e) => setAllowDuetRequests(e.target.checked)}
-                  className="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary disabled:opacity-40"
-                />
-              </label>
-
-              {roomFeedback && (
-                <p className="font-body text-body-sm text-on-success-container bg-success-container px-gutter-md py-gutter-sm rounded-md" role="status">
-                  {roomFeedback}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-gutter-sm">
-                <button
-                  type="button"
-                  disabled={roomSaving}
-                  onClick={() => void handleSaveHostRoomSettings()}
-                  className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg disabled:opacity-50"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    {myHostedRoom ? 'save' : 'sensors'}
-                  </span>
-                  <span>
-                    {roomSaving
-                      ? 'Menyimpan...'
-                      : myHostedRoom
-                      ? 'Perbarui Pengaturan Room'
-                      : 'Buka Room Karaoke Duet'}
-                  </span>
-                </button>
-                {myHostedRoom && (
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteRoom(myHostedRoom.id)}
-                    className="min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
-                  >
-                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
-                      close
-                    </span>
-                    <span>Tutup Room</span>
-                  </button>
-                )}
-              </div>
-            </section>
-
-            {/* Ambient Calming Soundscape Therapy Card */}
-            <section
-              aria-label="Musik Penenang Hati"
-              className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
-            >
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <div className="flex items-center gap-gutter-sm">
-                  <div className="w-9 h-9 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
-                    <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
-                      spa
-                    </span>
-                  </div>
-                  <div>
-                    <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                      Musik Penenang Hati
-                    </h2>
-                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      Pilih suara alam & melodi lembut untuk menemani waktu tenangmu
-                    </p>
-                  </div>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-xs">
-                {SOUNDSCAPE_PRESETS.map((preset) => {
-                  const isActive = activeSoundscape === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        if (!soundscapeRef.current) {
-                          soundscapeRef.current = new CalmingSoundscapeEngine();
-                        }
-                        soundscapeRef.current.setVolume(audio.speakerEnabled ? audio.speakerVolume : 0);
-                        if (isActive) {
-                          soundscapeRef.current.stop();
-                          setActiveSoundscape(null);
-                        } else {
-                          soundscapeRef.current.start(preset.id);
-                          setActiveSoundscape(preset.id);
-                        }
-                      }}
-                      className={`rounded-lg border p-gutter-sm flex items-center justify-between gap-gutter-sm text-left transition-colors ${
-                        isActive
-                          ? 'bg-light-secondary-container/50 dark:bg-dark-secondary-container/50 border-light-primary dark:border-dark-primary'
-                          : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
-                          {preset.title}
-                        </p>
-                        <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                          {preset.moodLabel}
-                        </p>
-                      </div>
-                      <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
-                        {isActive ? 'pause_circle' : 'play_circle'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Recording Control Card */}
-            <section
-              aria-label="Perekam Karaoke"
-              className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md shadow-sm"
-            >
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <div className="flex items-center gap-gutter-sm">
-                  <div className="w-10 h-10 rounded-full bg-accent-container flex items-center justify-center shrink-0">
-                    <span className="material-symbols-outlined material-symbols-filled text-title-lg text-on-accent-container" aria-hidden="true">
-                      mic
-                    </span>
-                  </div>
-                  <div>
-                    <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                      Rekam Suara Karaoke
-                    </h2>
-                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      Tersimpan sementara selama di halaman ini
-                    </p>
-                  </div>
-                </div>
-                <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums px-gutter-sm py-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high">
-                  {formatTime(recSeconds)}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-gutter-sm">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isRecording) stopRecording();
-                    else void startRecording();
-                  }}
-                  className={`flex-1 min-h-[48px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full shadow-sm transition-colors ${
-                    isRecording
-                      ? 'bg-light-error-container text-light-on-error-container'
-                      : 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    {isRecording ? 'stop_circle' : 'fiber_manual_record'}
-                  </span>
-                  <span className="font-label text-label-lg">
-                    {isRecording ? 'Berhenti Rekam' : 'Mulai Rekam'}
-                  </span>
-                </button>
-                {isRecording && (
-                  <button
-                    type="button"
-                    aria-label="Jeda rekaman"
-                    onClick={togglePauseRecording}
-                    className="w-12 h-12 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface flex items-center justify-center"
-                  >
-                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                      {isPaused ? 'play_arrow' : 'pause'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </section>
           </div>
 
-          {/* Right Column: Public Duet Rooms, Incoming Duet Queue, Recordings & Playlists */}
-          <div className="lg:col-span-5 flex flex-col gap-gutter-lg">
-            {/* Incoming Host Duet Requests (Max 1 Active Partner) */}
-            {isRoomHost && activeRoom && (
-              <section
-                aria-label="Permintaan Duet Masuk"
-                className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
-              >
-                <div className="flex items-center justify-between gap-gutter-sm">
-                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                    Antrean Tamu Duet
-                  </h2>
-                  <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {hasActiveDuetPartner ? '1/1 Slot Terisi' : '0/1 Slot Kosong'}
-                  </span>
-                </div>
-
-                {hasActiveDuetPartner && (
-                  <div className="rounded-md bg-success-container text-on-success-container px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-sm">
-                    <span className="font-body text-body-sm truncate">
-                      Sedang berduet dengan <strong>{activePartnerName}</strong> (maks. 1 tamu).
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleEndActiveDuet()}
-                      className="px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface font-label text-label-md shrink-0"
-                    >
-                      Akhiri
-                    </button>
-                  </div>
-                )}
-
-                {pendingDuetRequests.length === 0 ? (
-                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Belum ada pendengar yang meminta naik ke panggung duet saat ini.
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-gutter-xs">
-                    {pendingDuetRequests.map((req) => (
-                      <div
-                        key={req.id}
-                        className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col gap-gutter-xs"
-                      >
-                        <div className="flex items-center gap-gutter-sm min-w-0">
-                          <AvatarBadge avatarId={req.avatarId} alt={req.requesterName} sizeClass="w-9 h-9" />
-                          <div className="min-w-0 flex-1">
-                            <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
-                              {req.requesterName}
-                            </p>
-                            <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                              {req.note || 'Ingin bernyanyi duet bersamamu'} · {req.createdAtLabel}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-gutter-xs">
-                          <button
-                            type="button"
-                            disabled={hasActiveDuetPartner}
-                            onClick={() => void onRespondDuetRequest(activeRoom.id, req.id, 'Disetujui')}
-                            className="flex-1 min-h-[44px] rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-45"
-                          >
-                            {hasActiveDuetPartner ? 'Slot Duet Penuh (1/1)' : 'Setujui Duet'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onRespondDuetRequest(activeRoom.id, req.id, 'Ditolak')}
-                            className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
-                          >
-                            Tolak
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* Public Karaoke Rooms Explorer (Listen & Request 1-on-1 Duet) */}
-            <section
-              aria-label="Room Karaoke Publik"
-              className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
-            >
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                  Room Karaoke Publik Aktif
-                </h2>
-                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                  {publicDiscoverRooms.length} room
-                </span>
-              </div>
-
-              {publicDiscoverRooms.length === 0 ? (
-                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Belum ada room publik yang dibuka. Buka room milikmu di panel pengaturan untuk mulai bernyanyi bersama!
-                </p>
-              ) : (
-                <div className="flex flex-col gap-gutter-sm">
-                  {publicDiscoverRooms.map((room) => {
-                    const isMine = room.hostId === userUid || Boolean(room.isMine);
-                    const isSelected = activeRoom?.id === room.id;
-                    const reqForRoom = duetRequests.find(
-                      (r) => r.roomId === room.id && r.requesterId === userUid
-                    );
-                    const slotOccupied = Boolean(room.activePartnerId && room.activePartnerId !== userUid);
-                    const isInvitedUser = Boolean(
-                      room.invitedPartnerName &&
-                        (room.invitedPartnerName.toLowerCase() === karaokeDisplayName.toLowerCase() ||
-                          room.invitedPartnerName.toLowerCase() === user.username.toLowerCase())
-                    );
-
+          {/* Right Column: Categorized Menu Tabs */}
+          <div ref={rightPanelRef} className="lg:col-span-5 flex flex-col">
+            {(() => {
+              const visibleTabs: ReadonlyArray<{
+                id: KaraokeMenuTabId;
+                icon: string;
+                label: string;
+                badge: number;
+                isLivePulse?: boolean;
+              }> = isRoomHost
+                ? [
+                    {
+                      id: 'room',
+                      icon: 'meeting_room',
+                      label: 'Room',
+                      badge: pendingDuetRequests.length,
+                    },
+                    { id: 'pengaturan', icon: 'tune', label: 'Pengaturan', badge: 0 },
+                    { id: 'musik', icon: 'library_music', label: 'Musik', badge: 0 },
+                    {
+                      id: 'live',
+                      icon: 'sensors',
+                      label: 'Live',
+                      badge: publicLiveRooms.length,
+                      isLivePulse: publicLiveRooms.length > 0,
+                    },
+                  ]
+                : [
+                    {
+                      id: 'room',
+                      icon: 'meeting_room',
+                      label: 'Room',
+                      badge: 0,
+                    },
+                    {
+                      id: 'live',
+                      icon: 'sensors',
+                      label: 'Live',
+                      badge: publicLiveRooms.length,
+                      isLivePulse: publicLiveRooms.length > 0,
+                    },
+                  ];
+              return (
+                <div
+                  role="tablist"
+                  aria-label="Menu Karaoke Room"
+                  className={`grid ${
+                    visibleTabs.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+                  } gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container`}
+                >
+                  {visibleTabs.map((tab) => {
+                    const selected = activeMenuTab === tab.id;
                     return (
-                      <article
-                        key={room.id}
-                        className={`rounded-lg border p-gutter-sm flex flex-col gap-gutter-sm transition-colors ${
-                          isSelected
-                            ? 'bg-light-secondary-container/35 dark:bg-dark-secondary-container/35 border-light-primary dark:border-dark-primary'
-                            : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        aria-expanded={selected}
+                        aria-label={tab.badge > 0 ? `${tab.label} (${tab.badge})` : tab.label}
+                        title={tab.badge > 0 ? `${tab.label} (${tab.badge})` : tab.label}
+                        onClick={() => selectMenuTab(activeMenuTab === tab.id ? null : tab.id)}
+                        className={`relative min-h-[44px] py-gutter-xs px-gutter-xs rounded-full transition-colors flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 ${
+                          selected
+                            ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-xs'
+                            : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-gutter-sm">
-                          <div className="flex items-center gap-gutter-sm min-w-0">
-                            <AvatarBadge avatarId={room.hostAvatarId} alt={room.hostName} sizeClass="w-10 h-10" />
+                        {tab.isLivePulse ? (
+                          <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+                            <span className="lunea-live-aura absolute -inset-1 rounded-full bg-emerald-400/45 blur-[2px]" />
+                            <span
+                              className={`material-symbols-outlined ${
+                                tab.id === 'live' ? 'text-title-lg' : 'text-title-md'
+                              } relative lunea-live-icon-glow ${
+                                selected
+                                  ? 'text-emerald-200 dark:text-emerald-800'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {tab.icon}
+                            </span>
+                          </span>
+                        ) : (
+                          <span
+                            className={`material-symbols-outlined ${
+                              tab.id === 'live' ? 'text-title-lg' : 'text-title-md'
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {tab.icon}
+                          </span>
+                        )}
+                        {tab.id !== 'live' && (
+                          <span className="font-label text-label-sm sm:text-label-md whitespace-nowrap">
+                            {tab.label}
+                          </span>
+                        )}
+                        {tab.badge > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full font-label text-label-sm tabular-nums leading-none ${
+                              tab.id === 'live' ? 'absolute top-1.5 right-2.5' : ''
+                            } ${
+                              selected
+                                ? 'bg-light-on-primary/20 text-light-on-primary dark:bg-dark-on-primary/20 dark:text-dark-on-primary'
+                                : 'bg-accent-container text-on-accent-container'
+                            }`}
+                          >
+                            {tab.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
+            <div
+              aria-hidden={!menuExpanded}
+              className={`grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                menuExpanded
+                  ? 'grid-rows-[1fr] opacity-100 translate-y-0'
+                  : 'grid-rows-[0fr] opacity-0 -translate-y-3 pointer-events-none'
+              }`}
+            >
+              <div className="overflow-hidden">
+                {renderedMenuTab && (
+                  <div
+                    key={renderedMenuTab}
+                    className={`pt-gutter-md flex flex-col gap-gutter-md transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      menuExpanded ? 'translate-y-0' : '-translate-y-3'
+                    }`}
+                  >
+                    {/* TAB 1: ROOM */}
+                    {renderedMenuTab === 'room' && (
+                      <div className="flex flex-col gap-gutter-md">
+                        <section
+                          aria-label="Informasi Room Karaoke Aktif"
+                          className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
+                        >
+                          <div className="flex items-center justify-between gap-gutter-sm">
                             <div className="min-w-0">
-                              <h3 className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
-                                {room.title}
-                              </h3>
-                              <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                                Host: {room.hostName} · {room.songTitle} · {room.listenersCount} pendengar
+                              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                {activeRoom?.title || roomTitleInput}
+                              </h2>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                Host: {activeRoom?.hostName || karaokeDisplayName} · {activePlaylist?.name || activeRoom?.songTitle || 'Lagu Pilihan'}
                               </p>
                             </div>
+                            <span
+                              className={`font-label text-label-md px-gutter-sm py-0.5 rounded-full shrink-0 ${
+                                (activeRoom?.privacyMode || privacyMode) === 'public'
+                                  ? 'bg-success-container text-on-success-container'
+                                  : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                              }`}
+                            >
+                              {(activeRoom?.privacyMode || privacyMode) === 'public' ? 'Publik' : 'Private'}
+                            </span>
                           </div>
-                          <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                            {room.activePartnerName ? '2/2 Duet' : '1/2 Terbuka'}
-                          </span>
-                        </div>
 
-                        {room.activePartnerName && (
-                          <p className="font-body text-label-sm text-on-success-container bg-success-container/70 px-gutter-sm py-1 rounded-md">
-                            Sedang duet bersama: {room.activePartnerName}
-                          </p>
-                        )}
-
-                        {!isMine && isInvitedUser && !room.activePartnerId && (
-                          <p className="font-body text-label-sm text-light-primary dark:text-dark-primary">
-                            Kamu diundang khusus oleh host untuk berduet di room ini.
-                          </p>
-                        )}
-
-                        {!isMine && reqForRoom?.status === 'Ditolak' && !room.activePartnerId && (
-                          <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            Permintaan duet sebelumnya ditolak pemilik room.
-                          </p>
-                        )}
-
-                        <div className="flex flex-wrap items-center gap-gutter-xs">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectRoom(room.id);
-                              if (room.playlistId) {
-                                const matchedPl = playlists.find((p) => p.id === room.playlistId);
-                                if (matchedPl) setSelectedPlaylist(matchedPl);
-                              }
-                            }}
-                            className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
-                          >
-                            {isSelected ? 'Sedang Masuk' : 'Dengarkan Room'}
-                          </button>
-
-                          {!isMine && room.privacyMode === 'public' && room.allowDuetRequests && (
-                            <>
-                              {reqForRoom?.status === 'Menunggu' ? (
+                          {isRoomHost ? (
+                            <div className="flex flex-wrap items-center gap-gutter-xs pt-gutter-xs">
+                              {!myHostedRoom ? (
                                 <button
                                   type="button"
-                                  onClick={() => void onCancelDuetRequest(room.id, reqForRoom.id)}
-                                  className="min-h-[44px] px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md"
+                                  disabled={roomSaving}
+                                  onClick={() => void handleSaveHostRoomSettings('public')}
+                                  className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-50"
                                 >
-                                  Menunggu Persetujuan · Batalkan
+                                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                                    sensors
+                                  </span>
+                                  <span>Buka Room Publik Saya</span>
                                 </button>
-                              ) : reqForRoom?.status === 'Disetujui' || room.activePartnerId === userUid ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectRoom(room.id)}
-                                  className="min-h-[44px] px-gutter-md rounded-full bg-success-container text-on-success-container font-label text-label-md"
-                                >
-                                  Disetujui · Duet P2P
-                                </button>
-                              ) : slotOccupied ? (
-                                <span className="font-label text-label-md text-light-on-surface-variant px-gutter-sm">
-                                  Slot Duet Terisi (1/1)
-                                </span>
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    onSelectRoom(room.id);
-                                    if (room.playlistId) {
-                                      const matchedPl = playlists.find((p) => p.id === room.playlistId);
-                                      if (matchedPl) setSelectedPlaylist(matchedPl);
-                                    }
-                                    void onRequestDuet(room, duetNoteInput.trim() || undefined);
-                                  }}
-                                  className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md"
+                                  onClick={() => selectMenuTab('pengaturan')}
+                                  className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
                                 >
                                   <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
-                                    front_hand
+                                    tune
                                   </span>
-                                  <span>
-                                    {reqForRoom?.status === 'Ditolak'
-                                      ? 'Ajukan Duet Lagi'
-                                      : 'Ajukan Duet Bersama'}
-                                  </span>
+                                  <span>Kelola Room</span>
                                 </button>
                               )}
-                            </>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
+                              <button
+                                type="button"
+                                onClick={() => selectMenuTab('live')}
+                                className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                              >
+                                <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+                                  {publicLiveRooms.length > 0 && (
+                                    <span className="lunea-live-aura absolute -inset-1 rounded-full bg-emerald-400/40 blur-[2px]" />
+                                  )}
+                                  <span
+                                    className={`material-symbols-outlined text-title-sm relative ${
+                                      publicLiveRooms.length > 0
+                                        ? 'lunea-live-icon-glow text-emerald-600 dark:text-emerald-400'
+                                        : ''
+                                    }`}
+                                  >
+                                    sensors
+                                  </span>
+                                </span>
+                                <span>Lihat Room Live ({publicLiveRooms.length})</span>
+                              </button>
+                            </div>
+                          ) : activeRoom ? (
+                            <div className="flex flex-col gap-gutter-sm pt-gutter-xs">
+                              {amIApprovedPartner ? (
+                                <div className="flex flex-wrap items-center gap-gutter-xs">
+                                  <span className="px-gutter-sm py-1 rounded-full bg-success-container text-on-success-container font-label text-label-md">
+                                    Kamu partner duet aktif di room ini
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleEndActiveDuet()}
+                                    className="min-h-[44px] px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                                  >
+                                    Keluar Duet
+                                  </button>
+                                </div>
+                              ) : myDuetRequest?.status === 'Menunggu' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void onCancelDuetRequest(activeRoom.id, myDuetRequest.id)}
+                                  className="w-full min-h-[44px] px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md"
+                                >
+                                  Menunggu Persetujuan · Batalkan
+                                </button>
+                              ) : activeRoom.privacyMode === 'public' && activeRoom.allowDuetRequests && !hasActiveDuetPartner ? (
+                                <div className="flex flex-col gap-gutter-xs">
+                                  <input
+                                    type="text"
+                                    value={duetNoteInput}
+                                    onChange={(e) => setDuetNoteInput(e.target.value)}
+                                    placeholder="Sapaan singkat untuk host saat ajukan duet (opsional)..."
+                                    maxLength={120}
+                                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void onRequestDuet(activeRoom, duetNoteInput.trim() || undefined)}
+                                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md"
+                                  >
+                                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                                      front_hand
+                                    </span>
+                                    <span>
+                                      {myDuetRequest?.status === 'Ditolak'
+                                        ? 'Ajukan Duet Lagi'
+                                        : 'Ajukan Duet Bersama'}
+                                    </span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                  {hasActiveDuetPartner
+                                    ? 'Slot duet di room ini sudah terisi (1/1).'
+                                    : 'Room ini sedang tidak membuka permintaan duet.'}
+                                </p>
+                              )}
 
-                  {!isRoomHost && activeRoom && !hasActiveDuetPartner && activeRoom.allowDuetRequests && (
-                    <input
-                      type="text"
-                      value={duetNoteInput}
-                      onChange={(e) => setDuetNoteInput(e.target.value)}
-                      placeholder="Sapaan singkat untuk host saat ajukan duet (opsional)..."
-                      maxLength={120}
-                      className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
-                    />
-                  )}
-                </div>
-              )}
-            </section>
+                              <div className="flex flex-wrap items-center gap-gutter-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectRoom(myHostedRoom?.id || null)}
+                                  className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                                >
+                                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                                    home
+                                  </span>
+                                  <span>Kembali ke Room Saya</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => selectMenuTab('live')}
+                                  className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                                >
+                                  <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+                                    {publicLiveRooms.length > 0 && (
+                                      <span className="lunea-live-aura absolute -inset-1 rounded-full bg-emerald-400/40 blur-[2px]" />
+                                    )}
+                                    <span
+                                      className={`material-symbols-outlined text-title-sm relative ${
+                                        publicLiveRooms.length > 0
+                                          ? 'lunea-live-icon-glow text-emerald-600 dark:text-emerald-400'
+                                          : ''
+                                      }`}
+                                    >
+                                      sensors
+                                    </span>
+                                  </span>
+                                  <span>Cari Room Live Lain</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </section>
 
-            {/* Temporary Recordings List */}
-            <section aria-label="Rekaman Sementara" className="flex flex-col gap-gutter-sm">
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                  Rekaman Sementara
-                </h2>
-                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                  {takes.length} rekaman
-                </span>
-              </div>
+                        {/* Host View: Antrean & Status Duet */}
+                        {isRoomHost && activeRoom && (
+                          <section
+                            aria-label="Permintaan Duet Masuk"
+                            className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
+                          >
+                            <div className="flex items-center justify-between gap-gutter-sm">
+                              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                                Antrean Tamu Duet
+                              </h2>
+                              <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {hasActiveDuetPartner ? '1/1 Slot Terisi' : '0/1 Slot Kosong'}
+                              </span>
+                            </div>
 
-              {downloadFeedback && (
-                <div className="rounded-md bg-success-container text-on-success-container px-gutter-md py-gutter-sm flex items-center gap-gutter-sm">
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    check_circle
-                  </span>
-                  <span className="font-body text-body-sm">{downloadFeedback}</span>
-                </div>
-              )}
+                            {hasActiveDuetPartner && (
+                              <div className="rounded-md bg-success-container text-on-success-container px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-sm">
+                                <span className="font-body text-body-sm truncate">
+                                  Sedang berduet dengan <strong>{activePartnerName}</strong> (maks. 1 tamu).
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleEndActiveDuet()}
+                                  className="px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface font-label text-label-md shrink-0"
+                                >
+                                  Akhiri
+                                </button>
+                              </div>
+                            )}
 
-              <div className="flex flex-col gap-gutter-sm">
-                {takes.map((take) => (
-                  <article
-                    key={take.id}
-                    className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex items-center justify-between gap-gutter-sm"
-                  >
-                    <div className="flex items-center gap-gutter-sm min-w-0">
-                      <button
-                        type="button"
-                        aria-label="Putar rekaman sementara"
-                        onClick={() => togglePlayTake(take)}
-                        className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0 hover:bg-light-primary-container hover:text-light-on-primary transition-colors"
-                      >
-                        <span className="material-symbols-outlined material-symbols-filled text-title-lg" aria-hidden="true">
-                          {playingTakeId === take.id ? 'pause' : 'play_arrow'}
-                        </span>
-                      </button>
-                      <div className="min-w-0">
-                        <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                          {take.title}
-                        </h3>
-                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                          {take.durationLabel} · Sementara
-                        </p>
+                            {pendingDuetRequests.length === 0 ? (
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                Belum ada pendengar yang meminta naik ke panggung duet saat ini.
+                              </p>
+                            ) : (
+                              <div className="flex flex-col gap-gutter-xs">
+                                {pendingDuetRequests.map((req) => (
+                                  <div
+                                    key={req.id}
+                                    className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col gap-gutter-xs"
+                                  >
+                                    <div className="flex items-center gap-gutter-sm min-w-0">
+                                      <AvatarBadge avatarId={req.avatarId} alt={req.requesterName} sizeClass="w-9 h-9" />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                          {req.requesterName}
+                                        </p>
+                                        <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                          {req.note || 'Ingin bernyanyi duet bersamamu'} · {req.createdAtLabel}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-gutter-xs">
+                                      <button
+                                        type="button"
+                                        disabled={hasActiveDuetPartner}
+                                        onClick={() => void onRespondDuetRequest(activeRoom.id, req.id, 'Disetujui')}
+                                        className="flex-1 min-h-[44px] rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-45"
+                                      >
+                                        {hasActiveDuetPartner ? 'Slot Duet Penuh (1/1)' : 'Setujui Duet'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void onRespondDuetRequest(activeRoom.id, req.id, 'Ditolak')}
+                                        className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                                      >
+                                        Tolak
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </section>
+                        )}
                       </div>
-                    </div>
-                    <div className="flex items-center gap-gutter-xs shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadTake(take)}
-                        className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container transition-colors min-h-[36px]"
-                      >
-                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                          download
-                        </span>
-                        <span className="font-label text-label-md">Unduh</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Hapus rekaman sementara"
-                        onClick={() => setTakes((prev) => prev.filter((t) => t.id !== take.id))}
-                        className="w-9 h-9 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low flex items-center justify-center"
-                      >
-                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                          delete
-                        </span>
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </section>
+                    )}
 
-            {/* Playlist Search & Private/Public Filter */}
-            <section aria-label="Playlist Musik Karaoke" className="flex flex-col gap-gutter-md">
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                  Playlist Musik
-                </h2>
-                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                  {displayedPlaylists.length} playlist
-                </span>
-              </div>
-
-              <PlaylistSearchFilterBar
-                searchQuery={playlistSearchQuery}
-                onSearchChange={setPlaylistSearchQuery}
-                visibilityFilter={playlistTab}
-                onVisibilityChange={setPlaylistTab}
-                counts={playlistCounts}
-                placeholder="Cari playlist musik, lagu, atau YouTube..."
-                ariaLabel="Filter pencarian playlist musik karaoke"
-              />
-
-              {displayedPlaylists.length === 0 ? (
-                <div className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg text-center flex flex-col items-center gap-gutter-sm">
-                  <span className="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">
-                    music_off
-                  </span>
-                  <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                    Tidak ada playlist musik yang cocok
-                  </p>
-                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Ubah kata kunci pencarian atau pilih kategori Playlist Pribadi / Publik lainnya.
-                  </p>
-                  {hasPlaylistFilter && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPlaylistSearchQuery('');
-                        setPlaylistTab('all');
-                      }}
-                      className="min-h-[40px] px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
-                    >
-                      Reset Filter
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-gutter-sm">
-                  {displayedPlaylists.map((pl) => {
-                    const isCurrent = activePlaylist?.id === pl.id;
-                    const isMine = pl.ownerId === userUid || pl.ownerId === 'me';
-                    const ytThumb = getYouTubeThumbnailUrl(pl.youtubeVideoId, pl.youtubeUrl);
-                    return (
-                      <div
-                        key={pl.id}
-                        className={`w-full rounded-lg border p-gutter-md flex items-center justify-between gap-gutter-sm transition-colors ${
-                          isCurrent
-                            ? 'bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 border-light-primary dark:border-dark-primary'
-                            : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPlaylist(pl);
-                            setStageSeconds(0);
-                            const hasYt = Boolean(pl.youtubeVideoId);
-                            setIsPlayingStage(!hasYt);
-                            void audio.setPlaybackActive(!hasYt);
-                          }}
-                          className="flex-1 flex items-center gap-gutter-md min-w-0 text-left"
+                    {/* TAB 2: PENGATURAN (Hanya pemilik room) */}
+                    {renderedMenuTab === 'pengaturan' && isRoomHost && (
+                      <div className="flex flex-col gap-gutter-md">
+                        {/* Room Karaoke & 1-User Duet Settings Card */}
+                        <section
+                          aria-label="Pengaturan Room & Duet Karaoke"
+                          className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md shadow-sm"
                         >
-                          <ResilientImage
-                            src={ytThumb || getKaraokeImage(pl.imageKey)}
-                            alt={pl.name}
-                            fallbackIcon="music_note"
-                            className="w-12 h-12 rounded-md object-cover shrink-0"
+                          <div className="flex items-center justify-between gap-gutter-sm">
+                            <div className="min-w-0">
+                              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                                Pengaturan Room & Duet (Maks. 1 Tamu)
+                              </h2>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                Atur room publik untuk menerima permintaan duet atau mengundang 1 pengguna lainnya
+                              </p>
+                            </div>
+                            <span
+                              className={`font-label text-label-md px-gutter-sm py-0.5 rounded-full shrink-0 ${
+                                privacyMode === 'public'
+                                  ? 'bg-success-container text-on-success-container'
+                                  : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                              }`}
+                            >
+                              {privacyMode === 'public' ? 'Publik · Terbuka' : 'Private'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-gutter-sm">
+                            <button
+                              type="button"
+                              aria-pressed={privacyMode === 'public'}
+                              onClick={() => {
+                                setPrivacyMode('public');
+                                if (myHostedRoom) {
+                                  void handleSaveHostRoomSettings('public');
+                                }
+                              }}
+                              className={`min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full transition-colors ${
+                                privacyMode === 'public'
+                                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                                  : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                public
+                              </span>
+                              <span className="font-label text-label-lg">Publik</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={privacyMode === 'private'}
+                              onClick={() => {
+                                setPrivacyMode('private');
+                                if (myHostedRoom) {
+                                  void handleSaveHostRoomSettings('private');
+                                }
+                              }}
+                              className={`min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full transition-colors ${
+                                privacyMode === 'private'
+                                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                                  : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                lock
+                              </span>
+                              <span className="font-label text-label-lg">Private</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-gutter-sm">
+                            <label className="flex flex-col gap-gutter-xs">
+                              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                                Judul Room Karaoke
+                              </span>
+                              <input
+                                type="text"
+                                value={roomTitleInput}
+                                onChange={(e) => setRoomTitleInput(e.target.value)}
+                                placeholder="Contoh: Karaoke Malam Santai"
+                                maxLength={80}
+                                className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                              />
+                            </label>
+
+                            <label className="flex flex-col gap-gutter-xs">
+                              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                                Undang 1 Pengguna Lainnya
+                              </span>
+                              <input
+                                type="text"
+                                value={invitedPartnerInput}
+                                onChange={(e) => setInvitedPartnerInput(e.target.value)}
+                                placeholder="Masukkan 1 nama / alias partner"
+                                maxLength={40}
+                                className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                              />
+                            </label>
+                          </div>
+
+                          <label className="flex items-center justify-between gap-gutter-sm py-gutter-xs cursor-pointer">
+                            <div className="min-w-0">
+                              <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                                Terima permintaan duet dari pendengar
+                              </p>
+                              <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                Dibatasi maksimal 1 pengguna duet aktif agar audio tetap sinkron
+                              </p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              disabled={privacyMode === 'private'}
+                              checked={privacyMode === 'public' && allowDuetRequests}
+                              onChange={(e) => setAllowDuetRequests(e.target.checked)}
+                              className="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary disabled:opacity-40"
+                            />
+                          </label>
+
+                          <label className="flex items-center justify-between gap-gutter-sm py-gutter-xs cursor-pointer border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 pt-gutter-sm">
+                            <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                              Tampilkan Lirik Otomatis di Panggung
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={showLyrics}
+                              onChange={(e) => setShowLyrics(e.target.checked)}
+                              className="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
+                            />
+                          </label>
+
+                          {roomFeedback && (
+                            <p className="font-body text-body-sm text-on-success-container bg-success-container px-gutter-md py-gutter-sm rounded-md" role="status">
+                              {roomFeedback}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-gutter-sm">
+                            <button
+                              type="button"
+                              disabled={roomSaving}
+                              onClick={() => void handleSaveHostRoomSettings()}
+                              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                {myHostedRoom ? 'save' : 'sensors'}
+                              </span>
+                              <span>
+                                {roomSaving
+                                  ? 'Menyimpan...'
+                                  : myHostedRoom
+                                  ? 'Perbarui Pengaturan Room'
+                                  : 'Buka Room Karaoke Duet'}
+                              </span>
+                            </button>
+                            {myHostedRoom && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteRoom(myHostedRoom.id)}
+                                className="min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                              >
+                                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                                  close
+                                </span>
+                                <span>Tutup Room</span>
+                              </button>
+                            )}
+                          </div>
+                        </section>
+
+                        {/* Studio Audio & Microphone Panel */}
+                        <AudioSoundSystemPanel audio={audio} mode="karaoke" />
+                      </div>
+                    )}
+
+                    {/* TAB 3: MUSIK (Hanya pemilik room) */}
+                    {renderedMenuTab === 'musik' && isRoomHost && (
+                      <div className="flex flex-col gap-gutter-md">
+                        {/* Playlist Search & Private/Public Filter */}
+                        <section aria-label="Playlist Musik Karaoke" className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md shadow-sm">
+                          <div className="flex items-center justify-between gap-gutter-sm">
+                            <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                              Playlist Musik
+                            </h2>
+                            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                              {displayedPlaylists.length} playlist
+                            </span>
+                          </div>
+
+                          <PlaylistSearchFilterBar
+                            searchQuery={playlistSearchQuery}
+                            onSearchChange={setPlaylistSearchQuery}
+                            visibilityFilter={playlistTab}
+                            onVisibilityChange={setPlaylistTab}
+                            counts={playlistCounts}
+                            placeholder="Cari playlist musik, lagu, atau YouTube..."
+                            ariaLabel="Filter pencarian playlist musik karaoke"
                           />
-                          <div className="min-w-0">
-                            <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                              {pl.name}
+
+                          {displayedPlaylists.length === 0 ? (
+                            <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg text-center flex flex-col items-center gap-gutter-sm">
+                              <span className="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                                music_off
+                              </span>
+                              <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                                Tidak ada playlist musik yang cocok
+                              </p>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                Ubah kata kunci pencarian atau pilih kategori Playlist Pribadi / Publik lainnya.
+                              </p>
+                              {hasPlaylistFilter && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPlaylistSearchQuery('');
+                                    setPlaylistTab('all');
+                                  }}
+                                  className="min-h-[40px] px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                                >
+                                  Reset Filter
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-gutter-sm">
+                              {displayedPlaylists.map((pl) => {
+                                const isCurrent = activePlaylist?.id === pl.id;
+                                const isMine = pl.ownerId === userUid || pl.ownerId === 'me';
+                                const ytThumb = getYouTubeThumbnailUrl(pl.youtubeVideoId, pl.youtubeUrl);
+                                return (
+                                  <div
+                                    key={pl.id}
+                                    className={`w-full rounded-lg border p-gutter-md flex items-center justify-between gap-gutter-sm transition-colors ${
+                                      isCurrent
+                                        ? 'bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 border-light-primary dark:border-dark-primary'
+                                        : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedPlaylist(pl);
+                                        setStageSeconds(0);
+                                        const hasYt = Boolean(pl.youtubeVideoId);
+                                        setIsPlayingStage(!hasYt);
+                                        void audio.setPlaybackActive(!hasYt);
+                                      }}
+                                      className="flex-1 flex items-center gap-gutter-md min-w-0 text-left"
+                                    >
+                                      <ResilientImage
+                                        src={ytThumb || getKaraokeImage(pl.imageKey)}
+                                        alt={pl.name}
+                                        fallbackIcon="music_note"
+                                        className="w-12 h-12 rounded-md object-cover shrink-0"
+                                      />
+                                      <div className="min-w-0">
+                                        <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                          {pl.name}
+                                        </h3>
+                                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                          {pl.visibility === 'publik' ? 'Publik' : 'Pribadi'}
+                                          {pl.visibility === 'publik' && pl.ownerLabel ? ` · Oleh ${pl.ownerLabel}` : ''}
+                                          {pl.youtubeVideoId ? ' · YouTube' : ''} · {pl.songsCountLabel}
+                                        </p>
+                                      </div>
+                                    </button>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {isMine && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            aria-label={pl.visibility === 'publik' ? 'Ubah ke pribadi' : 'Bagikan ke publik'}
+                                            onClick={() =>
+                                              void onTogglePlaylistVisibility(
+                                                pl.id,
+                                                pl.visibility === 'publik' ? 'saya' : 'publik'
+                                              )
+                                            }
+                                            className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low"
+                                          >
+                                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                              {pl.visibility === 'publik' ? 'public' : 'lock'}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label={`Hapus ${pl.name}`}
+                                            onClick={() => void onDeletePlaylist(pl.id)}
+                                            className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
+                                          >
+                                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                              delete
+                                            </span>
+                                          </button>
+                                        </>
+                                      )}
+                                      <button
+                                        type="button"
+                                        aria-label={`Putar ${pl.name}`}
+                                        onClick={() => {
+                                          const hasYt = Boolean(pl.youtubeVideoId);
+                                          const nextPlaying = isCurrent ? !isPlayingStage : true;
+                                          setSelectedPlaylist(pl);
+                                          setStageSeconds(0);
+                                          setIsPlayingStage(nextPlaying);
+                                          void audio.setPlaybackActive(nextPlaying && !hasYt);
+                                          if (hasYt && isCurrent) {
+                                            sendYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
+                                          }
+                                        }}
+                                        className="w-9 h-9 rounded-full flex items-center justify-center text-light-primary dark:text-dark-primary"
+                                      >
+                                        <span className="material-symbols-outlined" aria-hidden="true">
+                                          {isCurrent && isPlayingStage ? 'pause' : 'play_arrow'}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div className="flex flex-col gap-gutter-sm pt-gutter-xs">
+                            <button
+                              type="button"
+                              onClick={() => setShowAddModal(true)}
+                              className="w-full min-h-[44px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-sm rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container"
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                add
+                              </span>
+                              <span className="font-label text-label-lg">Tambah Playlist</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsPlayingStage(true);
+                                void audio.setPlaybackActive(!isYouTubeTrack);
+                                if (isYouTubeTrack) {
+                                  sendYouTubeCommand('playVideo');
+                                }
+                                if (!isRecording) void startRecording();
+                              }}
+                              className="w-full min-h-[44px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm hover:bg-light-primary-container"
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                mic
+                              </span>
+                              <span className="font-label text-label-lg">Mulai Karaoke</span>
+                            </button>
+                          </div>
+                        </section>
+
+                        {/* Ambient Calming Soundscape Therapy Card */}
+                        <section
+                          aria-label="Musik Penenang Hati"
+                          className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
+                        >
+                          <div className="flex items-center gap-gutter-sm">
+                            <div className="w-9 h-9 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container flex items-center justify-center shrink-0">
+                              <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                                spa
+                              </span>
+                            </div>
+                            <div>
+                              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                                Musik Penenang Hati
+                              </h2>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                Pilih suara alam & melodi lembut untuk menemani waktu tenangmu
+                              </p>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-xs">
+                            {SOUNDSCAPE_PRESETS.map((preset) => {
+                              const isActive = activeSoundscape === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (!soundscapeRef.current) {
+                                      soundscapeRef.current = new CalmingSoundscapeEngine();
+                                    }
+                                    soundscapeRef.current.setVolume(audio.speakerEnabled ? audio.speakerVolume : 0);
+                                    if (isActive) {
+                                      soundscapeRef.current.stop();
+                                      setActiveSoundscape(null);
+                                    } else {
+                                      soundscapeRef.current.start(preset.id);
+                                      setActiveSoundscape(preset.id);
+                                    }
+                                  }}
+                                  className={`rounded-lg border p-gutter-sm flex items-center justify-between gap-gutter-sm text-left transition-colors ${
+                                    isActive
+                                      ? 'bg-light-secondary-container/50 dark:bg-dark-secondary-container/50 border-light-primary dark:border-dark-primary'
+                                      : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                      {preset.title}
+                                    </p>
+                                    <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                      {preset.moodLabel}
+                                    </p>
+                                  </div>
+                                  <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
+                                    {isActive ? 'pause_circle' : 'play_circle'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </section>
+
+                        {/* Recording Control & Temporary Recordings List */}
+                        <section
+                          aria-label="Perekam Karaoke"
+                          className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md shadow-sm"
+                        >
+                          <div className="flex items-center justify-between gap-gutter-sm">
+                            <div className="flex items-center gap-gutter-sm">
+                              <div className="w-10 h-10 rounded-full bg-accent-container flex items-center justify-center shrink-0">
+                                <span className="material-symbols-outlined material-symbols-filled text-title-lg text-on-accent-container" aria-hidden="true">
+                                  mic
+                                </span>
+                              </div>
+                              <div>
+                                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                                  Rekam Suara Karaoke
+                                </h2>
+                                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                  Tersimpan sementara selama di halaman ini
+                                </p>
+                              </div>
+                            </div>
+                            <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums px-gutter-sm py-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high">
+                              {formatTime(recSeconds)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-gutter-sm">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isRecording) stopRecording();
+                                else void startRecording();
+                              }}
+                              className={`flex-1 min-h-[44px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-sm rounded-full shadow-sm transition-colors ${
+                                isRecording
+                                  ? 'bg-light-error-container text-light-on-error-container'
+                                  : 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                {isRecording ? 'stop_circle' : 'fiber_manual_record'}
+                              </span>
+                              <span className="font-label text-label-lg">
+                                {isRecording ? 'Berhenti Rekam' : 'Mulai Rekam'}
+                              </span>
+                            </button>
+                            {isRecording && (
+                              <button
+                                type="button"
+                                aria-label="Jeda rekaman"
+                                onClick={togglePauseRecording}
+                                className="w-11 h-11 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface flex items-center justify-center"
+                              >
+                                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                                  {isPaused ? 'play_arrow' : 'pause'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                            <h3 className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface">
+                              Rekaman Sementara
                             </h3>
-                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                              {pl.visibility === 'publik' ? 'Publik' : 'Pribadi'}
-                              {pl.visibility === 'publik' && pl.ownerLabel ? ` · Oleh ${pl.ownerLabel}` : ''}
-                              {pl.youtubeVideoId ? ' · YouTube' : ''} · {pl.songsCountLabel}
+                            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                              {takes.length} rekaman
+                            </span>
+                          </div>
+
+                          {downloadFeedback && (
+                            <div className="rounded-md bg-success-container text-on-success-container px-gutter-md py-gutter-sm flex items-center gap-gutter-sm">
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                check_circle
+                              </span>
+                              <span className="font-body text-body-sm">{downloadFeedback}</span>
+                            </div>
+                          )}
+
+                          <div className="flex flex-col gap-gutter-sm">
+                            {takes.map((take) => (
+                              <article
+                                key={take.id}
+                                className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex items-center justify-between gap-gutter-sm"
+                              >
+                                <div className="flex items-center gap-gutter-sm min-w-0">
+                                  <button
+                                    type="button"
+                                    aria-label="Putar rekaman sementara"
+                                    onClick={() => togglePlayTake(take)}
+                                    className="w-10 h-10 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0 hover:bg-light-primary-container hover:text-light-on-primary transition-colors"
+                                  >
+                                    <span className="material-symbols-outlined material-symbols-filled text-title-lg" aria-hidden="true">
+                                      {playingTakeId === take.id ? 'pause' : 'play_arrow'}
+                                    </span>
+                                  </button>
+                                  <div className="min-w-0">
+                                    <h4 className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                      {take.title}
+                                    </h4>
+                                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                                      {take.durationLabel} · Sementara
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-gutter-xs shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadTake(take)}
+                                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container transition-colors min-h-[36px]"
+                                  >
+                                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                      download
+                                    </span>
+                                    <span className="font-label text-label-md">Unduh</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Hapus rekaman sementara"
+                                    onClick={() => setTakes((prev) => prev.filter((t) => t.id !== take.id))}
+                                    className="w-9 h-9 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container flex items-center justify-center"
+                                  >
+                                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                      delete
+                                    </span>
+                                  </button>
+                                </div>
+                              </article>
+                            ))}
+                          </div>
+                        </section>
+                      </div>
+                    )}
+
+                    {/* TAB 4: LIVE (Daftar Pengguna yang Sedang Live Membuka Room Karaoke Publik) */}
+                    {renderedMenuTab === 'live' && (
+                      <section
+                        aria-label="Room Karaoke Publik Live"
+                        className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-gutter-sm">
+                          <div className="min-w-0">
+                            <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                              Pengguna Sedang Live Karaoke
+                            </h2>
+                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Pilih room karaoke publik yang sedang live untuk bergabung atau berduet
                             </p>
                           </div>
-                        </button>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {isMine && (
-                            <>
-                              <button
-                                type="button"
-                                aria-label={pl.visibility === 'publik' ? 'Ubah ke pribadi' : 'Bagikan ke publik'}
-                                onClick={() =>
-                                  void onTogglePlaylistVisibility(
-                                    pl.id,
-                                    pl.visibility === 'publik' ? 'saya' : 'publik'
-                                  )
-                                }
-                                className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low"
-                              >
-                                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                                  {pl.visibility === 'publik' ? 'public' : 'lock'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Hapus ${pl.name}`}
-                                onClick={() => void onDeletePlaylist(pl.id)}
-                                className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
-                              >
-                                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                                  delete
-                                </span>
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={`Putar ${pl.name}`}
-                            onClick={() => {
-                              const hasYt = Boolean(pl.youtubeVideoId);
-                              const nextPlaying = isCurrent ? !isPlayingStage : true;
-                              setSelectedPlaylist(pl);
-                              setStageSeconds(0);
-                              setIsPlayingStage(nextPlaying);
-                              void audio.setPlaybackActive(nextPlaying && !hasYt);
-                              if (hasYt && isCurrent) {
-                                sendYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
-                              }
-                            }}
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-light-primary dark:text-dark-primary"
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-gutter-sm py-0.5 rounded-full bg-emerald-500/15 dark:bg-emerald-400/15 font-label text-label-md text-emerald-700 dark:text-emerald-300 shrink-0 ${
+                              publicLiveRooms.length > 0 ? 'lunea-live-badge-glow' : ''
+                            }`}
                           >
-                            <span className="material-symbols-outlined" aria-hidden="true">
-                              {isCurrent && isPlayingStage ? 'pause' : 'play_arrow'}
+                            <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+                              {publicLiveRooms.length > 0 && (
+                                <span className="lunea-live-aura absolute -inset-1 rounded-full bg-emerald-400/45 blur-[2px]" />
+                              )}
+                              <span
+                                className={`material-symbols-outlined text-title-sm relative ${
+                                  publicLiveRooms.length > 0
+                                    ? 'lunea-live-icon-glow text-emerald-600 dark:text-emerald-300'
+                                    : ''
+                                }`}
+                              >
+                                sensors
+                              </span>
                             </span>
-                          </button>
+                            <span>{publicLiveRooms.length} Live</span>
+                          </span>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
 
-            {/* Bottom Actions */}
-            <div className="flex flex-col gap-gutter-sm pt-gutter-xs">
-              <button
-                type="button"
-                onClick={() => setShowAddModal(true)}
-                className="w-full min-h-[48px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:bg-light-surface-container-low"
-              >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  add
-                </span>
-                <span className="font-label text-label-lg">Tambah Playlist</span>
-              </button>
+                        {publicLiveRooms.length === 0 ? (
+                          <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-center flex flex-col items-center gap-gutter-sm">
+                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Belum ada pengguna yang sedang live membuka room karaoke publik saat ini.
+                            </p>
+                            {isRoomHost && !myHostedRoom && (
+                              <button
+                                type="button"
+                                disabled={roomSaving}
+                                onClick={() => void handleSaveHostRoomSettings('public')}
+                                className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-50"
+                              >
+                                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                                  sensors
+                                </span>
+                                <span>Mulai Live Room Publik</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-gutter-sm">
+                            {publicLiveRooms.map((room) => {
+                              const isMine = room.hostId === userUid || Boolean(room.isMine);
+                              const isSelected = activeRoom?.id === room.id;
+                              const reqForRoom = duetRequests.find(
+                                (r) => r.roomId === room.id && r.requesterId === userUid
+                              );
+                              const slotOccupied = Boolean(
+                                room.activePartnerId && room.activePartnerId !== userUid
+                              );
+                              const isInvitedUser = Boolean(
+                                room.invitedPartnerName &&
+                                  (room.invitedPartnerName.toLowerCase() === karaokeDisplayName.toLowerCase() ||
+                                    room.invitedPartnerName.toLowerCase() === user.username.toLowerCase())
+                              );
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlayingStage(true);
-                  void audio.setPlaybackActive(!isYouTubeTrack);
-                  if (isYouTubeTrack) {
-                    sendYouTubeCommand('playVideo');
-                  }
-                  if (!isRecording) void startRecording();
-                }}
-                className="w-full min-h-[48px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm hover:bg-light-primary-container"
-              >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  mic
-                </span>
-                <span className="font-label text-label-lg">Mulai Karaoke</span>
-              </button>
+                              return (
+                                <article
+                                  key={room.id}
+                                  className={`rounded-lg border p-gutter-sm flex flex-col gap-gutter-sm transition-colors ${
+                                    isSelected
+                                      ? 'bg-light-secondary-container/35 dark:bg-dark-secondary-container/35 border-light-primary dark:border-dark-primary'
+                                      : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-gutter-sm">
+                                    <div className="flex items-center gap-gutter-sm min-w-0">
+                                      <div className="relative shrink-0">
+                                        <AvatarBadge avatarId={room.hostAvatarId} alt={room.hostName} sizeClass="w-10 h-10" />
+                                        <span className="absolute -top-0.5 -right-0.5 flex h-3 w-3" aria-hidden="true">
+                                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                                          <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border-2 border-light-surface-container-lowest dark:border-dark-surface-container animate-pulse" />
+                                        </span>
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-gutter-xs flex-wrap">
+                                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 dark:bg-emerald-400/20 font-label text-label-sm text-emerald-700 dark:text-emerald-300 lunea-live-badge-glow">
+                                            <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+                                              <span className="lunea-live-aura absolute -inset-1 rounded-full bg-emerald-400/45 blur-[2px]" />
+                                              <span className="material-symbols-outlined text-[14px] relative lunea-live-icon-glow text-emerald-600 dark:text-emerald-300">
+                                                sensors
+                                              </span>
+                                            </span>
+                                            LIVE
+                                          </span>
+                                          <h3 className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                            {room.title}
+                                          </h3>
+                                        </div>
+                                        <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                          Host: {room.hostName}{isMine ? ' (Kamu)' : ''} · {room.songTitle} · {room.listenersCount} pendengar
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                                      {room.activePartnerName ? '2/2 Duet' : '1/2 Terbuka'}
+                                    </span>
+                                  </div>
+
+                                  {room.activePartnerName && (
+                                    <p className="font-body text-label-sm text-on-success-container bg-success-container/70 px-gutter-sm py-1 rounded-md">
+                                      Sedang duet bersama: {room.activePartnerName}
+                                    </p>
+                                  )}
+
+                                  {!isMine && isInvitedUser && !room.activePartnerId && (
+                                    <p className="font-body text-label-sm text-light-primary dark:text-dark-primary">
+                                      Kamu diundang khusus oleh host untuk berduet di room ini.
+                                    </p>
+                                  )}
+
+                                  {!isMine && reqForRoom?.status === 'Ditolak' && !room.activePartnerId && (
+                                    <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                      Permintaan duet sebelumnya ditolak pemilik room.
+                                    </p>
+                                  )}
+
+                                  <div className="flex flex-wrap items-center gap-gutter-xs">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onSelectRoom(room.id);
+                                        if (room.playlistId) {
+                                          const matchedPl = playlists.find((p) => p.id === room.playlistId);
+                                          if (matchedPl) setSelectedPlaylist(matchedPl);
+                                        }
+                                      }}
+                                      className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                                    >
+                                      {isSelected ? 'Sedang Masuk' : 'Dengarkan Room'}
+                                    </button>
+
+                                    {!isMine && room.allowDuetRequests && (
+                                      <>
+                                        {reqForRoom?.status === 'Menunggu' ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => void onCancelDuetRequest(room.id, reqForRoom.id)}
+                                            className="min-h-[44px] px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md"
+                                          >
+                                            Menunggu · Batalkan
+                                          </button>
+                                        ) : reqForRoom?.status === 'Disetujui' || room.activePartnerId === userUid ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => onSelectRoom(room.id)}
+                                            className="min-h-[44px] px-gutter-md rounded-full bg-success-container text-on-success-container font-label text-label-md"
+                                          >
+                                            Disetujui · Duet P2P
+                                          </button>
+                                        ) : slotOccupied ? (
+                                          <span className="font-label text-label-md text-light-on-surface-variant px-gutter-sm">
+                                            Slot Duet Terisi (1/1)
+                                          </span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onSelectRoom(room.id);
+                                              if (room.playlistId) {
+                                                const matchedPl = playlists.find((p) => p.id === room.playlistId);
+                                                if (matchedPl) setSelectedPlaylist(matchedPl);
+                                              }
+                                              void onRequestDuet(room, duetNoteInput.trim() || undefined);
+                                            }}
+                                            className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md"
+                                          >
+                                            <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                                              front_hand
+                                            </span>
+                                            <span>
+                                              {reqForRoom?.status === 'Ditolak'
+                                                ? 'Ajukan Duet Lagi'
+                                                : 'Ajukan Duet'}
+                                            </span>
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1910,130 +2392,6 @@ export function KaraokeScreen({
               className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg disabled:opacity-50"
             >
               Simpan Playlist
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Karaoke & Duet Settings Modal */}
-      {showSettingsModal && (
-        <div className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">Pengaturan Karaoke & Duet</h2>
-              <button
-                type="button"
-                aria-label="Tutup"
-                onClick={() => setShowSettingsModal(false)}
-                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
-              >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-gutter-sm pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant">
-              <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                Pengaturan Room & Tamu Duet (Maks. 1)
-              </h3>
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                  Judul Room Karaoke
-                </span>
-                <input
-                  type="text"
-                  value={roomTitleInput}
-                  onChange={(e) => setRoomTitleInput(e.target.value)}
-                  maxLength={80}
-                  className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface"
-                />
-              </label>
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                  Undang 1 Pengguna Lainnya
-                </span>
-                <input
-                  type="text"
-                  value={invitedPartnerInput}
-                  onChange={(e) => setInvitedPartnerInput(e.target.value)}
-                  placeholder="Maksimal 1 nama/alias teman duet"
-                  maxLength={40}
-                  className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface"
-                />
-              </label>
-              <label className="flex items-center justify-between py-gutter-xs cursor-pointer">
-                <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
-                  Terima permintaan duet publik (1 tamu)
-                </span>
-                <input
-                  type="checkbox"
-                  checked={privacyMode === 'public' && allowDuetRequests}
-                  disabled={privacyMode === 'private'}
-                  onChange={(e) => setAllowDuetRequests(e.target.checked)}
-                  className="rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
-                />
-              </label>
-            </div>
-
-            <label className="flex flex-col gap-gutter-xs">
-              <div className="flex justify-between">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Volume Speaker Utama</span>
-                <span className="font-mono text-mono-sm tabular-nums">{audio.speakerVolume}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={audio.speakerVolume}
-                onChange={(e) => audio.setSpeakerVolume(Number(e.target.value))}
-                className="w-full accent-light-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-gutter-xs">
-              <div className="flex justify-between">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Volume Mikrofon</span>
-                <span className="font-mono text-mono-sm tabular-nums">{audio.micGain}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={audio.micGain}
-                onChange={(e) => audio.setMicGain(Number(e.target.value))}
-                className="w-full accent-light-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-gutter-xs">
-              <div className="flex justify-between">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Efek Gema (Echo)</span>
-                <span className="font-mono text-mono-sm tabular-nums">{audio.echoLevel}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={audio.echoLevel}
-                onChange={(e) => audio.setEchoLevel(Number(e.target.value))}
-                className="w-full accent-light-primary"
-              />
-            </label>
-            <label className="flex items-center justify-between py-gutter-xs cursor-pointer">
-              <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Tampilkan Lirik Otomatis</span>
-              <input
-                type="checkbox"
-                checked={showLyrics}
-                onChange={(e) => setShowLyrics(e.target.checked)}
-                className="rounded-sm border-light-outline text-light-primary focus:ring-light-primary"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                void handleSaveHostRoomSettings();
-                setShowSettingsModal(false);
-              }}
-              className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg"
-            >
-              Terapkan Pengaturan
             </button>
           </div>
         </div>

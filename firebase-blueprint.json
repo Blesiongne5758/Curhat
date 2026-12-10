@@ -417,6 +417,10 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "category": {
+          "type": "string",
+          "enum": ["Kucing", "Anjing", "Kelinci", "Burung", "Hamster", "Ikan", "Kura-kura", "Reptil", "Lainnya"]
+        },
         "gender": {
           "type": "string",
           "enum": ["male", "female"]
@@ -447,7 +451,12 @@
         },
         "imageKey": {
           "type": "string",
-          "enum": ["milo", "cat", "calico"]
+          "enum": ["milo", "cat", "calico", "dog", "rabbit", "bird", "hamster", "fish", "turtle"]
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
         },
         "createdAt": {
           "type": "string",
@@ -913,6 +922,166 @@
         }
       },
       "required": ["roomId", "hostId", "requesterId", "requesterName", "avatarId", "status", "createdAt", "updatedAt"]
+    },
+    "PetshopProduct": {
+      "title": "PetshopProduct",
+      "description": "Petshop product listing managed by admins.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Makanan & Camilan", "Vitamin & Perawatan", "Mainan & Aksesori", "Kandang & Tempat Tidur", "Kebersihan"]
+        },
+        "petCategory": {
+          "type": "string",
+          "enum": ["Semua Hewan", "Kucing", "Anjing", "Kelinci", "Burung", "Hamster", "Ikan", "Kura-kura", "Reptil", "Lainnya"]
+        },
+        "priceIdr": {
+          "type": "number"
+        },
+        "stock": {
+          "type": "number"
+        },
+        "unitLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Tersedia", "Habis"]
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": ["food", "care", "toy", "bed"]
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
+        "isFeatured": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "category", "petCategory", "priceIdr", "stock", "unitLabel", "description", "status", "imageKey", "createdAt", "updatedAt"]
+    },
+    "PetshopSettings": {
+      "title": "PetshopSettings",
+      "description": "Admin-managed Petshop store status, promo banner, and shipping fee settings.",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "isOpen": {
+          "type": "boolean"
+        },
+        "promoBanner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "shippingFeeIdr": {
+          "type": "number"
+        },
+        "freeShippingMinIdr": {
+          "type": "number"
+        },
+        "handlingFeeIdr": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["storeName", "isOpen", "promoBanner", "shippingFeeIdr", "freeShippingMinIdr", "handlingFeeIdr", "updatedAt"]
+    },
+    "PetshopOrder": {
+      "title": "PetshopOrder",
+      "description": "Customer Petshop checkout order with buyer shipping PII isolated to buyer and admins.",
+      "type": "object",
+      "properties": {
+        "buyerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "shippingAddress": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 300
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "itemsSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "totalItemsCount": {
+          "type": "number"
+        },
+        "subtotalIdr": {
+          "type": "number"
+        },
+        "shippingFeeIdr": {
+          "type": "number"
+        },
+        "handlingFeeIdr": {
+          "type": "number"
+        },
+        "totalIdr": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Menunggu", "Diproses", "Dikirim", "Selesai", "Dibatalkan"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["buyerId", "buyerName", "contact", "shippingAddress", "itemsSummary", "totalItemsCount", "subtotalIdr", "shippingFeeIdr", "handlingFeeIdr", "totalIdr", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -986,7 +1155,15 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AdoptionSettings" },
-      "description": "Application-wide adoption fee configuration."
+      "description": "Application-wide adoption and petshop store configuration."
+    },
+    "/petshopProducts/{productId}": {
+      "schema": { "$ref": "#/entities/PetshopProduct" },
+      "description": "Petshop product catalog managed by admins."
+    },
+    "/petshopOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/PetshopOrder" },
+      "description": "Customer Petshop orders with isolated shipping details."
     }
   }
 }

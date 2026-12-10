@@ -19,6 +19,7 @@ const PRIMARY_LINKS: { id: ScreenId; label: string; icon: string }[] = [
   { id: 'karaoke', label: 'Karaoke Room', icon: 'mic' },
   { id: 'podcast', label: 'Podcast & Siaran', icon: 'podcasts' },
   { id: 'pets', label: 'Pets Adoption', icon: 'pets' },
+  { id: 'petshop', label: 'Petshop', icon: 'storefront' },
   { id: 'profil', label: 'Profil', icon: 'person' },
 ];
 

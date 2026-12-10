@@ -6,7 +6,7 @@ interface BottomNavProps {
 }
 
 const NAV_ITEMS: { id: ScreenId; label: string; icon: string; matchScreens: ScreenId[] }[] = [
-  { id: 'beranda', label: 'Beranda', icon: 'home', matchScreens: ['beranda', 'tantangan', 'podcast', 'elora'] },
+  { id: 'beranda', label: 'Beranda', icon: 'home', matchScreens: ['beranda', 'tantangan', 'podcast', 'elora', 'petshop'] },
   { id: 'diary', label: 'Diary', icon: 'menu_book', matchScreens: ['diary'] },
   { id: 'karaoke', label: 'Karaoke', icon: 'mic', matchScreens: ['karaoke'] },
   { id: 'pets', label: 'Pets', icon: 'pets', matchScreens: ['pets'] },

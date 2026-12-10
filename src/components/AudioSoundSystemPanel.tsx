@@ -4,6 +4,7 @@ import type { AudioSystemState, MicStatus, SoundMode } from '../lib/useAudioSyst
 interface AudioSoundSystemPanelProps {
   audio: AudioSystemState;
   mode: SoundMode;
+  singleColumn?: boolean;
 }
 
 function getMicStatusMeta(status: MicStatus): {
@@ -110,7 +111,7 @@ export function CompactAudioStatusBar({ audio }: { audio: AudioSystemState }) {
   );
 }
 
-export function AudioSoundSystemPanel({ audio, mode }: AudioSoundSystemPanelProps) {
+export function AudioSoundSystemPanel({ audio, mode, singleColumn = false }: AudioSoundSystemPanelProps) {
   const micMeta = getMicStatusMeta(audio.micStatus);
   const micIsConnected = audio.micStatus === 'active' || audio.micStatus === 'muted';
   const [testToastVisible, setTestToastVisible] = useState(false);
@@ -152,7 +153,7 @@ export function AudioSoundSystemPanel({ audio, mode }: AudioSoundSystemPanelProp
         </span>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+      <div className={`grid grid-cols-1 ${singleColumn ? '' : 'md:grid-cols-2'} gap-gutter-md`}>
         {/* Column 1: Microphone Status & Input Level */}
         <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
           <div className="flex items-center justify-between gap-gutter-sm">

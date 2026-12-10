@@ -378,6 +378,7 @@ interface ServerPodcastJoinRequest {
 const serverPodcastRoomsMap = new Map<string, ServerPodcastRoom>();
 const podcastJoinRequestsMap = new Map<string, ServerPodcastJoinRequest[]>();
 const podcastRoomClients = new Map<string, Set<WebSocket>>();
+const podcastRoomSpeakers = new Map<string, Map<string, { speaking: boolean; level: number }>>();
 
 function sanitizeRoomId(raw: string): string {
   return raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
@@ -461,7 +462,7 @@ app.post('/api/podcasts', (req, res) => {
   const theme = typeof body.theme === 'string' && body.theme.trim() ? body.theme.trim().slice(0, 60) : undefined;
   const maxGuests =
     typeof body.maxGuests === 'number' && Number.isFinite(body.maxGuests)
-      ? Math.max(0, Math.min(8, Math.round(body.maxGuests)))
+      ? Math.max(0, Math.min(5, Math.round(body.maxGuests)))
       : 3;
   const allowGuestRequests = body.allowGuestRequests !== false;
   const invitedGuests = Array.isArray(body.invitedGuests)
@@ -534,7 +535,7 @@ app.patch('/api/podcasts/:podcastId', (req, res) => {
         : existing.theme,
     maxGuests:
       typeof body.maxGuests === 'number' && Number.isFinite(body.maxGuests)
-        ? Math.max(0, Math.min(8, Math.round(body.maxGuests)))
+        ? Math.max(0, Math.min(5, Math.round(body.maxGuests)))
         : existing.maxGuests,
     allowGuestRequests:
       typeof body.allowGuestRequests === 'boolean'
@@ -1523,8 +1524,31 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
+  const broadcastPodcastSpeakers = (podcastId: string) => {
+    const clients = podcastRoomClients.get(podcastId);
+    if (!clients || clients.size === 0) return;
+    const roomMap = podcastRoomSpeakers.get(podcastId);
+    const speakers: Record<string, boolean> = {};
+    if (roomMap) {
+      for (const [uid, info] of roomMap.entries()) {
+        if (info.speaking) speakers[uid] = true;
+      }
+    }
+    const payload = JSON.stringify({
+      type: 'speaking:sync',
+      podcastId,
+      speakers,
+    });
+    for (const client of clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  };
+
   const handlePodcastRoomConnection = (clientWs: WebSocket, urlObj: URL) => {
     const podcastId = sanitizeRoomId(urlObj.searchParams.get('podcastId') || '');
+    const userId = sanitizeRoomId(urlObj.searchParams.get('userId') || '');
     if (!podcastId) {
       clientWs.close();
       return;
@@ -1551,12 +1575,60 @@ async function startServer() {
         podcastId,
         items: getPodcastJoinRequests(podcastId),
       });
+      const roomMap = podcastRoomSpeakers.get(podcastId);
+      const speakers: Record<string, boolean> = {};
+      if (roomMap) {
+        for (const [uid, info] of roomMap.entries()) {
+          if (info.speaking) speakers[uid] = true;
+        }
+      }
+      sendWsJson(clientWs, {
+        type: 'speaking:sync',
+        podcastId,
+        speakers,
+      });
     }
+
+    clientWs.on('message', (raw) => {
+      if (podcastId === 'all') return;
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          userId?: string;
+          speaking?: boolean;
+          level?: number;
+        };
+        if (msg?.type === 'speaking:update') {
+          const speakerId = sanitizeRoomId(String(msg.userId || userId || ''));
+          if (!speakerId) return;
+          let roomMap = podcastRoomSpeakers.get(podcastId);
+          if (!roomMap) {
+            roomMap = new Map();
+            podcastRoomSpeakers.set(podcastId, roomMap);
+          }
+          roomMap.set(speakerId, {
+            speaking: Boolean(msg.speaking),
+            level: typeof msg.level === 'number' ? Math.max(0, Math.min(100, msg.level)) : 0,
+          });
+          broadcastPodcastSpeakers(podcastId);
+        }
+      } catch {
+        // Ignore malformed podcast ws payloads
+      }
+    });
 
     const cleanup = () => {
       set?.delete(clientWs);
+      if (userId && podcastId !== 'all') {
+        const roomMap = podcastRoomSpeakers.get(podcastId);
+        if (roomMap && roomMap.has(userId)) {
+          roomMap.delete(userId);
+          broadcastPodcastSpeakers(podcastId);
+        }
+      }
       if (set && set.size === 0) {
         podcastRoomClients.delete(podcastId);
+        podcastRoomSpeakers.delete(podcastId);
       }
     };
 

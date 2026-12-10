@@ -34,7 +34,14 @@ import type {
   KaraokeRoom,
   ModerationReport,
   MoodCategoryId,
+  PetCategory,
   PetListing,
+  PetshopOrder,
+  PetshopOrderStatus,
+  PetshopProduct,
+  PetshopProductCategory,
+  PetshopProductImageKey,
+  PetshopSettings,
   PodcastBroadcast,
   PodcastJoinRequest,
   PodcastJoinRequestStatus,
@@ -73,6 +80,8 @@ function isLocalSeedId(id: string): boolean {
     id.startsWith('kar-pub') ||
     id.startsWith('kar-room-') ||
     id.startsWith('kdr-') ||
+    id.startsWith('shop-seed') ||
+    id.startsWith('order-local-') ||
     id.startsWith('rep-1') ||
     id.startsWith('rep-2') ||
     id.includes('-local-')
@@ -570,6 +579,9 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
   playlists: KaraokePlaylist[];
   reports: ModerationReport[];
   settings: AdoptionSettings | null;
+  petshopProducts: PetshopProduct[];
+  petshopSettings: PetshopSettings | null;
+  petshopOrders: PetshopOrder[];
   adminUsers: AdminUserEntry[];
 }> {
   if (!auth.currentUser) {
@@ -582,6 +594,9 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       playlists: [],
       reports: [],
       settings: null,
+      petshopProducts: [],
+      petshopSettings: null,
+      petshopOrders: [],
       adminUsers: [],
     };
   }
@@ -636,6 +651,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         id: d.id,
         ownerId: String(data.ownerId),
         name: String(data.name),
+        category: typeof data.category === 'string' ? (data.category as PetCategory) : undefined,
         gender: data.gender === 'female' ? 'female' : 'male',
         meta: String(data.meta),
         location: String(data.location),
@@ -643,6 +659,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         description: String(data.description),
         status: (data.status as PetListing['status']) || 'Tersedia',
         imageKey: (data.imageKey as PetListing['imageKey']) || 'cat',
+        imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
         isMine: data.ownerId === uid,
       };
     });
@@ -664,7 +681,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         listenersCount: Number(data.listenersCount ?? 0),
         isLive: Boolean(data.isLive),
         isMine: data.hostId === uid,
-        maxGuests: typeof data.maxGuests === 'number' ? data.maxGuests : 3,
+        maxGuests: typeof data.maxGuests === 'number' ? Math.max(0, Math.min(5, data.maxGuests)) : 3,
         allowGuestRequests: data.allowGuestRequests !== false,
         invitedGuests: Array.isArray(data.invitedGuests)
           ? data.invitedGuests.map((g: unknown) => String(g))
@@ -711,6 +728,89 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       settings = null;
     }
 
+    let petshopProducts: PetshopProduct[] = [];
+    try {
+      const shopSnap = await getDocs(
+        query(collection(db, 'petshopProducts'), where('status', 'in', ['Tersedia', 'Habis']), limit(40))
+      );
+      petshopProducts = shopSnap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || 'Produk Petshop'),
+          category: (data.category as PetshopProductCategory) || 'Makanan & Camilan',
+          petCategory: (data.petCategory as PetCategory | 'Semua Hewan') || 'Semua Hewan',
+          priceIdr: Number(data.priceIdr ?? 0),
+          stock: Number(data.stock ?? 0),
+          unitLabel: String(data.unitLabel || '1 pcs'),
+          description: String(data.description || ''),
+          status: data.status === 'Habis' ? 'Habis' : 'Tersedia',
+          imageKey: (data.imageKey as PetshopProductImageKey) || 'food',
+          imageDataUrl:
+            typeof data.imageDataUrl === 'string' && data.imageDataUrl
+              ? data.imageDataUrl
+              : undefined,
+          isFeatured: Boolean(data.isFeatured),
+        };
+      });
+    } catch {
+      petshopProducts = [];
+    }
+
+    let petshopSettings: PetshopSettings | null = null;
+    try {
+      const shopSettingsSnap = await getDoc(doc(db, 'appSettings', 'petshop'));
+      if (shopSettingsSnap.exists()) {
+        const ps = shopSettingsSnap.data();
+        petshopSettings = {
+          storeName: String(ps.storeName || 'Lunea Petshop'),
+          isOpen: ps.isOpen !== false,
+          promoBanner: String(ps.promoBanner || ''),
+          shippingFeeIdr: Number(ps.shippingFeeIdr ?? 12000),
+          freeShippingMinIdr: Number(ps.freeShippingMinIdr ?? 150000),
+          handlingFeeIdr: Number(ps.handlingFeeIdr ?? 2000),
+        };
+      }
+    } catch {
+      petshopSettings = null;
+    }
+
+    let petshopOrders: PetshopOrder[] = [];
+    try {
+      const ordersQuery = isAdmin
+        ? query(collection(db, 'petshopOrders'), orderBy('createdAt', 'desc'), limit(30))
+        : query(collection(db, 'petshopOrders'), where('buyerId', '==', uid), limit(20));
+      const ordersSnap = await getDocs(ordersQuery);
+      petshopOrders = ordersSnap.docs.map((d) => {
+        const data = d.data();
+        const createdMs =
+          (data.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ||
+          Date.now();
+        return {
+          id: d.id,
+          buyerId: String(data.buyerId || ''),
+          buyerName: String(data.buyerName || 'Dreamer'),
+          contact: String(data.contact || ''),
+          shippingAddress: String(data.shippingAddress || ''),
+          note: typeof data.note === 'string' && data.note ? data.note : undefined,
+          itemsSummary: String(data.itemsSummary || ''),
+          totalItemsCount: Number(data.totalItemsCount ?? 1),
+          subtotalIdr: Number(data.subtotalIdr ?? 0),
+          shippingFeeIdr: Number(data.shippingFeeIdr ?? 0),
+          handlingFeeIdr: Number(data.handlingFeeIdr ?? 0),
+          totalIdr: Number(data.totalIdr ?? 0),
+          status: (data.status as PetshopOrderStatus) || 'Menunggu',
+          createdAtLabel: new Date(createdMs).toLocaleDateString('id-ID', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          }),
+        };
+      });
+    } catch {
+      petshopOrders = [];
+    }
+
     return {
       posts,
       poll,
@@ -720,6 +820,9 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       playlists,
       reports,
       settings,
+      petshopProducts,
+      petshopSettings,
+      petshopOrders,
       adminUsers,
     };
   } catch (err) {
@@ -1007,7 +1110,7 @@ export async function voteCommunityPollInFirestore(
 export async function createPetInFirestore(pet: Omit<PetListing, 'id' | 'isFavorited' | 'isMine'>): Promise<string> {
   const path = 'pets';
   try {
-    const ref = await addDoc(collection(db, 'pets'), {
+    const payload: Record<string, unknown> = {
       ownerId: pet.ownerId,
       name: pet.name.trim().slice(0, 60) || 'Milo',
       gender: pet.gender,
@@ -1019,7 +1122,14 @@ export async function createPetInFirestore(pet: Omit<PetListing, 'id' | 'isFavor
       imageKey: pet.imageKey,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (pet.category) {
+      payload.category = pet.category;
+    }
+    if (pet.imageDataUrl && pet.imageDataUrl.length <= 300_000) {
+      payload.imageDataUrl = pet.imageDataUrl;
+    }
+    const ref = await addDoc(collection(db, 'pets'), payload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -1028,18 +1138,22 @@ export async function createPetInFirestore(pet: Omit<PetListing, 'id' | 'isFavor
 
 export async function updatePetInFirestore(
   petId: string,
-  updates: Partial<Pick<PetListing, 'name' | 'meta' | 'location' | 'feeLabel' | 'description' | 'status'>>
+  updates: Partial<Pick<PetListing, 'name' | 'category' | 'meta' | 'location' | 'feeLabel' | 'description' | 'status' | 'imageDataUrl'>>
 ): Promise<void> {
   if (!auth.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) return;
   const path = `pets/${petId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (updates.name !== undefined) payload.name = updates.name.trim().slice(0, 60);
+    if (updates.category !== undefined) payload.category = updates.category;
     if (updates.meta !== undefined) payload.meta = updates.meta.trim().slice(0, 120);
     if (updates.location !== undefined) payload.location = updates.location.trim().slice(0, 80);
     if (updates.feeLabel !== undefined) payload.feeLabel = updates.feeLabel.trim().slice(0, 40);
     if (updates.description !== undefined) payload.description = updates.description.trim().slice(0, 600);
     if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.imageDataUrl !== undefined) {
+      payload.imageDataUrl = updates.imageDataUrl.slice(0, 300_000);
+    }
     await updateDoc(doc(db, 'pets', petId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -1162,7 +1276,7 @@ export async function createPodcastInFirestore(
       payload.theme = pod.theme.trim().slice(0, 60);
     }
     if (typeof pod.maxGuests === 'number') {
-      payload.maxGuests = Math.max(0, Math.min(8, Math.round(pod.maxGuests)));
+      payload.maxGuests = Math.max(0, Math.min(5, Math.round(pod.maxGuests)));
     }
     if (typeof pod.allowGuestRequests === 'boolean') {
       payload.allowGuestRequests = pod.allowGuestRequests;
@@ -1221,7 +1335,7 @@ export async function updatePodcastSettingsInFirestore(
       payload.theme = updates.theme.trim().slice(0, 60);
     }
     if (typeof updates.maxGuests === 'number') {
-      payload.maxGuests = Math.max(0, Math.min(8, Math.round(updates.maxGuests)));
+      payload.maxGuests = Math.max(0, Math.min(5, Math.round(updates.maxGuests)));
     }
     if (typeof updates.allowGuestRequests === 'boolean') {
       payload.allowGuestRequests = updates.allowGuestRequests;
@@ -1277,7 +1391,7 @@ export function subscribeToPodcasts(
           listenersCount: Number(data.listenersCount ?? 0),
           isLive: Boolean(data.isLive),
           isMine: data.hostId === uid,
-          maxGuests: typeof data.maxGuests === 'number' ? data.maxGuests : 3,
+          maxGuests: typeof data.maxGuests === 'number' ? Math.max(0, Math.min(5, data.maxGuests)) : 3,
           allowGuestRequests: data.allowGuestRequests !== false,
           invitedGuests: Array.isArray(data.invitedGuests)
             ? data.invitedGuests.map((g: unknown) => String(g))
@@ -2006,6 +2120,144 @@ export async function saveAdoptionSettingsInFirestore(settings: AdoptionSettings
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8b. Petshop Products, Store Settings & Orders
+// ---------------------------------------------------------------------------
+
+export async function createPetshopProductInFirestore(
+  product: Omit<PetshopProduct, 'id'>
+): Promise<string> {
+  const path = 'petshopProducts';
+  try {
+    const payload: Record<string, unknown> = {
+      name: product.name.trim().slice(0, 100) || 'Produk Petshop',
+      category: product.category,
+      petCategory: product.petCategory,
+      priceIdr: Math.max(0, Math.min(100_000_000, Math.round(product.priceIdr))),
+      stock: Math.max(0, Math.min(100_000, Math.round(product.stock))),
+      unitLabel: product.unitLabel.trim().slice(0, 40) || '1 pcs',
+      description: product.description.trim().slice(0, 600) || 'Kebutuhan hewan peliharaan.',
+      status: product.status === 'Habis' || product.stock <= 0 ? 'Habis' : 'Tersedia',
+      imageKey: product.imageKey,
+      isFeatured: Boolean(product.isFeatured),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (product.imageDataUrl && product.imageDataUrl.length <= 300_000) {
+      payload.imageDataUrl = product.imageDataUrl;
+    }
+    const ref = await addDoc(collection(db, 'petshopProducts'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePetshopProductInFirestore(
+  productId: string,
+  updates: Partial<Omit<PetshopProduct, 'id'>>
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(productId) || isLocalSeedId(productId)) return;
+  const path = `petshopProducts/${productId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.name !== undefined) payload.name = updates.name.trim().slice(0, 100);
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.petCategory !== undefined) payload.petCategory = updates.petCategory;
+    if (updates.priceIdr !== undefined) {
+      payload.priceIdr = Math.max(0, Math.min(100_000_000, Math.round(updates.priceIdr)));
+    }
+    if (updates.stock !== undefined) {
+      payload.stock = Math.max(0, Math.min(100_000, Math.round(updates.stock)));
+    }
+    if (updates.unitLabel !== undefined) payload.unitLabel = updates.unitLabel.trim().slice(0, 40);
+    if (updates.description !== undefined) payload.description = updates.description.trim().slice(0, 600);
+    if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.imageKey !== undefined) payload.imageKey = updates.imageKey;
+    if (updates.isFeatured !== undefined) payload.isFeatured = Boolean(updates.isFeatured);
+    if (updates.imageDataUrl !== undefined) {
+      payload.imageDataUrl = updates.imageDataUrl.slice(0, 300_000);
+    }
+    await updateDoc(doc(db, 'petshopProducts', productId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePetshopProductInFirestore(productId: string): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(productId) || isLocalSeedId(productId)) return;
+  const path = `petshopProducts/${productId}`;
+  try {
+    await deleteDoc(doc(db, 'petshopProducts', productId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function savePetshopSettingsInFirestore(settings: PetshopSettings): Promise<void> {
+  if (!auth.currentUser) return;
+  const path = 'appSettings/petshop';
+  try {
+    await setDoc(doc(db, 'appSettings', 'petshop'), {
+      storeName: settings.storeName.trim().slice(0, 60) || 'Lunea Petshop',
+      isOpen: Boolean(settings.isOpen),
+      promoBanner: settings.promoBanner.trim().slice(0, 200) || 'Belanja nyaman untuk sahabat berbulu.',
+      shippingFeeIdr: Math.max(0, Math.min(1_000_000, Math.round(settings.shippingFeeIdr))),
+      freeShippingMinIdr: Math.max(0, Math.min(100_000_000, Math.round(settings.freeShippingMinIdr))),
+      handlingFeeIdr: Math.max(0, Math.min(1_000_000, Math.round(settings.handlingFeeIdr))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createPetshopOrderInFirestore(
+  order: Omit<PetshopOrder, 'id' | 'createdAtLabel'>
+): Promise<string> {
+  const path = 'petshopOrders';
+  try {
+    const payload: Record<string, unknown> = {
+      buyerId: order.buyerId,
+      buyerName: order.buyerName.trim().slice(0, 80) || 'Dreamer',
+      contact: order.contact.trim().slice(0, 40),
+      shippingAddress: order.shippingAddress.trim().slice(0, 300),
+      itemsSummary: order.itemsSummary.trim().slice(0, 600),
+      totalItemsCount: Math.max(1, Math.min(1000, Math.round(order.totalItemsCount))),
+      subtotalIdr: Math.max(0, Math.min(100_000_000, Math.round(order.subtotalIdr))),
+      shippingFeeIdr: Math.max(0, Math.min(1_000_000, Math.round(order.shippingFeeIdr))),
+      handlingFeeIdr: Math.max(0, Math.min(1_000_000, Math.round(order.handlingFeeIdr))),
+      totalIdr: Math.max(0, Math.min(100_000_000, Math.round(order.totalIdr))),
+      status: 'Menunggu',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (order.note && order.note.trim()) {
+      payload.note = order.note.trim().slice(0, 200);
+    }
+    const ref = await addDoc(collection(db, 'petshopOrders'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePetshopOrderStatusInFirestore(
+  orderId: string,
+  status: PetshopOrderStatus
+): Promise<void> {
+  if (!auth.currentUser || !isValidDocId(orderId) || isLocalSeedId(orderId)) return;
+  const path = `petshopOrders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'petshopOrders', orderId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

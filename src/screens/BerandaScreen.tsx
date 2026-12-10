@@ -55,6 +55,7 @@ const FEATURE_TILES: {
   { label: 'Curhat Anonim', icon: 'smart_toy', accent: true, screen: 'elora' },
   { label: 'Karaoke', icon: 'music_note', screen: 'karaoke' },
   { label: 'Pets', icon: 'pets', screen: 'pets' },
+  { label: 'Petshop', icon: 'storefront', accent: true, screen: 'petshop' },
   { label: 'Tantangan', icon: 'emoji_events', accent: true, screen: 'tantangan', tantanganTab: 'tantangan' },
   { label: 'Jejak Pendapat', icon: 'bar_chart', screen: 'tantangan', tantanganTab: 'polling' },
   { label: 'Komunitas', icon: 'forum', screen: 'beranda' },
@@ -250,9 +251,9 @@ export function BerandaScreen({
               </div>
             </button>
 
-            {/* 8-Feature Icon Grid */}
+            {/* 9-Feature Icon Grid */}
             <section aria-label="Fitur Utama">
-              <div className="grid grid-cols-4 gap-gutter-md">
+              <div className="grid grid-cols-3 gap-gutter-md">
                 {FEATURE_TILES.map((tile) => (
                   <button
                     key={tile.label}

@@ -1,12 +1,27 @@
-import { useEffect, useState } from 'react';
-import { ADMIN_USER_LIST } from '../data/luneaAssets';
+import { useEffect, useRef, useState } from 'react';
+import { ResilientImage } from '../components/ResilientImage';
+import {
+  ADMIN_USER_LIST,
+  PET_CATEGORY_OPTIONS,
+  PETSHOP_CATEGORY_OPTIONS,
+  formatRupiah,
+  getPetshopProductImage,
+} from '../data/luneaAssets';
+import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import type {
   AdminAnalyticsSummary,
   AdminUserEntry,
   AdoptionRequest,
   AdoptionSettings,
   ModerationReport,
+  PetCategory,
   PetListing,
+  PetshopOrder,
+  PetshopOrderStatus,
+  PetshopProduct,
+  PetshopProductCategory,
+  PetshopProductImageKey,
+  PetshopSettings,
   ScreenId,
 } from '../types/lunea';
 
@@ -17,6 +32,9 @@ interface AdminScreenProps {
   adminUsers: AdminUserEntry[];
   reports: ModerationReport[];
   adoptionSettings: AdoptionSettings;
+  petshopProducts: PetshopProduct[];
+  petshopSettings: PetshopSettings;
+  petshopOrders: PetshopOrder[];
   analytics: AdminAnalyticsSummary | null;
   analyticsLoading: boolean;
   onRefreshAnalytics: () => Promise<void>;
@@ -26,11 +44,29 @@ interface AdminScreenProps {
   onDeletePet: (petId: string) => Promise<void>;
   onUpdateAdoptionStatus: (petId: string, requestId: string, status: AdoptionRequest['status']) => Promise<void>;
   onSaveSettings: (settings: AdoptionSettings) => Promise<void>;
+  onAddPetshopProduct: (data: Omit<PetshopProduct, 'id'>) => Promise<void>;
+  onUpdatePetshopProduct: (productId: string, updates: Partial<Omit<PetshopProduct, 'id'>>) => Promise<void>;
+  onDeletePetshopProduct: (productId: string) => Promise<void>;
+  onSavePetshopSettings: (settings: PetshopSettings) => Promise<void>;
+  onUpdatePetshopOrderStatus: (orderId: string, status: PetshopOrderStatus) => Promise<void>;
   onUpdateReportStatus: (reportId: string, status: ModerationReport['status']) => void;
   onSeedDatabase: () => Promise<void>;
 }
 
 const FEE_OPTIONS = ['Rp 0', 'Rp 10.000', 'Rp 25.000', 'Rp 50.000'];
+const ORDER_STATUS_OPTIONS: PetshopOrderStatus[] = [
+  'Menunggu',
+  'Diproses',
+  'Dikirim',
+  'Selesai',
+  'Dibatalkan',
+];
+
+function getDefaultProductImageKey(category: PetshopProductCategory): PetshopProductImageKey {
+  return (
+    PETSHOP_CATEGORY_OPTIONS.find((opt) => opt.id === category)?.defaultImageKey || 'food'
+  );
+}
 
 export function AdminScreen({
   isCloudAdmin,
@@ -39,6 +75,9 @@ export function AdminScreen({
   adminUsers,
   reports,
   adoptionSettings,
+  petshopProducts,
+  petshopSettings,
+  petshopOrders,
   analytics,
   analyticsLoading,
   onRefreshAnalytics,
@@ -48,10 +87,15 @@ export function AdminScreen({
   onDeletePet,
   onUpdateAdoptionStatus,
   onSaveSettings,
+  onAddPetshopProduct,
+  onUpdatePetshopProduct,
+  onDeletePetshopProduct,
+  onSavePetshopSettings,
+  onUpdatePetshopOrderStatus,
   onUpdateReportStatus,
   onSeedDatabase,
 }: AdminScreenProps) {
-  const [activeTab, setActiveTab] = useState<'analytics' | 'pets' | 'pengguna' | 'laporan'>('analytics');
+  const [activeTab, setActiveTab] = useState<'analytics' | 'pets' | 'petshop' | 'pengguna' | 'laporan'>('analytics');
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
   const [waiveDowry, setWaiveDowry] = useState(adoptionSettings.waiveDowry);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -68,10 +112,45 @@ export function AdminScreen({
   const [newPetFee, setNewPetFee] = useState('Rp200.000');
   const [newPetLocation, setNewPetLocation] = useState('Jakarta');
 
+  // Petshop store settings state
+  const [shopStoreName, setShopStoreName] = useState(petshopSettings.storeName);
+  const [shopIsOpen, setShopIsOpen] = useState(petshopSettings.isOpen);
+  const [shopPromoBanner, setShopPromoBanner] = useState(petshopSettings.promoBanner);
+  const [shopShippingFee, setShopShippingFee] = useState(String(petshopSettings.shippingFeeIdr));
+  const [shopFreeShippingMin, setShopFreeShippingMin] = useState(String(petshopSettings.freeShippingMinIdr));
+  const [shopHandlingFee, setShopHandlingFee] = useState(String(petshopSettings.handlingFeeIdr));
+  const [petshopSavedNotice, setPetshopSavedNotice] = useState(false);
+
+  // Petshop product modal state (used for both Add and Edit)
+  const [productModalMode, setProductModalMode] = useState<'add' | 'edit' | null>(null);
+  const [editingProduct, setEditingProduct] = useState<PetshopProduct | null>(null);
+  const [prodName, setProdName] = useState('');
+  const [prodCategory, setProdCategory] = useState<PetshopProductCategory>('Makanan & Camilan');
+  const [prodPetCategory, setProdPetCategory] = useState<PetCategory | 'Semua Hewan'>('Semua Hewan');
+  const [prodPrice, setProdPrice] = useState('75000');
+  const [prodStock, setProdStock] = useState('15');
+  const [prodUnit, setProdUnit] = useState('1 pcs');
+  const [prodStatus, setProdStatus] = useState<'Tersedia' | 'Habis'>('Tersedia');
+  const [prodFeatured, setProdFeatured] = useState(false);
+  const [prodDescription, setProdDescription] = useState('');
+  const [prodImageDataUrl, setProdImageDataUrl] = useState<string | undefined>(undefined);
+  const [prodImageError, setProdImageError] = useState<string | null>(null);
+  const [prodUploadingImage, setProdUploadingImage] = useState(false);
+  const prodFileInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     setAdminFeeLabel(adoptionSettings.adminFeeLabel);
     setWaiveDowry(adoptionSettings.waiveDowry);
   }, [adoptionSettings.adminFeeLabel, adoptionSettings.waiveDowry]);
+
+  useEffect(() => {
+    setShopStoreName(petshopSettings.storeName);
+    setShopIsOpen(petshopSettings.isOpen);
+    setShopPromoBanner(petshopSettings.promoBanner);
+    setShopShippingFee(String(petshopSettings.shippingFeeIdr));
+    setShopFreeShippingMin(String(petshopSettings.freeShippingMinIdr));
+    setShopHandlingFee(String(petshopSettings.handlingFeeIdr));
+  }, [petshopSettings]);
 
   useEffect(() => {
     void onRefreshAnalytics();
@@ -124,6 +203,100 @@ export function AdminScreen({
     window.setTimeout(() => setSavedNotice(false), 1800);
   };
 
+  const handleSavePetshopSettingsClick = async () => {
+    await onSavePetshopSettings({
+      storeName: shopStoreName.trim() || 'Lunea Petshop',
+      isOpen: shopIsOpen,
+      promoBanner:
+        shopPromoBanner.trim() || 'Gratis ongkir untuk belanja minimal Rp 150.000 hari ini.',
+      shippingFeeIdr: Math.max(0, Number.parseInt(shopShippingFee || '0', 10) || 0),
+      freeShippingMinIdr: Math.max(0, Number.parseInt(shopFreeShippingMin || '0', 10) || 0),
+      handlingFeeIdr: Math.max(0, Number.parseInt(shopHandlingFee || '0', 10) || 0),
+    });
+    setPetshopSavedNotice(true);
+    window.setTimeout(() => setPetshopSavedNotice(false), 1800);
+  };
+
+  const handleOpenAddProduct = () => {
+    setEditingProduct(null);
+    setProdName('');
+    setProdCategory('Makanan & Camilan');
+    setProdPetCategory('Semua Hewan');
+    setProdPrice('75000');
+    setProdStock('15');
+    setProdUnit('1 kg');
+    setProdStatus('Tersedia');
+    setProdFeatured(false);
+    setProdDescription('');
+    setProdImageDataUrl(undefined);
+    setProdImageError(null);
+    setProductModalMode('add');
+  };
+
+  const handleOpenEditProduct = (product: PetshopProduct) => {
+    setEditingProduct(product);
+    setProdName(product.name);
+    setProdCategory(product.category);
+    setProdPetCategory(product.petCategory);
+    setProdPrice(String(product.priceIdr));
+    setProdStock(String(product.stock));
+    setProdUnit(product.unitLabel);
+    setProdStatus(product.status);
+    setProdFeatured(Boolean(product.isFeatured));
+    setProdDescription(product.description);
+    setProdImageDataUrl(product.imageDataUrl);
+    setProdImageError(null);
+    setProductModalMode('edit');
+  };
+
+  const handleProductFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProdImageError(null);
+    setProdUploadingImage(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setProdImageDataUrl(compressed);
+    } catch (err) {
+      setProdImageError(
+        err instanceof Error ? err.message : 'Gagal memproses foto produk.'
+      );
+    } finally {
+      setProdUploadingImage(false);
+      if (prodFileInputRef.current) {
+        prodFileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleSaveProductModal = async () => {
+    const numericPrice = Math.max(0, Number.parseInt(prodPrice || '0', 10) || 0);
+    const numericStock = Math.max(0, Number.parseInt(prodStock || '0', 10) || 0);
+    const resolvedStatus: 'Tersedia' | 'Habis' = numericStock === 0 ? 'Habis' : prodStatus;
+    const payload: Omit<PetshopProduct, 'id'> = {
+      name: prodName.trim() || 'Produk Petshop Lunea',
+      category: prodCategory,
+      petCategory: prodPetCategory,
+      priceIdr: numericPrice,
+      stock: numericStock,
+      unitLabel: prodUnit.trim() || '1 pcs',
+      description:
+        prodDescription.trim() || 'Produk perawatan dan kebutuhan harian sahabat berbulu.',
+      status: resolvedStatus,
+      imageKey: getDefaultProductImageKey(prodCategory),
+      imageDataUrl: prodImageDataUrl,
+      isFeatured: prodFeatured,
+    };
+
+    if (productModalMode === 'edit' && editingProduct) {
+      await onUpdatePetshopProduct(editingProduct.id, payload);
+    } else if (productModalMode === 'add') {
+      await onAddPetshopProduct(payload);
+    }
+    setProductModalMode(null);
+    setEditingProduct(null);
+  };
+
   return (
     <div className="w-full flex flex-col">
       {/* Top Header */}
@@ -158,10 +331,11 @@ export function AdminScreen({
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         {/* Admin Tabs */}
-        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-4 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-xl">
+        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-5 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-2xl">
           {([
             { id: 'analytics', label: 'Analytics' },
             { id: 'pets', label: 'Pets Adoption' },
+            { id: 'petshop', label: 'Petshop' },
             { id: 'pengguna', label: 'Pengguna' },
             { id: 'laporan', label: 'Laporan' },
           ] as const).map((tab) => {
@@ -605,6 +779,257 @@ export function AdminScreen({
           </div>
         )}
 
+        {activeTab === 'petshop' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+            {/* Petshop Products Management */}
+            <section className="lg:col-span-7 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+              <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
+                <div>
+                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                    Manajemen Produk Petshop
+                  </h2>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Tambah, perbarui stok &amp; harga, atau hapus produk dari katalog Petshop.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('petshop')}
+                  className="min-h-[36px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md shrink-0"
+                >
+                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">storefront</span>
+                  Buka Toko
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <th className="py-gutter-sm pr-gutter-sm font-label text-label-md">Produk</th>
+                      <th className="py-gutter-sm px-gutter-xs font-label text-label-md">Harga</th>
+                      <th className="py-gutter-sm px-gutter-xs font-label text-label-md">Stok</th>
+                      <th className="py-gutter-sm pl-gutter-xs text-right font-label text-label-md">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                    {petshopProducts.map((product) => (
+                      <tr key={product.id}>
+                        <td className="py-gutter-sm pr-gutter-sm">
+                          <div className="flex items-center gap-gutter-sm min-w-0">
+                            <ResilientImage
+                              src={product.imageDataUrl || getPetshopProductImage(product.imageKey)}
+                              alt={product.name}
+                              fallbackIcon="storefront"
+                              className="w-10 h-10 rounded-md object-cover shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface truncate max-w-[190px]">
+                                {product.name}
+                              </p>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                {product.category} · {product.unitLabel}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-gutter-sm px-gutter-xs font-body text-body-sm tabular-nums whitespace-nowrap">
+                          {formatRupiah(product.priceIdr)}
+                        </td>
+                        <td className="py-gutter-sm px-gutter-xs whitespace-nowrap">
+                          <span
+                            className={`inline-block px-gutter-sm py-0.5 rounded-full font-label text-label-sm tabular-nums ${
+                              product.status === 'Tersedia' && product.stock > 0
+                                ? 'bg-success-container text-on-success-container'
+                                : 'bg-light-error-container text-light-on-error-container'
+                            }`}
+                          >
+                            {product.status === 'Habis' || product.stock <= 0 ? 'Habis' : `${product.stock} pcs`}
+                          </span>
+                        </td>
+                        <td className="py-gutter-sm pl-gutter-xs text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            aria-label={`Edit ${product.name}`}
+                            onClick={() => handleOpenEditProduct(product)}
+                            className="text-light-primary dark:text-dark-primary p-1.5"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Hapus ${product.name}`}
+                            onClick={() => void onDeletePetshopProduct(product.id)}
+                            className="text-light-error dark:text-dark-error p-1.5"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">delete</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenAddProduct}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm hover:bg-light-primary-container"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">add</span>
+                <span className="font-label text-label-lg">Tambah Produk Petshop</span>
+              </button>
+            </section>
+
+            {/* Petshop Store Settings */}
+            <section className="lg:col-span-5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                Pengaturan Toko Petshop
+              </h2>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                  Nama Toko
+                </span>
+                <input
+                  type="text"
+                  value={shopStoreName}
+                  onChange={(e) => setShopStoreName(e.target.value)}
+                  className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md"
+                />
+              </label>
+
+              <label className="flex items-center justify-between py-gutter-xs cursor-pointer">
+                <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                  Toko Aktif Menerima Pesanan
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={shopIsOpen}
+                  onClick={() => setShopIsOpen((v) => !v)}
+                  className={`w-11 h-6 rounded-full relative transition-colors ${
+                    shopIsOpen ? 'bg-light-primary dark:bg-dark-primary' : 'bg-light-outline-variant'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 w-4 h-4 rounded-full bg-light-on-primary transition-all ${
+                      shopIsOpen ? 'right-1' : 'left-1'
+                    }`}
+                  />
+                </button>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                  Banner Promo Petshop
+                </span>
+                <textarea
+                  rows={2}
+                  value={shopPromoBanner}
+                  onChange={(e) => setShopPromoBanner(e.target.value)}
+                  className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-sm">
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm">Ongkir (Rp)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={shopShippingFee}
+                    onChange={(e) => setShopShippingFee(e.target.value)}
+                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md tabular-nums"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm">Gratis Ongkir Min.</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={shopFreeShippingMin}
+                    onChange={(e) => setShopFreeShippingMin(e.target.value)}
+                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md tabular-nums"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-sm">Biaya Kemas (Rp)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={shopHandlingFee}
+                    onChange={(e) => setShopHandlingFee(e.target.value)}
+                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleSavePetshopSettingsClick()}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm hover:bg-light-primary-container"
+              >
+                <span className="font-label text-label-lg">
+                  {petshopSavedNotice ? 'Pengaturan Petshop Tersimpan!' : 'Simpan Pengaturan Petshop'}
+                </span>
+              </button>
+            </section>
+
+            {/* Incoming Petshop Orders */}
+            <section className="lg:col-span-12 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+              <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                Pesanan Petshop Masuk ({petshopOrders.length})
+              </h2>
+              {petshopOrders.length === 0 ? (
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Belum ada pesanan Petshop yang masuk.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+                  {petshopOrders.map((order) => (
+                    <article
+                      key={order.id}
+                      className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md flex flex-col gap-gutter-sm"
+                    >
+                      <div className="flex items-start justify-between gap-gutter-sm">
+                        <div className="min-w-0">
+                          <p className="font-title text-title-md truncate">
+                            {order.buyerName} · {formatRupiah(order.totalIdr)}
+                          </p>
+                          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {order.itemsSummary}
+                          </p>
+                          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                            Kontak: {order.contact} · {order.shippingAddress}
+                          </p>
+                        </div>
+                        <select
+                          aria-label={`Status pesanan ${order.buyerName}`}
+                          value={order.status}
+                          onChange={(e) =>
+                            void onUpdatePetshopOrderStatus(
+                              order.id,
+                              e.target.value as PetshopOrderStatus
+                            )
+                          }
+                          className="px-gutter-sm py-1.5 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm shrink-0"
+                        >
+                          {ORDER_STATUS_OPTIONS.map((statusOpt) => (
+                            <option key={statusOpt} value={statusOpt}>
+                              {statusOpt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
         {activeTab === 'pengguna' && (
           <section className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
             <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
@@ -761,6 +1186,199 @@ export function AdminScreen({
             </label>
             <button type="button" onClick={() => void handleCreatePet()} className="w-full min-h-[44px] py-2 rounded-full bg-light-primary text-light-on-primary font-label text-label-lg">
               Tambahkan Hewan
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Petshop Product Modal */}
+      {productModalMode && (
+        <div className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 className="font-headline text-title-lg">
+                {productModalMode === 'edit' ? `Edit ${editingProduct?.name}` : 'Tambah Produk Petshop'}
+              </h2>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => {
+                  setProductModalMode(null);
+                  setEditingProduct(null);
+                }}
+                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
+              </button>
+            </div>
+
+            {/* Product Image Upload */}
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md">Foto Produk</span>
+              <ResilientImage
+                src={prodImageDataUrl || getPetshopProductImage(getDefaultProductImageKey(prodCategory))}
+                alt="Pratinjau produk"
+                fallbackIcon="storefront"
+                className="w-full h-36 rounded-lg object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+              />
+              <div className="flex flex-wrap items-center gap-gutter-xs pt-1">
+                <input
+                  ref={prodFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleProductFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={prodUploadingImage}
+                  onClick={() => prodFileInputRef.current?.click()}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">add_a_photo</span>
+                  <span>
+                    {prodUploadingImage
+                      ? 'Memproses...'
+                      : prodImageDataUrl
+                      ? 'Ganti Foto'
+                      : 'Unggah Foto Produk'}
+                  </span>
+                </button>
+                {prodImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setProdImageDataUrl(undefined)}
+                    className="min-h-[36px] px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                  >
+                    Pakai Foto Default
+                  </button>
+                )}
+              </div>
+              {prodImageError && (
+                <p className="font-body text-body-sm text-light-error">{prodImageError}</p>
+              )}
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-md">Nama Produk</span>
+              <input
+                type="text"
+                value={prodName}
+                onChange={(e) => setProdName(e.target.value)}
+                placeholder="Contoh: Nature Balance Salmon Kibble"
+                className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Kategori Produk</span>
+                <select
+                  value={prodCategory}
+                  onChange={(e) => setProdCategory(e.target.value as PetshopProductCategory)}
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md"
+                >
+                  {PETSHOP_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Jenis Hewan</span>
+                <select
+                  value={prodPetCategory}
+                  onChange={(e) =>
+                    setProdPetCategory(e.target.value as PetCategory | 'Semua Hewan')
+                  }
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md"
+                >
+                  <option value="Semua Hewan">Semua Hewan</option>
+                  {PET_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Harga (Rp)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={prodPrice}
+                  onChange={(e) => setProdPrice(e.target.value)}
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Stok</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={prodStock}
+                  onChange={(e) => setProdStock(e.target.value)}
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Kemasan</span>
+                <input
+                  type="text"
+                  value={prodUnit}
+                  onChange={(e) => setProdUnit(e.target.value)}
+                  placeholder="1 kg"
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm items-center">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Status</span>
+                <select
+                  value={prodStatus}
+                  onChange={(e) => setProdStatus(e.target.value as 'Tersedia' | 'Habis')}
+                  className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md"
+                >
+                  <option value="Tersedia">Tersedia</option>
+                  <option value="Habis">Habis</option>
+                </select>
+              </label>
+
+              <label className="flex items-center justify-between pt-5 cursor-pointer">
+                <span className="font-label text-label-md">Produk Favorit</span>
+                <input
+                  type="checkbox"
+                  checked={prodFeatured}
+                  onChange={(e) => setProdFeatured(e.target.checked)}
+                  className="w-4 h-4 accent-light-primary"
+                />
+              </label>
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-md">Deskripsi</span>
+              <textarea
+                rows={2}
+                value={prodDescription}
+                onChange={(e) => setProdDescription(e.target.value)}
+                placeholder="Manfaat, komposisi, dan cara pakai produk..."
+                className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveProductModal()}
+              className="w-full min-h-[44px] py-2 rounded-full bg-light-primary text-light-on-primary font-label text-label-lg"
+            >
+              {productModalMode === 'edit' ? 'Simpan Perubahan Produk' : 'Simpan Produk Baru'}
             </button>
           </div>
         </div>

@@ -8,6 +8,7 @@ export type ScreenId =
   | 'karaoke'
   | 'podcast'
   | 'pets'
+  | 'petshop'
   | 'profil'
   | 'admin';
 
@@ -141,17 +142,39 @@ export interface RandomSpotlightOffer {
   proposedPollOptions?: [string, string, string];
 }
 
+export type PetCategory =
+  | 'Kucing'
+  | 'Anjing'
+  | 'Kelinci'
+  | 'Burung'
+  | 'Hamster'
+  | 'Ikan'
+  | 'Kura-kura'
+  | 'Reptil'
+  | 'Lainnya';
+
 export interface PetListing {
   id: string;
   ownerId: string;
   name: string;
+  category?: PetCategory;
   gender: 'male' | 'female';
   meta: string;
   location: string;
   feeLabel: string;
   description: string;
   status: 'Tersedia' | 'Proses' | 'Diadopsi';
-  imageKey: 'milo' | 'cat' | 'calico';
+  imageKey:
+    | 'milo'
+    | 'cat'
+    | 'calico'
+    | 'dog'
+    | 'rabbit'
+    | 'bird'
+    | 'hamster'
+    | 'fish'
+    | 'turtle';
+  imageDataUrl?: string;
   isFavorited?: boolean;
   isMine?: boolean;
 }
@@ -305,4 +328,56 @@ export interface EloraMessage {
   role: 'user' | 'model';
   text: string;
   timeLabel: string;
+}
+
+export type PetshopProductCategory =
+  | 'Makanan & Camilan'
+  | 'Vitamin & Perawatan'
+  | 'Mainan & Aksesori'
+  | 'Kandang & Tempat Tidur'
+  | 'Kebersihan';
+
+export type PetshopProductImageKey = 'food' | 'care' | 'toy' | 'bed';
+
+export interface PetshopProduct {
+  id: string;
+  name: string;
+  category: PetshopProductCategory;
+  petCategory: PetCategory | 'Semua Hewan';
+  priceIdr: number;
+  stock: number;
+  unitLabel: string;
+  description: string;
+  status: 'Tersedia' | 'Habis';
+  imageKey: PetshopProductImageKey;
+  imageDataUrl?: string;
+  isFeatured?: boolean;
+}
+
+export interface PetshopSettings {
+  storeName: string;
+  isOpen: boolean;
+  promoBanner: string;
+  shippingFeeIdr: number;
+  freeShippingMinIdr: number;
+  handlingFeeIdr: number;
+}
+
+export type PetshopOrderStatus = 'Menunggu' | 'Diproses' | 'Dikirim' | 'Selesai' | 'Dibatalkan';
+
+export interface PetshopOrder {
+  id: string;
+  buyerId: string;
+  buyerName: string;
+  contact: string;
+  shippingAddress: string;
+  note?: string;
+  itemsSummary: string;
+  totalItemsCount: number;
+  subtotalIdr: number;
+  shippingFeeIdr: number;
+  handlingFeeIdr: number;
+  totalIdr: number;
+  status: PetshopOrderStatus;
+  createdAtLabel: string;
 }

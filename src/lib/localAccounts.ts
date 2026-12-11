@@ -80,7 +80,7 @@ export async function updateAccountPassword(params: {
     return { ok: false, message: 'Password baru minimal 6 karakter.' };
   }
 
-  const firebaseUser = auth.currentUser;
+  const firebaseUser = auth?.currentUser ?? null;
 
   if (firebaseUser) {
     const hasPasswordProvider = firebaseUser.providerData.some((p) => p.providerId === 'password');

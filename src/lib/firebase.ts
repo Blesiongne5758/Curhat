@@ -1,26 +1,52 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
   getFirestore,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey &&
+    firebaseConfig.apiKey.trim().length > 0 &&
+    firebaseConfig.projectId &&
+    firebaseConfig.projectId.trim().length > 0
+);
+
+let app: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    app = initializeApp(firebaseConfig);
+    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    authInstance = getAuth(app);
+  } catch (err) {
+    console.warn('Firebase initialization skipped:', err);
+    app = null;
+    dbInstance = null;
+    authInstance = null;
+  }
+}
+
+export const db: Firestore | null = dbInstance;
+export const auth: Auth | null = authInstance;
 const googleProvider = new GoogleAuthProvider();
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'gupistar.qris@gmail.com';
 
 export async function testConnection(): Promise<void> {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -64,13 +90,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -83,10 +109,16 @@ export function handleFirestoreError(
 }
 
 export async function signInWithGoogle(): Promise<User> {
+  if (!auth) {
+    throw new Error(
+      'Login Google belum aktif karena konfigurasi Firebase belum tersedia. Kamu tetap bisa daftar dan masuk menggunakan Username.'
+    );
+  }
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
 }
 
 export async function signOutFirebase(): Promise<void> {
+  if (!auth) return;
   await signOut(auth);
 }

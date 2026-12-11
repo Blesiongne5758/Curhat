@@ -147,7 +147,7 @@ export function PetshopScreen({
   const grandTotalIdr = subtotalIdr + shippingFeeIdr + handlingFeeIdr;
 
   const getQtyInCart = (productId: string) =>
-    cartWithProducts.find((c) => c.productId === productId)?.quantity ?? 0;
+    cartWithProducts.find((c) => c.product.id === productId)?.quantity ?? 0;
 
   const handleAddToCart = (product: PetshopProduct) => {
     if (!settings.isOpen || product.status === 'Habis' || product.stock <= 0) return;

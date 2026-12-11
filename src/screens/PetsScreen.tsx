@@ -530,64 +530,91 @@ export function PetsScreen({
         {/* Panel 2: Tawaran Saya */}
         {activeTab === 'tawaran-saya' && (
           <div className="flex flex-col gap-gutter-lg">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
-              {myOffers.map((pet) => (
-                <article
-                  key={pet.id}
-                  className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md"
+            {myOffers.length === 0 ? (
+              <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center flex flex-col items-center gap-gutter-sm shadow-sm">
+                <span
+                  className="material-symbols-outlined text-headline-lg text-light-primary dark:text-dark-primary"
+                  aria-hidden="true"
                 >
-                  <div className="flex items-center gap-gutter-md min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenPetPreview(pet)}
-                      aria-label={`Lihat foto ${pet.name} ke layar penuh`}
-                      className="relative shrink-0 rounded-md overflow-hidden cursor-zoom-in group"
-                    >
-                      <ResilientImage
-                        src={getPetDisplaySrc(pet)}
-                        alt={pet.name}
-                        fallbackIcon="pets"
-                        className="w-14 h-14 rounded-md object-cover"
-                      />
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white"
+                  pets
+                </span>
+                <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  Belum ada tawaran adopsi darimu
+                </p>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
+                  Kamu bisa menawarkan kucing, anjing, kelinci, burung, hamster, ikan, atau hewan peliharaan lainnya agar menemukan rumah penuh kasih.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowOfferModal(true)}
+                  className="mt-1 inline-flex items-center gap-gutter-xs min-h-[44px] px-gutter-lg py-2 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    add
+                  </span>
+                  Tawarkan Hewan
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+                {myOffers.map((pet) => (
+                  <article
+                    key={pet.id}
+                    className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md"
+                  >
+                    <div className="flex items-center gap-gutter-md min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenPetPreview(pet)}
+                        aria-label={`Lihat foto ${pet.name} ke layar penuh`}
+                        className="relative shrink-0 rounded-md overflow-hidden cursor-zoom-in group"
                       >
-                        <span className="material-symbols-outlined text-title-sm">fullscreen</span>
-                      </span>
-                    </button>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                          {pet.name}
-                        </h3>
-                        <span className="px-1.5 py-0.5 rounded-full bg-light-secondary-container/70 dark:bg-dark-secondary-container/70 text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm shrink-0">
-                          {getPetCategory(pet)}
+                        <ResilientImage
+                          src={getPetDisplaySrc(pet)}
+                          alt={pet.name}
+                          fallbackIcon="pets"
+                          className="w-14 h-14 rounded-md object-cover"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white"
+                        >
+                          <span className="material-symbols-outlined text-title-sm">fullscreen</span>
                         </span>
+                      </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                            {pet.name}
+                          </h3>
+                          <span className="px-1.5 py-0.5 rounded-full bg-light-secondary-container/70 dark:bg-dark-secondary-container/70 text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm shrink-0">
+                            {getPetCategory(pet)}
+                          </span>
+                        </div>
+                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          {pet.meta} · {pet.location}
+                        </p>
                       </div>
-                      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                        {pet.meta} · {pet.location}
-                      </p>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
-                      <span className="font-label text-label-md">{pet.status}</span>
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Hapus tawaran ${pet.name}`}
-                      onClick={() => void onDeletePetOffer(pet.id)}
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
-                    >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                        delete
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">
+                        <span className="font-label text-label-md">{pet.status}</span>
                       </span>
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
+                      <button
+                        type="button"
+                        aria-label={`Hapus tawaran ${pet.name}`}
+                        onClick={() => void onDeletePetOffer(pet.id)}
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          delete
+                        </span>
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
 
             {adoptionRequests.length > 0 && (
               <section className="flex flex-col gap-gutter-sm">

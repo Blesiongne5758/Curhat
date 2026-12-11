@@ -1,13 +1,26 @@
+import avatarCalicoCatImg from '../assets/images/avatar_calico_cat_1796998180936.jpg';
+import avatarOrangeCatImg from '../assets/images/avatar_orange_cat_1796988753250.jpg';
+import bgGinghamPastelImg from '../assets/images/bg_gingham_pastel_1796998182023.jpg';
+import bgWelcomeCleanSkyImg from '../assets/images/bg_welcome_clean_sky_1797011033560.jpg';
+import diaryChamomileImg from '../assets/images/diary_chamomile_morning_1796998182349.jpg';
+import diarySunsetLakeImg from '../assets/images/diary_sunset_lake_1796988753931.jpg';
+import eloraBannerWarmImg from '../assets/images/elora_anime_portrait_1796999756282.jpg';
+import eloraCompanionCatImg from '../assets/images/elora_anime_companion_1796999756017.jpg';
+import luneaAudioStudioImg from '../assets/images/lunea_audio_studio_1796988754767.jpg';
+import luneaCrestExactImg from '../assets/images/lunea_crest_lockup_exact.jpg';
+import luneaHeartLogoExactImg from '../assets/images/lunea_heart_icon_final.jpg';
+import luneaWelcomeHeroImg from '../assets/images/welcome_hero_lunea_exact.jpg';
 import petBirdImg from '../assets/images/pet_bird_1796926196403.jpg';
 import petDogImg from '../assets/images/pet_dog_1796926196473.jpg';
 import petFishImg from '../assets/images/pet_fish_1796926214114.jpg';
 import petHamsterImg from '../assets/images/pet_hamster_1796926197813.jpg';
+import petMiloPersianImg from '../assets/images/pet_milo_persian_1796988755532.jpg';
 import petRabbitImg from '../assets/images/pet_rabbit_1796926197352.jpg';
 import petTurtleImg from '../assets/images/pet_turtle_1796926213811.jpg';
-import petshopCozyToyImg from '../assets/images/petshop_cozy_toy_1796926555704.jpg';
-import petshopFoodBagImg from '../assets/images/petshop_food_bag_1796926555316.jpg';
-import petshopPlushBedImg from '../assets/images/petshop_plush_bed_1796926554837.jpg';
-import petshopVitaminCareImg from '../assets/images/petshop_vitamin_care_1796926557388.jpg';
+import petshopCozyToyImg from '../assets/images/petshop_cozy_toy_1796986691265.jpg';
+import petshopFoodBagImg from '../assets/images/petshop_food_bag_1796986692707.jpg';
+import petshopPlushBedImg from '../assets/images/petshop_plush_bed_1796986692048.jpg';
+import petshopVitaminCareImg from '../assets/images/petshop_vitamin_care_1796986691934.jpg';
 import type {
   AdoptionSettings,
   AppNotification,
@@ -30,31 +43,22 @@ import type {
 
 export const LUNEA_IMAGES = {
   welcomeHero:
-    'https://lh3.googleusercontent.com/aida/ALJJyrAPtVEnYkQ2bWg7A38RsWGKmb6Gzm8F3qiGG1SrBZ2Qsb1BkwOAFKCgD_auFVbJK5kMj9YfyG3Tv4fzbJB1F4gbO3dRZsn2fBcL4b8TM76nVdaFjrc0VEXyB6jHJh15OeR-hy0w30VkdTOaWvtTfAluqvYAwENQZcUugTaR8-5dLsKCaaHjNAwKSoFkjnJpnZTZdV-6De6HcDdHtU9-q8i87jJWaqpov6rcZsj9kZ6eTdBbxgxj',
-  bgGingham:
-    'https://lh3.googleusercontent.com/aida/ALJJyrBk3FTzTT2UVKb5a5aUV0civQmcED-7bePJLzVS2lBf1E31QHN8AMpR_I1V7Npl5vHRkAg_gBMsTbZi-0seK8kuibK7i42E2-7NmKtipHQM5AA1DyhFdUuCAv2bLZSeysWX9SfQvl5aQGsXhgbnePdZnYDM_xVay_pK6fV607K-4cuf3QGi4YOuFSOP4Xf6D7RWzSr3wHJpQTByZELf0o3RVeeeqE068Z1GJTkInY8wxy8Czg',
-  luneaLogo:
-    'https://lh3.googleusercontent.com/aida/ALJJyrDs4kmK03UIp1cRCJpAi4SGj60bj-PDDNTL2cxe5e49E2CEq7DdghZ83rrkRHLHMRy1g83jFd3AVfVABHpkyQo70z4DXMIAZVvnSlPn7j9_yzsNPQXnot4Mstd7AmhmKAtsdBHlwEonb9TAA6xUX4b59P6HfoKYQkneV6vAJeFCNofLl_vr42oada_rwpeKhWEzRgnm4RpHrHH2AhYZ28EMoXsY9HfaMXnEYm7zseX9fehhjg',
-  eloraBanner:
-    'https://lh3.googleusercontent.com/aida/ALJJyrBe4swb_1mp1HD4GKwpZs8ed4l9_6oNaQR5XfRWFC3dWmgpVpdZmHhEKMSfIt4FSHqpaNi3jvy7MPibgx06yVhFmjpjvDhvsKoCTyO28J-cqO6nfnon8dMA_QEJYzJzjs2X8M110oDPpVZDMsSf1DOnnvTqcOjyg24_CeukX3u_UhxsI0VoSK9SPU5c2vbNzMAfv4HvnECI764bv5o8r-3HuVKVMNW4JWISVcDoGZkYe21Ylv6D',
-  eloraCompanion:
-    'https://lh3.googleusercontent.com/aida/ALJJyrCuVjwETwWTa8dAG3jpVSrf0cnZzvYvwxUyCuX1uxdyI8wxbNkAsk6Ed9JEcnyCB4EGZfduhp_g5LyuBpMnHJ-iwJo5q85IDHLhgC4HM3jmdS8htb5YjpdCzXjbBLRCMPeiV4Q1M2Zs9hzOcI2uNHq3WMjaiL_vC5sN7L4V2jyUTnZI-JRFxib84nq9SY_t8QnbLmmXPt84rnCjVGieKfvWvGINJTlEmQ4CXBMCnQlK_RW0fpPEw5zqiw',
-  avatarCat:
-    'https://lh3.googleusercontent.com/aida/ALJJyrBCcl9geY3XL9BpO2S7nRA5h6MaI3AuSEwsih3R98yG-H9uTReaYjG9Lz9FPVohr8bcSXaDRRP4w79yjRzMGuLgzYcslquv4MjklcqeWwjSiAFZMZDjQHlG0cHDW57QEdxrBgAP0osmcFC5ENHqeid9tFyeBJ4F0iapgRDgVSP006IgGKiTfdMZA_2szWk-V1qdC8rWkmq2Rcf0Lec-762lPS2bFRY3lv3wDlP7Ky2l33MWug',
-  avatarCalico:
-    'https://lh3.googleusercontent.com/aida/ALJJyrDn0suQdS55M9qWkrZjHTTlNfIJp8f9Tl6xrTwoTXjrDM7sN6d7gTHUR920S9mMYO3t4KCKaMKDmOfrQIX8UQUatRBq8M05nIBB7DMrcWqw32U9AR_mkcqUTtP5V1zcy0mULZnkDSs9maaf00si8GPiXK6PzprEPj4-5cfuiwkUQVHk-FHMViqkXOVqQaLr6H7ytJRUPQx32kqWOWWOqjUo7HwEse4WJQhzSNXESL2E4YdwGyd87g',
-  petMilo:
-    'https://lh3.googleusercontent.com/aida/ALJJyrC8Bcm3_d5O8x8NuG-JHP0wORd01xmAr0IfzqIozCK9mVoL3kMvGiCAUV1cC51NhbJghCzXiLq8E6A1NgSAeMDJ_cBSEt7Tu__XE5lEJfA1Q5lbqVxJFlcM0T8uovhQ74wgB_O008bUsuXC2dnXgNOpx3yxsBsRJHM4voAsjvfdsz8ct2bWtu0pwbRNn8QCbZ5OLDQn4Qjl4syqrtXx492Ya9fkBi68ZaJQsboRMYlenQ',
-  diarySunset:
-    'https://lh3.googleusercontent.com/aida/ALJJyrAKDvUfiJJ_Ud-kBnBlwtxkT_P_ctrvBlYCEN3PkU0mFcesnnQjUlO7Skk07Ir65Xux9ucpAtXp3W2hZ-ZYWD-5qCZtf9LWK015SjP3AhKagdEseaV3qTC3Y6sbbA0s8jQM1oa8Czr5ujK3a2WT_Jzjqh7uWso32_fFsomh4KGexXoo8quIvadZrMgKX0RX6Z1Ib1rFCCR71zQif46kphZKB47-Zf2kKnw7_lxO9p0xHPMyGjY',
-  diaryFlowers:
-    'https://lh3.googleusercontent.com/aida/ALJJyrD4R34HDlDXGS6YNqmFTuQcYNLbYtX_qWEb-vX3fQL1kLnVm7j1mNY9tkXwtmUkEs6r89eGdFpoD-8i7l5RaodJ7qRByeuFPRYbNsfwLAifMd3Q1gxKRaKRBKnngZULwZlgU0IxKTdsInAXu1N3Vn_q3mLYupXk4jYarhz2DEHbGbsDTGtKRYTZHdAt5Zti2lMsrVizkTS_ckcwh10RQydZQzyeZP98rHDlc_bfHCLE3iBrmViF',
-  challengeLake:
-    'https://lh3.googleusercontent.com/aida/ALJJyrBQKifcV07aXoTSQr0Jm0cAFgT9FHTjN2IPbMhGS2O758BsfkoaY4vni6YzwlOlGq3iyQ4tFh4nhgRgFb9lUqooTq1CBRG1kD3czMm3oGmO4SH2S_Qh8TiKBDqKH0bvziuTO5fWcQvd7z2oHecX4JF2pAbPy2FghCGa9TRlCcfThj-7-9YfcdUyu_ErTuEVNyOwzayO9odC8J-Z-i0-olcsi95VyNJcjq3RwWt7seG0xCSVSUyhHlzc',
-  karaokeStage:
-    'https://lh3.googleusercontent.com/aida/ALJJyrACvZO0mooIlB91yi-xW9po1lC9sugFqs33lNEXrolNjTZoTzkGF6i3Jdm88ImolPRtA65e1qhr2BpB9s8gd75LxoRp_xFEqyovm0MBgciKg0tRwjkqSqI6wGir69zjfTrdPhKojxsF39rp26s7zqmAGFYu7V8C5R9o2J4XhQsNVHVmh71r9HWw5MEH58PNnm1E7GN7OkGsMe3RxQxguq8wjFP1gPU_J-UiljpqIqQr0i8GQk-2xg',
-  podcastStudio:
-    'https://lh3.googleusercontent.com/aida/ALJJyrBLX44pLkSvw1xLgLIEEqN1q8HmteYvoXiwMCT6fIn5zwbF9w9zYLEa6GtFRSWsgoy9tmxO0koDADzy4sHpFzDRD2O8c16AM6i2Ta_AcGbxhh3TGKDS6OYdxKubvCrhjOlpJOQ8ziPSRSx7vUI4ciwVyF2kSTt--8RiXe_xD31kfc_ASlFpw5hLsBPKp8bpiJr3fWXqK1RZksfHtb0HYuonLRq6_BA5azWGrtmj_8oMmUl6fi9T7SUu',
+    'https://lh3.googleusercontent.com/aida/ALJJyrAHK-2lUgdUznNaY7HG9mVcZ7JKR_z0xKFPeWNq0TsVOYQilms0TtwZGxV00pfMNuQ7uLodp086NpghliIzYEAXCSS1PCZlVvSmELFLSX-cB0acMqcheh_oSl69w13o_V1XqugTZMECaDf4rgbS_d46XVGeJtLESo5nJJDJbK68kgumojqw0QeI3qH17otqHAMqVGT0_EGV2juKm_kwc7nfrAadfuIUzN7HyEd_o94nBZPyfPTU',
+  welcomeHeroFallback: luneaWelcomeHeroImg,
+  bgGingham: bgGinghamPastelImg,
+  appSkyBackground: bgWelcomeCleanSkyImg,
+  luneaLogo: luneaHeartLogoExactImg,
+  luneaCrest: luneaCrestExactImg,
+  eloraBanner: eloraBannerWarmImg,
+  eloraCompanion: eloraCompanionCatImg,
+  avatarCat: avatarOrangeCatImg,
+  avatarCalico: avatarCalicoCatImg,
+  petMilo: petMiloPersianImg,
+  diarySunset: diarySunsetLakeImg,
+  diaryFlowers: diaryChamomileImg,
+  challengeLake: diarySunsetLakeImg,
+  karaokeStage: luneaAudioStudioImg,
+  podcastStudio: luneaAudioStudioImg,
 } as const;
 
 export function getAvatarImage(avatarId: AvatarId): string | null {

@@ -1,0 +1,182 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lunea — Welcome</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'accent': '#9C6500',
+        'on-accent': '#FFFFFF',
+        'accent-container': '#F5E2B8',
+        'on-accent-container': '#3B2400',
+        'success': '#3B6939',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCF2D7',
+        'on-success-container': '#183918',
+        'warning': '#8F5400',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFE0B8',
+        'on-warning-container': '#331B00',
+        'light-primary': '#425330',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#5A6B46',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#5A614F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#D9E0CA',
+        'light-on-secondary-container': '#2C3324',
+        'light-tertiary': '#654359',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#7F5A71',
+        'light-on-tertiary-container': '#FFFFFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FBF9F4',
+        'light-on-background': '#1B1C19',
+        'light-surface': '#FBF9F4',
+        'light-surface-dim': '#DBDAD5',
+        'light-surface-bright': '#FBF9F4',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F5F3EE',
+        'light-surface-container': '#EFEEE8',
+        'light-surface-container-high': '#EAE8E3',
+        'light-surface-container-highest': '#E4E2DD',
+        'light-on-surface': '#1B1C19',
+        'light-surface-variant': '#E1E4D7',
+        'light-on-surface-variant': '#45483F',
+        'light-outline': '#75786E',
+        'light-outline-variant': '#C5C8BB',
+        'light-inverse-surface': '#30312D',
+        'light-inverse-on-surface': '#F2F1EB',
+        'light-inverse-primary': '#BACDA1',
+        'dark-primary': '#BACDA1',
+        'dark-on-primary': '#263515',
+        'dark-primary-container': '#5A6B46',
+        'dark-on-primary-container': '#D7EBBD',
+        'dark-secondary': '#C2C9B4',
+        'dark-on-secondary': '#2C3324',
+        'dark-secondary-container': '#454B3B',
+        'dark-on-secondary-container': '#B4BBA6',
+        'dark-tertiary': '#E7BAD4',
+        'dark-on-tertiary': '#45263B',
+        'dark-tertiary-container': '#7F5A71',
+        'dark-on-tertiary-container': '#FFD9EE',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#131411',
+        'dark-on-background': '#E4E2DD',
+        'dark-surface': '#131411',
+        'dark-surface-dim': '#131411',
+        'dark-surface-bright': '#393936',
+        'dark-surface-container-lowest': '#0E0F0C',
+        'dark-surface-container-low': '#1B1C19',
+        'dark-surface-container': '#1F201D',
+        'dark-surface-container-high': '#2A2A27',
+        'dark-surface-container-highest': '#343532',
+        'dark-on-surface': '#E4E2DD',
+        'dark-surface-variant': '#45483F',
+        'dark-on-surface-variant': '#C5C8BB',
+        'dark-outline': '#8F9287',
+        'dark-outline-variant': '#45483F',
+        'dark-inverse-surface': '#E4E2DD',
+        'dark-inverse-on-surface': '#30312D',
+        'dark-inverse-primary': '#53643F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Playfair"', 'sans-serif'],
+        'headline': ['"Poppins"', 'sans-serif'],
+        'title': ['"Poppins"', 'sans-serif'],
+        'body': ['"Poppins"', 'sans-serif'],
+        'label': ['"Poppins"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair:ital,wght@0,600;0,700;1,600&amp;family=Poppins:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body">
+  <div class="w-full min-h-[884px] bg-light-surface flex flex-col justify-between" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <!-- Top Sky Hero: Exact Lunea Logo, Wordmark & Cat Illustration -->
+    <main class="flex-1 flex flex-col">
+      <h1 class="sr-only font-display text-display-lg-mobile" data-design-text-token="display-lg-mobile">Lunea — You Don&#39;t Have to be OK.</h1>
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrAHK-2lUgdUznNaY7HG9mVcZ7JKR_z0xKFPeWNq0TsVOYQilms0TtwZGxV00pfMNuQ7uLodp086NpghliIzYEAXCSS1PCZlVvSmELFLSX-cB0acMqcheh_oSl69w13o_V1XqugTZMECaDf4rgbS_d46XVGeJtLESo5nJJDJbK68kgumojqw0QeI3qH17otqHAMqVGT0_EGV2juKm_kwc7nfrAadfuIUzN7HyEd_o94nBZPyfPTU" alt="Lunea — You Don&#39;t Have to be OK. Ilustrasi logo hati, langit kotak-kotak pastel berawan, dan kucing persia krem di atas selimut rajut" class="w-full flex-1 object-cover">
+    </main>
+
+    <!-- Warm Cream Bottom Auth Panel -->
+    <footer class="-mt-6 relative z-10 bg-light-surface rounded-t-xl border-t border-light-outline-variant px-gutter-lg pt-gutter-lg pb-gutter-xl flex flex-col gap-gutter-md shadow-sm">
+      <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface text-center text-pretty max-w-xs mx-auto">
+        Selamat datang di Lunea. Tempat aman untuk bercerita, berbagi, dan menemukan ketenangan bersama.
+      </p>
+
+      <!-- COMPONENT: button-primary -->
+      <a href="../daftar-akun/DaftarAkun.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container transition-colors duration-state-change ease-state-change">
+        <span data-design-text-token="label-lg" class="font-label text-label-lg">Daftar dengan Username</span>
+      </a>
+
+      <!-- COMPONENT: button-secondary -->
+      <a href="../login/Login.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant shadow-sm hover:bg-light-surface-container-low transition-colors duration-state-change ease-state-change">
+        <span data-design-text-token="label-lg" class="font-label text-label-lg">Login</span>
+      </a>
+    </footer>
+  </div>
+
+
+</body></html>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { getKaraokeImage, LUNEA_IMAGES } from '../data/luneaAssets';
 import { AvatarBadge } from '../components/AvatarBadge';
+import { LuneaBrand } from '../components/LuneaBrand';
 import {
   PlaylistSearchFilterBar,
   filterPlaylists,
@@ -15,6 +16,9 @@ interface ProfilScreenProps {
   user: UserProfile;
   diaries: DiaryEntry[];
   playlists: KaraokePlaylist[];
+  bookmarkedPostsCount: number;
+  myPetsCount: number;
+  petshopOrdersCount: number;
   isDark: boolean;
   onToggleTheme: () => void;
   onNavigate: (screen: ScreenId) => void;
@@ -54,6 +58,9 @@ export function ProfilScreen({
   user,
   diaries,
   playlists,
+  bookmarkedPostsCount,
+  myPetsCount,
+  petshopOrdersCount,
   isDark,
   onToggleTheme,
   onNavigate,
@@ -310,6 +317,24 @@ export function ProfilScreen({
               </span>
             </button>
           ))}
+
+          <button
+            type="button"
+            onClick={() => onNavigate('petshop')}
+            className="w-full flex items-center justify-between px-gutter-lg py-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors min-h-[56px]"
+          >
+            <div className="flex items-center gap-gutter-md">
+              <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                storefront
+              </span>
+              <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                Petshop Lunea
+              </span>
+            </div>
+            <span className="material-symbols-outlined text-title-lg text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">
+              chevron_right
+            </span>
+          </button>
 
           <button
             type="button"
@@ -660,6 +685,18 @@ export function ProfilScreen({
                   <span className="font-body text-body-md">Catatan Diary Tersimpan</span>
                   <span className="font-label text-label-lg tabular-nums">{diaries.length} Catatan</span>
                 </div>
+                <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md flex items-center justify-between">
+                  <span className="font-body text-body-md">Curhatan Tersimpan</span>
+                  <span className="font-label text-label-lg tabular-nums">{bookmarkedPostsCount} Postingan</span>
+                </div>
+                <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md flex items-center justify-between">
+                  <span className="font-body text-body-md">Tawaran Adopsi Hewan</span>
+                  <span className="font-label text-label-lg tabular-nums">{myPetsCount} Hewan</span>
+                </div>
+                <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md flex items-center justify-between">
+                  <span className="font-body text-body-md">Pesanan Petshop</span>
+                  <span className="font-label text-label-lg tabular-nums">{petshopOrdersCount} Pesanan</span>
+                </div>
               </div>
             )}
 
@@ -923,9 +960,12 @@ export function ProfilScreen({
             )}
 
             {activeSheet === 'about' && (
-              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Lunea adalah ruang aman untuk refleksi, dukungan komunitas, terapi suara karaoke &amp; podcast, serta adopsi hewan penuh kasih. You Don&apos;t Have to be OK.
-              </p>
+              <div className="flex flex-col items-center gap-gutter-md text-center">
+                <LuneaBrand variant="crest" />
+                <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Lunea adalah ruang aman untuk refleksi, dukungan komunitas, terapi suara karaoke &amp; podcast, serta adopsi hewan penuh kasih. You Don&apos;t Have to be OK.
+                </p>
+              </div>
             )}
           </div>
         </div>

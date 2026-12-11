@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { ResilientImage } from '../components/ResilientImage';
 import {
   ADMIN_USER_LIST,
   PET_CATEGORY_OPTIONS,
   PETSHOP_CATEGORY_OPTIONS,
   formatRupiah,
+  getPetCategory,
+  getPetImage,
   getPetshopProductImage,
 } from '../data/luneaAssets';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
@@ -39,8 +42,33 @@ interface AdminScreenProps {
   analyticsLoading: boolean;
   onRefreshAnalytics: () => Promise<void>;
   onNavigate: (screen: ScreenId) => void;
-  onAddPet: (data: { name: string; feeLabel: string; status: PetListing['status']; location: string }) => Promise<void>;
-  onUpdatePet: (petId: string, data: { name: string; feeLabel: string; status: PetListing['status'] }) => Promise<void>;
+  onAddPet: (data: {
+    name: string;
+    category: PetCategory;
+    gender: 'male' | 'female';
+    meta: string;
+    location: string;
+    feeLabel: string;
+    description: string;
+    status: PetListing['status'];
+    imageKey: PetListing['imageKey'];
+    imageDataUrl?: string;
+  }) => Promise<void>;
+  onUpdatePet: (
+    petId: string,
+    data: {
+      name: string;
+      category: PetCategory;
+      gender: 'male' | 'female';
+      meta: string;
+      location: string;
+      feeLabel: string;
+      description: string;
+      status: PetListing['status'];
+      imageKey: PetListing['imageKey'];
+      imageDataUrl?: string;
+    }
+  ) => Promise<void>;
   onDeletePet: (petId: string) => Promise<void>;
   onUpdateAdoptionStatus: (petId: string, requestId: string, status: AdoptionRequest['status']) => Promise<void>;
   onSaveSettings: (settings: AdoptionSettings) => Promise<void>;
@@ -65,6 +93,12 @@ const ORDER_STATUS_OPTIONS: PetshopOrderStatus[] = [
 function getDefaultProductImageKey(category: PetshopProductCategory): PetshopProductImageKey {
   return (
     PETSHOP_CATEGORY_OPTIONS.find((opt) => opt.id === category)?.defaultImageKey || 'food'
+  );
+}
+
+function getDefaultPetImageKey(category: PetCategory): PetListing['imageKey'] {
+  return (
+    PET_CATEGORY_OPTIONS.find((opt) => opt.id === category)?.defaultImageKey || 'cat'
   );
 }
 
@@ -104,13 +138,30 @@ export function AdminScreen({
 
   const [editingPet, setEditingPet] = useState<PetListing | null>(null);
   const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState<PetCategory>('Kucing');
+  const [editGender, setEditGender] = useState<'male' | 'female'>('male');
+  const [editMeta, setEditMeta] = useState('');
+  const [editLocation, setEditLocation] = useState('');
   const [editFee, setEditFee] = useState('');
+  const [editDescription, setEditDescription] = useState('');
   const [editStatus, setEditStatus] = useState<PetListing['status']>('Tersedia');
+  const [editImageDataUrl, setEditImageDataUrl] = useState<string | undefined>(undefined);
+  const [editPetImageError, setEditPetImageError] = useState<string | null>(null);
+  const [editPetUploadingImage, setEditPetUploadingImage] = useState(false);
+  const editPetFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [newPetName, setNewPetName] = useState('');
+  const [newPetCategory, setNewPetCategory] = useState<PetCategory>('Kucing');
+  const [newPetGender, setNewPetGender] = useState<'male' | 'female'>('male');
+  const [newPetMeta, setNewPetMeta] = useState('Persia · 3 bulan · Sehat');
   const [newPetFee, setNewPetFee] = useState('Rp200.000');
   const [newPetLocation, setNewPetLocation] = useState('Jakarta');
+  const [newPetDescription, setNewPetDescription] = useState('');
+  const [newPetImageDataUrl, setNewPetImageDataUrl] = useState<string | undefined>(undefined);
+  const [newPetImageError, setNewPetImageError] = useState<string | null>(null);
+  const [newPetUploadingImage, setNewPetUploadingImage] = useState(false);
+  const newPetFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Petshop store settings state
   const [shopStoreName, setShopStoreName] = useState(petshopSettings.storeName);
@@ -172,16 +223,65 @@ export function AdminScreen({
   const handleOpenEdit = (pet: PetListing) => {
     setEditingPet(pet);
     setEditName(pet.name);
+    setEditCategory(getPetCategory(pet));
+    setEditGender(pet.gender);
+    setEditMeta(pet.meta);
+    setEditLocation(pet.location);
     setEditFee(pet.feeLabel);
+    setEditDescription(pet.description);
     setEditStatus(pet.status);
+    setEditImageDataUrl(pet.imageDataUrl);
+    setEditPetImageError(null);
+  };
+
+  const handleEditPetFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setEditPetImageError(null);
+    setEditPetUploadingImage(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setEditImageDataUrl(compressed);
+    } catch (err) {
+      setEditPetImageError(err instanceof Error ? err.message : 'Gagal memproses foto hewan.');
+    } finally {
+      setEditPetUploadingImage(false);
+      if (editPetFileInputRef.current) editPetFileInputRef.current.value = '';
+    }
+  };
+
+  const handleNewPetFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setNewPetImageError(null);
+    setNewPetUploadingImage(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setNewPetImageDataUrl(compressed);
+    } catch (err) {
+      setNewPetImageError(err instanceof Error ? err.message : 'Gagal memproses foto hewan.');
+    } finally {
+      setNewPetUploadingImage(false);
+      if (newPetFileInputRef.current) newPetFileInputRef.current.value = '';
+    }
   };
 
   const handleSaveEdit = async () => {
     if (!editingPet) return;
+    const prevCategory = getPetCategory(editingPet);
+    const nextImageKey =
+      editCategory !== prevCategory ? getDefaultPetImageKey(editCategory) : editingPet.imageKey;
     await onUpdatePet(editingPet.id, {
       name: editName.trim() || editingPet.name,
+      category: editCategory,
+      gender: editGender,
+      meta: editMeta.trim() || `${editCategory} · Sehat`,
+      location: editLocation.trim() || editingPet.location,
       feeLabel: editFee.trim() || editingPet.feeLabel,
+      description: editDescription.trim() || editingPet.description,
       status: editStatus,
+      imageKey: nextImageKey,
+      imageDataUrl: editImageDataUrl || '',
     });
     setEditingPet(null);
   };
@@ -189,11 +289,26 @@ export function AdminScreen({
   const handleCreatePet = async () => {
     await onAddPet({
       name: newPetName.trim() || 'Mochi',
-      feeLabel: newPetFee.trim() || 'Rp200.000',
-      status: 'Tersedia',
+      category: newPetCategory,
+      gender: newPetGender,
+      meta: newPetMeta.trim() || `${newPetCategory} · Sehat & Terawat`,
       location: newPetLocation.trim() || 'Jakarta',
+      feeLabel: newPetFee.trim() || 'Rp200.000',
+      description:
+        newPetDescription.trim() || 'Siap menyambut keluarga baru yang penuh kasih sayang.',
+      status: 'Tersedia',
+      imageKey: getDefaultPetImageKey(newPetCategory),
+      imageDataUrl: newPetImageDataUrl,
     });
     setNewPetName('');
+    setNewPetCategory('Kucing');
+    setNewPetGender('male');
+    setNewPetMeta('Persia · 3 bulan · Sehat');
+    setNewPetFee('Rp200.000');
+    setNewPetLocation('Jakarta');
+    setNewPetDescription('');
+    setNewPetImageDataUrl(undefined);
+    setNewPetImageError(null);
     setShowAddModal(false);
   };
 
@@ -377,9 +492,13 @@ export function AdminScreen({
                 onClick={() => void onRefreshAnalytics()}
                 className="min-h-[38px] inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md disabled:opacity-60"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  refresh
-                </span>
+                {analyticsLoading ? (
+                  <NeonHeartLoader size="xs" />
+                ) : (
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    refresh
+                  </span>
+                )}
                 {analyticsLoading ? 'Memuat...' : 'Perbarui Data'}
               </button>
             </div>
@@ -598,7 +717,20 @@ export function AdminScreen({
                     {pets.map((pet) => (
                       <tr key={pet.id}>
                         <td className="py-gutter-sm pr-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
-                          {pet.name}
+                          <div className="flex items-center gap-gutter-sm">
+                            <ResilientImage
+                              src={pet.imageDataUrl || getPetImage(pet.imageKey)}
+                              alt={pet.name}
+                              fallbackIcon="pets"
+                              className="w-10 h-10 rounded-md object-cover shrink-0 border border-light-outline-variant dark:border-dark-outline-variant"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-title text-body-md truncate">{pet.name}</p>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                {getPetCategory(pet)} · {pet.location}
+                              </p>
+                            </div>
+                          </div>
                         </td>
                         <td className="py-gutter-sm px-gutter-xs">
                           <span
@@ -1132,30 +1264,116 @@ export function AdminScreen({
       {/* Edit Pet Modal */}
       {editingPet && (
         <div className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true">
-          <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between">
               <h2 className="font-headline text-title-lg">Edit {editingPet.name}</h2>
-              <button type="button" aria-label="Tutup" onClick={() => setEditingPet(null)} className="w-8 h-8 rounded-full bg-light-surface-container-low flex items-center justify-center">
+              <button type="button" aria-label="Tutup" onClick={() => setEditingPet(null)} className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center">
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
               </button>
             </div>
+
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md">Foto Hewan</span>
+              <ResilientImage
+                src={
+                  editImageDataUrl ||
+                  getPetImage(
+                    editCategory !== getPetCategory(editingPet)
+                      ? getDefaultPetImageKey(editCategory)
+                      : editingPet.imageKey
+                  )
+                }
+                alt={`Pratinjau ${editName || editingPet.name}`}
+                fallbackIcon="pets"
+                className="w-full h-40 rounded-lg object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+              />
+              <div className="flex flex-wrap items-center gap-gutter-xs pt-1">
+                <input
+                  ref={editPetFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleEditPetFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={editPetUploadingImage}
+                  onClick={() => editPetFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md min-h-[38px]"
+                >
+                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">add_photo_alternate</span>
+                  <span>{editPetUploadingImage ? 'Mengompres...' : editImageDataUrl ? 'Ganti Foto' : 'Upload Foto'}</span>
+                </button>
+                {editImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setEditImageDataUrl(undefined)}
+                    className="px-gutter-sm py-1.5 rounded-full text-light-error font-label text-label-md min-h-[38px]"
+                  >
+                    Pakai Foto Default
+                  </button>
+                )}
+              </div>
+              {editPetImageError && (
+                <p className="font-body text-body-sm text-light-error">{editPetImageError}</p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Nama</span>
+                <input type="text" value={editName} onChange={(e) => setEditName(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Kategori Hewan</span>
+                <select value={editCategory} onChange={(e) => setEditCategory(e.target.value as PetCategory)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md">
+                  {PET_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>{opt.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Jenis Kelamin</span>
+                <select value={editGender} onChange={(e) => setEditGender(e.target.value as 'male' | 'female')} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md">
+                  <option value="male">Jantan</option>
+                  <option value="female">Betina</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Status</span>
+                <select value={editStatus} onChange={(e) => setEditStatus(e.target.value as PetListing['status'])} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md">
+                  <option value="Tersedia">Tersedia</option>
+                  <option value="Proses">Proses</option>
+                  <option value="Diadopsi">Diadopsi</option>
+                </select>
+              </label>
+            </div>
+
             <label className="flex flex-col gap-1">
-              <span className="font-label text-label-md">Nama</span>
-              <input type="text" value={editName} onChange={(e) => setEditName(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md" />
+              <span className="font-label text-label-md">Ras · Umur · Kondisi</span>
+              <input type="text" value={editMeta} onChange={(e) => setEditMeta(e.target.value)} placeholder="Contoh: Persia · 4 bulan · Vaksin Lengkap" className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
             </label>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Lokasi</span>
+                <input type="text" value={editLocation} onChange={(e) => setEditLocation(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Biaya Mahar</span>
+                <input type="text" value={editFee} onChange={(e) => setEditFee(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+            </div>
+
             <label className="flex flex-col gap-1">
-              <span className="font-label text-label-md">Biaya Mahar</span>
-              <input type="text" value={editFee} onChange={(e) => setEditFee(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md" />
+              <span className="font-label text-label-md">Deskripsi &amp; Kebiasaan</span>
+              <textarea rows={2} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-md">Status</span>
-              <select value={editStatus} onChange={(e) => setEditStatus(e.target.value as PetListing['status'])} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md">
-                <option value="Tersedia">Tersedia</option>
-                <option value="Proses">Proses</option>
-                <option value="Diadopsi">Diadopsi</option>
-              </select>
-            </label>
-            <button type="button" onClick={() => void handleSaveEdit()} className="w-full min-h-[44px] py-2 rounded-full bg-light-primary text-light-on-primary font-label text-label-lg">
+
+            <button type="button" disabled={editPetUploadingImage} onClick={() => void handleSaveEdit()} className="w-full min-h-[44px] py-2 rounded-full bg-light-primary text-light-on-primary font-label text-label-lg disabled:opacity-60">
               Simpan Perubahan
             </button>
           </div>
@@ -1165,26 +1383,100 @@ export function AdminScreen({
       {/* Add Pet Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true">
-          <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between">
               <h2 className="font-headline text-title-lg">Tambah Hewan</h2>
-              <button type="button" aria-label="Tutup" onClick={() => setShowAddModal(false)} className="w-8 h-8 rounded-full bg-light-surface-container-low flex items-center justify-center">
+              <button type="button" aria-label="Tutup" onClick={() => setShowAddModal(false)} className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center">
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
               </button>
             </div>
+
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md">Foto Hewan</span>
+              <ResilientImage
+                src={newPetImageDataUrl || getPetImage(getDefaultPetImageKey(newPetCategory))}
+                alt="Pratinjau foto hewan baru"
+                fallbackIcon="pets"
+                className="w-full h-40 rounded-lg object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+              />
+              <div className="flex flex-wrap items-center gap-gutter-xs pt-1">
+                <input
+                  ref={newPetFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleNewPetFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={newPetUploadingImage}
+                  onClick={() => newPetFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md min-h-[38px]"
+                >
+                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">add_photo_alternate</span>
+                  <span>{newPetUploadingImage ? 'Mengompres...' : newPetImageDataUrl ? 'Ganti Foto' : 'Upload Foto'}</span>
+                </button>
+                {newPetImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setNewPetImageDataUrl(undefined)}
+                    className="px-gutter-sm py-1.5 rounded-full text-light-error font-label text-label-md min-h-[38px]"
+                  >
+                    Hapus Foto
+                  </button>
+                )}
+              </div>
+              {newPetImageError && (
+                <p className="font-body text-body-sm text-light-error">{newPetImageError}</p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Nama Hewan</span>
+                <input type="text" value={newPetName} onChange={(e) => setNewPetName(e.target.value)} placeholder="Contoh: Mochi" className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Kategori Hewan</span>
+                <select value={newPetCategory} onChange={(e) => setNewPetCategory(e.target.value as PetCategory)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md">
+                  {PET_CATEGORY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>{opt.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Jenis Kelamin</span>
+                <select value={newPetGender} onChange={(e) => setNewPetGender(e.target.value as 'male' | 'female')} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md">
+                  <option value="male">Jantan</option>
+                  <option value="female">Betina</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Lokasi</span>
+                <input type="text" value={newPetLocation} onChange={(e) => setNewPetLocation(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Ras · Umur · Kondisi</span>
+                <input type="text" value={newPetMeta} onChange={(e) => setNewPetMeta(e.target.value)} placeholder="Contoh: Persia · 3 bulan · Sehat" className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md">Biaya Mahar</span>
+                <input type="text" value={newPetFee} onChange={(e) => setNewPetFee(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
+              </label>
+            </div>
+
             <label className="flex flex-col gap-1">
-              <span className="font-label text-label-md">Nama Hewan</span>
-              <input type="text" value={newPetName} onChange={(e) => setNewPetName(e.target.value)} placeholder="Contoh: Mochi" className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md" />
+              <span className="font-label text-label-md">Deskripsi &amp; Kebiasaan</span>
+              <textarea rows={2} value={newPetDescription} onChange={(e) => setNewPetDescription(e.target.value)} placeholder="Ceritakan karakter dan kebutuhan hewan..." className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md" />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-md">Lokasi</span>
-              <input type="text" value={newPetLocation} onChange={(e) => setNewPetLocation(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md" />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-md">Biaya Mahar</span>
-              <input type="text" value={newPetFee} onChange={(e) => setNewPetFee(e.target.value)} className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant px-3 py-2 text-body-md" />
-            </label>
-            <button type="button" onClick={() => void handleCreatePet()} className="w-full min-h-[44px] py-2 rounded-full bg-light-primary text-light-on-primary font-label text-label-lg">
+
+            <button type="button" disabled={newPetUploadingImage} onClick={() => void handleCreatePet()} className="w-full min-h-[44px] py-2 rounded-full bg-light-primary text-light-on-primary font-label text-label-lg disabled:opacity-60">
               Tambahkan Hewan
             </button>
           </div>

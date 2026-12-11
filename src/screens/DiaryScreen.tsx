@@ -98,6 +98,7 @@ export function DiaryScreen({
   const [imageUploading, setImageUploading] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [confirmDeleteDiaryId, setConfirmDeleteDiaryId] = useState<string | null>(null);
+  const [previewPhoto, setPreviewPhoto] = useState<{ src: string; title: string } | null>(null);
 
   // Voice transcription (live streaming & uploaded audio)
   const [isLiveDictating, setIsLiveDictating] = useState(false);
@@ -133,6 +134,17 @@ export function DiaryScreen({
       stopLiveDictation();
     };
   }, [stopLiveDictation]);
+
+  useEffect(() => {
+    if (!previewPhoto) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewPhoto(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewPhoto]);
 
   const startLiveDictation = async () => {
     stopLiveDictation();
@@ -1100,14 +1112,29 @@ export function DiaryScreen({
             ) : (
               <>
                 {(selectedEntry.imageDataUrl || getDiaryImage(selectedEntry.imageKey)) && (
-                  <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhoto({
+                        src: (selectedEntry.imageDataUrl || getDiaryImage(selectedEntry.imageKey))!,
+                        title: selectedEntry.title,
+                      })
+                    }
+                    aria-label={`Lihat foto ${selectedEntry.title} ke layar penuh`}
+                    className="relative w-full rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant cursor-zoom-in group block text-left"
+                  >
                     <ResilientImage
                       src={(selectedEntry.imageDataUrl || getDiaryImage(selectedEntry.imageKey))!}
                       alt={selectedEntry.title}
                       fallbackIcon="image"
-                      className="w-full max-h-60 object-cover"
+                      className="w-full max-h-60 object-cover group-hover:scale-[1.01] transition-transform duration-300"
                     />
-                  </div>
+                    <span className="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center backdrop-blur-xs">
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        fullscreen
+                      </span>
+                    </span>
+                  </button>
                 )}
 
                 <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
@@ -1212,6 +1239,43 @@ export function DiaryScreen({
                 )}
               </>
             )}
+          </div>
+        </div>
+      )}
+      {/* Fullscreen Diary Photo Lightbox */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau foto diary layar penuh"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between gap-4 pb-3">
+            <p className="font-title text-title-md text-white truncate">
+              {previewPhoto.title}
+            </p>
+            <button
+              type="button"
+              aria-label="Tutup pratinjau layar penuh"
+              onClick={() => setPreviewPhoto(null)}
+              className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors shrink-0"
+            >
+              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </div>
+          <div
+            className="w-full max-w-4xl max-h-[82vh] flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ResilientImage
+              src={previewPhoto.src}
+              alt={previewPhoto.title}
+              fallbackIcon="image"
+              className="max-w-full max-h-[80vh] w-auto h-auto rounded-lg object-contain shadow-2xl"
+            />
           </div>
         </div>
       )}

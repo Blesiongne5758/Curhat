@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -97,7 +98,7 @@ export async function ensureUserProfileInFirestore(
   email: string | null,
   overrides?: Partial<Pick<UserProfile, 'username' | 'displayName' | 'bio' | 'avatarId'>>
 ): Promise<UserProfile> {
-  if (!auth.currentUser || !isValidDocId(uid)) {
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) {
     throw new Error('User belum terautentikasi.');
   }
 
@@ -109,18 +110,16 @@ export async function ensureUserProfileInFirestore(
   );
 
   try {
-    const snap = await getDoc(ref);
+    const [snap, privSnap] = await Promise.all([
+      getDoc(ref),
+      getDoc(privateRef).catch(() => null),
+    ]);
     let notifDaily = true;
     let notifCommunity = true;
-    try {
-      const privSnap = await getDoc(privateRef);
-      if (privSnap.exists()) {
-        const priv = privSnap.data();
-        notifDaily = priv.notificationsEnabled !== false;
-        notifCommunity = priv.communityNotificationsEnabled !== false;
-      }
-    } catch {
-      // Ignore optional private read issues
+    if (privSnap && privSnap.exists()) {
+      const priv = privSnap.data();
+      notifDaily = priv.notificationsEnabled !== false;
+      notifCommunity = priv.communityNotificationsEnabled !== false;
     }
 
     if (snap.exists()) {
@@ -250,7 +249,7 @@ export async function updateUserProfileInFirestore(
     >
   >
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(uid)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return;
   const path = `users/${uid}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -274,7 +273,7 @@ export async function updateUserPresenceInFirestore(
   isOnline: boolean,
   currentScreen: string
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(uid)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return;
   try {
     await updateDoc(doc(db, 'users', uid), {
       isOnline: Boolean(isOnline),
@@ -292,7 +291,7 @@ export async function updateUserNotificationPrefsInFirestore(
   notificationsEnabled: boolean,
   communityNotificationsEnabled: boolean
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(uid)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return;
   const path = `users/${uid}/private/info`;
   try {
     await setDoc(
@@ -312,7 +311,7 @@ export async function updateUserNotificationPrefsInFirestore(
 }
 
 export async function loadAdminUsersFromFirestore(): Promise<AdminUserEntry[]> {
-  if (!auth.currentUser) return [];
+  if (!db || !auth?.currentUser) return [];
   const path = 'users';
   try {
     const snap = await getDocs(query(collection(db, 'users'), limit(30)));
@@ -350,7 +349,7 @@ export async function loadAdminUsersFromFirestore(): Promise<AdminUserEntry[]> {
 // ---------------------------------------------------------------------------
 
 export async function loadEloraMessagesFromFirestore(uid: string): Promise<EloraMessage[]> {
-  if (!auth.currentUser || !isValidDocId(uid)) return [];
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return [];
   const path = `users/${uid}/eloraMessages`;
   try {
     const snap = await getDocs(
@@ -376,7 +375,7 @@ export async function saveEloraMessageInFirestore(
   text: string,
   timeLabel: string
 ): Promise<string> {
-  if (!auth.currentUser || !isValidDocId(uid)) return `elora-local-${Date.now()}`;
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return `elora-local-${Date.now()}`;
   const path = `users/${uid}/eloraMessages`;
   try {
     const ref = await addDoc(collection(db, 'users', uid, 'eloraMessages'), {
@@ -397,7 +396,7 @@ export async function saveEloraMessageInFirestore(
 // ---------------------------------------------------------------------------
 
 export async function loadUserAndPublicDiariesFromFirestore(uid: string): Promise<DiaryEntry[]> {
-  if (!auth.currentUser) return [];
+  if (!db || !auth?.currentUser) return [];
   const path = 'diaries';
   try {
     const [mineSnap, pubSnap] = await Promise.all([
@@ -447,6 +446,7 @@ export async function loadUserAndPublicDiariesFromFirestore(uid: string): Promis
 export async function createDiaryInFirestore(
   entry: Omit<DiaryEntry, 'id' | 'createdAtMs'>
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `diary-local-${Date.now()}`;
   const path = 'diaries';
   try {
     const payload: Record<string, unknown> = {
@@ -491,7 +491,7 @@ export async function updateDiaryInFirestore(
     randomSpotlightStatus?: 'pending' | 'accepted' | 'rejected';
   }
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
   const path = `diaries/${diaryId}`;
   try {
     const payload: Record<string, unknown> = {
@@ -526,7 +526,7 @@ export async function updateDiarySpotlightInFirestore(
     spotlightTarget?: 'tantangan' | 'polling';
   }
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
   const path = `diaries/${diaryId}`;
   try {
     const payload: Record<string, unknown> = {
@@ -544,7 +544,7 @@ export async function updateDiarySpotlightInFirestore(
 }
 
 export async function toggleDiaryFavoriteInFirestore(diaryId: string, isFavorite: boolean): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
   const path = `diaries/${diaryId}`;
   try {
     await updateDoc(doc(db, 'diaries', diaryId), {
@@ -557,7 +557,7 @@ export async function toggleDiaryFavoriteInFirestore(diaryId: string, isFavorite
 }
 
 export async function deleteDiaryInFirestore(diaryId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(diaryId) || isLocalSeedId(diaryId)) return;
   const path = `diaries/${diaryId}`;
   try {
     await deleteDoc(doc(db, 'diaries', diaryId));
@@ -584,7 +584,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
   petshopOrders: PetshopOrder[];
   adminUsers: AdminUserEntry[];
 }> {
-  if (!auth.currentUser) {
+  if (!db || !auth?.currentUser) {
     return {
       posts: [],
       poll: null,
@@ -602,49 +602,43 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
   }
 
   try {
-    const postsSnap = await getDocs(query(collection(db, 'communityPosts'), orderBy('createdAt', 'desc'), limit(20)));
-    const posts: CommunityPost[] = await Promise.all(
-      postsSnap.docs.map(async (d) => {
-        const data = d.data();
-        let comments: PostComment[] = [];
-        try {
-          comments = await loadPostCommentsFromFirestore(d.id);
-        } catch {
-          comments = [];
-        }
-        return {
-          id: d.id,
-          authorId: String(data.authorId),
-          authorLabel: String(data.authorLabel || 'Anonim'),
-          timeLabel: 'Tersimpan',
-          content: String(data.content || ''),
-          mood: isValidMoodId(data.mood) ? data.mood : undefined,
-          imageKey: (data.imageKey as CommunityPost['imageKey']) || 'none',
-          imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
-          likesCount: Number(data.likesCount ?? 0),
-          commentsCount: Number(data.commentsCount ?? comments.length),
-          isChallengeFeatured: Boolean(data.isChallengeFeatured),
-          pointsReward: Number(data.pointsReward ?? 10),
-          allowRandomSpotlight: data.allowRandomSpotlight !== false,
-          randomSpotlightStatus:
-            data.randomSpotlightStatus === 'accepted' || data.randomSpotlightStatus === 'rejected'
-              ? data.randomSpotlightStatus
-              : 'pending',
-          spotlightTarget:
-            data.spotlightTarget === 'tantangan' || data.spotlightTarget === 'polling'
-              ? data.spotlightTarget
-              : undefined,
-          sourceDiaryId: typeof data.sourceDiaryId === 'string' ? data.sourceDiaryId : undefined,
-          comments,
-        };
-      })
-    );
+    const [
+      postsSnap,
+      poll,
+      petsSnap,
+      podcastsSnap,
+      playlists,
+      settingsSnap,
+      shopSnap,
+      shopSettingsSnap,
+      ordersSnap,
+      adminData,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'communityPosts'), orderBy('createdAt', 'desc'), limit(20))),
+      loadCommunityPollFromFirestore(uid).catch(() => null),
+      getDocs(
+        query(collection(db, 'pets'), where('status', 'in', ['Tersedia', 'Proses', 'Diadopsi']), limit(30))
+      ),
+      getDocs(query(collection(db, 'podcasts'), orderBy('createdAt', 'desc'), limit(20))),
+      loadKaraokePlaylistsFromFirestore(uid).catch(() => [] as KaraokePlaylist[]),
+      getDoc(doc(db, 'appSettings', 'adoption')).catch(() => null),
+      getDocs(
+        query(collection(db, 'petshopProducts'), where('status', 'in', ['Tersedia', 'Habis']), limit(40))
+      ).catch(() => null),
+      getDoc(doc(db, 'appSettings', 'petshop')).catch(() => null),
+      getDocs(
+        isAdmin
+          ? query(collection(db, 'petshopOrders'), orderBy('createdAt', 'desc'), limit(30))
+          : query(collection(db, 'petshopOrders'), where('buyerId', '==', uid), limit(20))
+      ).catch(() => null),
+      isAdmin
+        ? Promise.all([
+            getDocs(query(collection(db, 'reports'), limit(30))).catch(() => null),
+            loadAdminUsersFromFirestore().catch(() => [] as AdminUserEntry[]),
+          ])
+        : Promise.resolve<[null, AdminUserEntry[]]>([null, []]),
+    ]);
 
-    const poll = await loadCommunityPollFromFirestore(uid);
-
-    const petsSnap = await getDocs(
-      query(collection(db, 'pets'), where('status', 'in', ['Tersedia', 'Proses', 'Diadopsi']), limit(30))
-    );
     const pets: PetListing[] = petsSnap.docs.map((d) => {
       const data = d.data();
       return {
@@ -664,9 +658,46 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       };
     });
 
-    const adoptionRequests = await loadAdoptionRequestsForPets(pets, uid, isAdmin);
+    const featuredPostDoc =
+      postsSnap.docs.find((d) => Boolean(d.data().isChallengeFeatured)) || postsSnap.docs[0];
 
-    const podcastsSnap = await getDocs(query(collection(db, 'podcasts'), orderBy('createdAt', 'desc'), limit(20)));
+    const [adoptionRequests, featuredComments] = await Promise.all([
+      loadAdoptionRequestsForPets(pets, uid, isAdmin),
+      featuredPostDoc
+        ? loadPostCommentsFromFirestore(featuredPostDoc.id).catch(() => [] as PostComment[])
+        : Promise.resolve([] as PostComment[]),
+    ]);
+
+    const posts: CommunityPost[] = postsSnap.docs.map((d) => {
+      const data = d.data();
+      const comments = featuredPostDoc && d.id === featuredPostDoc.id ? featuredComments : [];
+      return {
+        id: d.id,
+        authorId: String(data.authorId),
+        authorLabel: String(data.authorLabel || 'Anonim'),
+        timeLabel: 'Tersimpan',
+        content: String(data.content || ''),
+        mood: isValidMoodId(data.mood) ? data.mood : undefined,
+        imageKey: (data.imageKey as CommunityPost['imageKey']) || 'none',
+        imageDataUrl: typeof data.imageDataUrl === 'string' && data.imageDataUrl ? data.imageDataUrl : undefined,
+        likesCount: Number(data.likesCount ?? 0),
+        commentsCount: Number(data.commentsCount ?? comments.length),
+        isChallengeFeatured: Boolean(data.isChallengeFeatured),
+        pointsReward: Number(data.pointsReward ?? 10),
+        allowRandomSpotlight: data.allowRandomSpotlight !== false,
+        randomSpotlightStatus:
+          data.randomSpotlightStatus === 'accepted' || data.randomSpotlightStatus === 'rejected'
+            ? data.randomSpotlightStatus
+            : 'pending',
+        spotlightTarget:
+          data.spotlightTarget === 'tantangan' || data.spotlightTarget === 'polling'
+            ? data.spotlightTarget
+            : undefined,
+        sourceDiaryId: typeof data.sourceDiaryId === 'string' ? data.sourceDiaryId : undefined,
+        comments,
+      };
+    });
+
     const podcasts: PodcastBroadcast[] = podcastsSnap.docs.map((d) => {
       const data = d.data();
       return {
@@ -691,125 +722,94 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       };
     });
 
-    const playlists = await loadKaraokePlaylistsFromFirestore(uid);
-
-    let reports: ModerationReport[] = [];
-    let adminUsers: AdminUserEntry[] = [];
-    if (isAdmin) {
-      const [repSnap, usersList] = await Promise.all([
-        getDocs(query(collection(db, 'reports'), limit(30))),
-        loadAdminUsersFromFirestore(),
-      ]);
-      reports = repSnap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          reporterId: String(data.reporterId),
-          targetType: String(data.targetType),
-          reason: String(data.reason),
-          status: (data.status as ModerationReport['status']) || 'Menunggu',
-          createdAtLabel: 'Tersimpan',
-        };
-      });
-      adminUsers = usersList;
-    }
+    const [repSnap, adminUsers] = adminData;
+    const reports: ModerationReport[] = repSnap
+      ? repSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            reporterId: String(data.reporterId),
+            targetType: String(data.targetType),
+            reason: String(data.reason),
+            status: (data.status as ModerationReport['status']) || 'Menunggu',
+            createdAtLabel: 'Tersimpan',
+          };
+        })
+      : [];
 
     let settings: AdoptionSettings | null = null;
-    try {
-      const settingsSnap = await getDoc(doc(db, 'appSettings', 'adoption'));
-      if (settingsSnap.exists()) {
-        const s = settingsSnap.data();
-        settings = {
-          adminFeeLabel: String(s.adminFeeLabel || 'Rp 10.000'),
-          waiveDowry: Boolean(s.waiveDowry),
-        };
-      }
-    } catch {
-      settings = null;
+    if (settingsSnap && settingsSnap.exists()) {
+      const s = settingsSnap.data();
+      settings = {
+        adminFeeLabel: String(s.adminFeeLabel || 'Rp 10.000'),
+        waiveDowry: Boolean(s.waiveDowry),
+      };
     }
 
-    let petshopProducts: PetshopProduct[] = [];
-    try {
-      const shopSnap = await getDocs(
-        query(collection(db, 'petshopProducts'), where('status', 'in', ['Tersedia', 'Habis']), limit(40))
-      );
-      petshopProducts = shopSnap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          name: String(data.name || 'Produk Petshop'),
-          category: (data.category as PetshopProductCategory) || 'Makanan & Camilan',
-          petCategory: (data.petCategory as PetCategory | 'Semua Hewan') || 'Semua Hewan',
-          priceIdr: Number(data.priceIdr ?? 0),
-          stock: Number(data.stock ?? 0),
-          unitLabel: String(data.unitLabel || '1 pcs'),
-          description: String(data.description || ''),
-          status: data.status === 'Habis' ? 'Habis' : 'Tersedia',
-          imageKey: (data.imageKey as PetshopProductImageKey) || 'food',
-          imageDataUrl:
-            typeof data.imageDataUrl === 'string' && data.imageDataUrl
-              ? data.imageDataUrl
-              : undefined,
-          isFeatured: Boolean(data.isFeatured),
-        };
-      });
-    } catch {
-      petshopProducts = [];
-    }
+    const petshopProducts: PetshopProduct[] = shopSnap
+      ? shopSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            name: String(data.name || 'Produk Petshop'),
+            category: (data.category as PetshopProductCategory) || 'Makanan & Camilan',
+            petCategory: (data.petCategory as PetCategory | 'Semua Hewan') || 'Semua Hewan',
+            priceIdr: Number(data.priceIdr ?? 0),
+            stock: Number(data.stock ?? 0),
+            unitLabel: String(data.unitLabel || '1 pcs'),
+            description: String(data.description || ''),
+            status: data.status === 'Habis' ? 'Habis' : 'Tersedia',
+            imageKey: (data.imageKey as PetshopProductImageKey) || 'food',
+            imageDataUrl:
+              typeof data.imageDataUrl === 'string' && data.imageDataUrl
+                ? data.imageDataUrl
+                : undefined,
+            isFeatured: Boolean(data.isFeatured),
+          };
+        })
+      : [];
 
     let petshopSettings: PetshopSettings | null = null;
-    try {
-      const shopSettingsSnap = await getDoc(doc(db, 'appSettings', 'petshop'));
-      if (shopSettingsSnap.exists()) {
-        const ps = shopSettingsSnap.data();
-        petshopSettings = {
-          storeName: String(ps.storeName || 'Lunea Petshop'),
-          isOpen: ps.isOpen !== false,
-          promoBanner: String(ps.promoBanner || ''),
-          shippingFeeIdr: Number(ps.shippingFeeIdr ?? 12000),
-          freeShippingMinIdr: Number(ps.freeShippingMinIdr ?? 150000),
-          handlingFeeIdr: Number(ps.handlingFeeIdr ?? 2000),
-        };
-      }
-    } catch {
-      petshopSettings = null;
+    if (shopSettingsSnap && shopSettingsSnap.exists()) {
+      const ps = shopSettingsSnap.data();
+      petshopSettings = {
+        storeName: String(ps.storeName || 'Lunea Petshop'),
+        isOpen: ps.isOpen !== false,
+        promoBanner: String(ps.promoBanner || ''),
+        shippingFeeIdr: Number(ps.shippingFeeIdr ?? 12000),
+        freeShippingMinIdr: Number(ps.freeShippingMinIdr ?? 150000),
+        handlingFeeIdr: Number(ps.handlingFeeIdr ?? 2000),
+      };
     }
 
-    let petshopOrders: PetshopOrder[] = [];
-    try {
-      const ordersQuery = isAdmin
-        ? query(collection(db, 'petshopOrders'), orderBy('createdAt', 'desc'), limit(30))
-        : query(collection(db, 'petshopOrders'), where('buyerId', '==', uid), limit(20));
-      const ordersSnap = await getDocs(ordersQuery);
-      petshopOrders = ordersSnap.docs.map((d) => {
-        const data = d.data();
-        const createdMs =
-          (data.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ||
-          Date.now();
-        return {
-          id: d.id,
-          buyerId: String(data.buyerId || ''),
-          buyerName: String(data.buyerName || 'Dreamer'),
-          contact: String(data.contact || ''),
-          shippingAddress: String(data.shippingAddress || ''),
-          note: typeof data.note === 'string' && data.note ? data.note : undefined,
-          itemsSummary: String(data.itemsSummary || ''),
-          totalItemsCount: Number(data.totalItemsCount ?? 1),
-          subtotalIdr: Number(data.subtotalIdr ?? 0),
-          shippingFeeIdr: Number(data.shippingFeeIdr ?? 0),
-          handlingFeeIdr: Number(data.handlingFeeIdr ?? 0),
-          totalIdr: Number(data.totalIdr ?? 0),
-          status: (data.status as PetshopOrderStatus) || 'Menunggu',
-          createdAtLabel: new Date(createdMs).toLocaleDateString('id-ID', {
-            day: 'numeric',
-            month: 'short',
-            year: 'numeric',
-          }),
-        };
-      });
-    } catch {
-      petshopOrders = [];
-    }
+    const petshopOrders: PetshopOrder[] = ordersSnap
+      ? ordersSnap.docs.map((d) => {
+          const data = d.data();
+          const createdMs =
+            (data.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ||
+            Date.now();
+          return {
+            id: d.id,
+            buyerId: String(data.buyerId || ''),
+            buyerName: String(data.buyerName || 'Dreamer'),
+            contact: String(data.contact || ''),
+            shippingAddress: String(data.shippingAddress || ''),
+            note: typeof data.note === 'string' && data.note ? data.note : undefined,
+            itemsSummary: String(data.itemsSummary || ''),
+            totalItemsCount: Number(data.totalItemsCount ?? 1),
+            subtotalIdr: Number(data.subtotalIdr ?? 0),
+            shippingFeeIdr: Number(data.shippingFeeIdr ?? 0),
+            handlingFeeIdr: Number(data.handlingFeeIdr ?? 0),
+            totalIdr: Number(data.totalIdr ?? 0),
+            status: (data.status as PetshopOrderStatus) || 'Menunggu',
+            createdAtLabel: new Date(createdMs).toLocaleDateString('id-ID', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            }),
+          };
+        })
+      : [];
 
     return {
       posts,
@@ -846,6 +846,7 @@ export async function createCommunityPostInFirestore(
     sourceDiaryId?: string;
   }
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `post-local-${Date.now()}`;
   const path = 'communityPosts';
   try {
     const payload: Record<string, unknown> = {
@@ -890,7 +891,7 @@ export async function updateCommunityPostSpotlightInFirestore(
     isChallengeFeatured?: boolean;
   }
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
   const path = `communityPosts/${postId}`;
   try {
     const payload: Record<string, unknown> = {
@@ -915,7 +916,7 @@ export async function updateCommunityPostSpotlightInFirestore(
 }
 
 export async function togglePostLikeInFirestore(postId: string, delta: 1 | -1): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
   const path = `communityPosts/${postId}`;
   try {
     await updateDoc(doc(db, 'communityPosts', postId), {
@@ -928,7 +929,7 @@ export async function togglePostLikeInFirestore(postId: string, delta: 1 | -1): 
 }
 
 export async function loadPostCommentsFromFirestore(postId: string): Promise<PostComment[]> {
-  if (!auth.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return [];
+  if (!db || !auth?.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return [];
   const path = `communityPosts/${postId}/comments`;
   try {
     const snap = await getDocs(
@@ -956,7 +957,7 @@ export async function addPostCommentInFirestore(
   authorLabel: string,
   content: string
 ): Promise<string> {
-  if (!auth.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) {
     return `c-local-${Date.now()}`;
   }
   const path = `communityPosts/${postId}/comments`;
@@ -982,7 +983,7 @@ export async function addPostCommentInFirestore(
 }
 
 export async function deleteCommunityPostInFirestore(postId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(postId) || isLocalSeedId(postId)) return;
   const path = `communityPosts/${postId}`;
   try {
     await deleteDoc(doc(db, 'communityPosts', postId));
@@ -992,7 +993,7 @@ export async function deleteCommunityPostInFirestore(postId: string): Promise<vo
 }
 
 export async function loadCommunityPollFromFirestore(uid: string): Promise<CommunityPoll | null> {
-  if (!auth.currentUser) return null;
+  if (!db || !auth?.currentUser) return null;
   const path = 'communityPolls';
   try {
     const snap = await getDocs(query(collection(db, 'communityPolls'), orderBy('updatedAt', 'desc'), limit(1)));
@@ -1039,6 +1040,7 @@ export async function createCommunityPollInFirestore(params: {
   labelB: string;
   labelC: string;
 }): Promise<string> {
+  if (!db || !auth?.currentUser) return `poll-local-${Date.now()}`;
   const path = 'communityPolls';
   try {
     const payload: Record<string, unknown> = {
@@ -1064,7 +1066,7 @@ export async function createCommunityPollInFirestore(params: {
 }
 
 export async function deleteCommunityPollInFirestore(pollId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(pollId) || pollId === 'poll-daily-1' || isLocalSeedId(pollId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(pollId) || pollId === 'poll-daily-1' || isLocalSeedId(pollId)) return;
   const path = `communityPolls/${pollId}`;
   try {
     await deleteDoc(doc(db, 'communityPolls', pollId));
@@ -1078,7 +1080,7 @@ export async function voteCommunityPollInFirestore(
   uid: string,
   optionId: 'a' | 'b' | 'c'
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(pollId) || !isValidDocId(uid)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(pollId) || !isValidDocId(uid)) return;
   const path = `communityPolls/${pollId}`;
   try {
     const pollSnap = await getDoc(doc(db, 'communityPolls', pollId));
@@ -1108,6 +1110,7 @@ export async function voteCommunityPollInFirestore(
 // ---------------------------------------------------------------------------
 
 export async function createPetInFirestore(pet: Omit<PetListing, 'id' | 'isFavorited' | 'isMine'>): Promise<string> {
+  if (!db || !auth?.currentUser) return `pet-local-${Date.now()}`;
   const path = 'pets';
   try {
     const payload: Record<string, unknown> = {
@@ -1138,21 +1141,30 @@ export async function createPetInFirestore(pet: Omit<PetListing, 'id' | 'isFavor
 
 export async function updatePetInFirestore(
   petId: string,
-  updates: Partial<Pick<PetListing, 'name' | 'category' | 'meta' | 'location' | 'feeLabel' | 'description' | 'status' | 'imageDataUrl'>>
+  updates: Partial<
+    Pick<
+      PetListing,
+      'name' | 'category' | 'gender' | 'meta' | 'location' | 'feeLabel' | 'description' | 'status' | 'imageKey' | 'imageDataUrl'
+    >
+  >
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) return;
   const path = `pets/${petId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (updates.name !== undefined) payload.name = updates.name.trim().slice(0, 60);
     if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.gender !== undefined) payload.gender = updates.gender === 'female' ? 'female' : 'male';
     if (updates.meta !== undefined) payload.meta = updates.meta.trim().slice(0, 120);
     if (updates.location !== undefined) payload.location = updates.location.trim().slice(0, 80);
     if (updates.feeLabel !== undefined) payload.feeLabel = updates.feeLabel.trim().slice(0, 40);
     if (updates.description !== undefined) payload.description = updates.description.trim().slice(0, 600);
     if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.imageKey !== undefined) payload.imageKey = updates.imageKey;
     if (updates.imageDataUrl !== undefined) {
-      payload.imageDataUrl = updates.imageDataUrl.slice(0, 300_000);
+      payload.imageDataUrl = updates.imageDataUrl
+        ? updates.imageDataUrl.slice(0, 300_000)
+        : deleteField();
     }
     await updateDoc(doc(db, 'pets', petId), payload);
   } catch (err) {
@@ -1161,7 +1173,7 @@ export async function updatePetInFirestore(
 }
 
 export async function deletePetInFirestore(petId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) return;
   const path = `pets/${petId}`;
   try {
     await deleteDoc(doc(db, 'pets', petId));
@@ -1177,7 +1189,7 @@ export async function submitAdoptionRequestInFirestore(
   applicantName: string,
   contact: string
 ): Promise<string> {
-  if (!auth.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) {
     return `req-local-${Date.now()}`;
   }
   const path = `pets/${petId}/adoptionRequests`;
@@ -1203,31 +1215,37 @@ export async function loadAdoptionRequestsForPets(
   uid: string,
   isAdmin: boolean
 ): Promise<AdoptionRequest[]> {
-  if (!auth.currentUser) return [];
-  const targetPets = isAdmin ? pets.slice(0, 15) : pets.filter((p) => p.ownerId === uid).slice(0, 10);
-  const all: AdoptionRequest[] = [];
-  for (const pet of targetPets) {
-    if (isLocalSeedId(pet.id)) continue;
-    try {
-      const snap = await getDocs(query(collection(db, 'pets', pet.id, 'adoptionRequests'), limit(20)));
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        all.push({
-          id: d.id,
-          petId: String(data.petId),
-          petName: String(data.petName || pet.name),
-          applicantId: String(data.applicantId),
-          applicantName: String(data.applicantName || 'Dreamer'),
-          contact: String(data.contact || ''),
-          status: (data.status as AdoptionRequest['status']) || 'Menunggu',
-          createdAtLabel: 'Baru saja',
+  const firestore = db;
+  if (!firestore || !auth?.currentUser) return [];
+  const targetPets = (isAdmin ? pets.slice(0, 15) : pets.filter((p) => p.ownerId === uid).slice(0, 10)).filter(
+    (p) => !isLocalSeedId(p.id)
+  );
+  if (targetPets.length === 0) return [];
+
+  const perPetResults = await Promise.all(
+    targetPets.map(async (pet) => {
+      try {
+        const snap = await getDocs(query(collection(firestore, 'pets', pet.id, 'adoptionRequests'), limit(20)));
+        return snap.docs.map((d): AdoptionRequest => {
+          const data = d.data();
+          return {
+            id: d.id,
+            petId: String(data.petId),
+            petName: String(data.petName || pet.name),
+            applicantId: String(data.applicantId),
+            applicantName: String(data.applicantName || 'Dreamer'),
+            contact: String(data.contact || ''),
+            status: (data.status as AdoptionRequest['status']) || 'Menunggu',
+            createdAtLabel: 'Baru saja',
+          };
         });
-      });
-    } catch {
-      // Skip pets where current user isn't owner/admin
-    }
-  }
-  return all;
+      } catch {
+        return [] as AdoptionRequest[];
+      }
+    })
+  );
+
+  return perPetResults.flat();
 }
 
 export async function updateAdoptionRequestStatusInFirestore(
@@ -1235,7 +1253,7 @@ export async function updateAdoptionRequestStatusInFirestore(
   requestId: string,
   status: AdoptionRequest['status']
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(petId) || !isValidDocId(requestId) || isLocalSeedId(petId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(petId) || !isValidDocId(requestId) || isLocalSeedId(petId)) return;
   const path = `pets/${petId}/adoptionRequests/${requestId}`;
   try {
     await updateDoc(doc(db, 'pets', petId, 'adoptionRequests', requestId), { status });
@@ -1257,6 +1275,7 @@ export async function updateAdoptionRequestStatusInFirestore(
 export async function createPodcastInFirestore(
   pod: Omit<PodcastBroadcast, 'id' | 'isMine' | 'isReminded'>
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `pod-local-${Date.now()}`;
   const path = 'podcasts';
   try {
     const payload: Record<string, unknown> = {
@@ -1298,7 +1317,7 @@ export async function createPodcastInFirestore(
 }
 
 export async function togglePodcastLiveInFirestore(podcastId: string, isLive: boolean): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
   const path = `podcasts/${podcastId}`;
   try {
     await updateDoc(doc(db, 'podcasts', podcastId), {
@@ -1322,7 +1341,7 @@ export async function updatePodcastSettingsInFirestore(
     linkedPlaylistId?: string;
   }
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
   const path = `podcasts/${podcastId}`;
   try {
     const payload: Record<string, unknown> = {
@@ -1356,7 +1375,7 @@ export async function updatePodcastSettingsInFirestore(
 }
 
 export async function deletePodcastInFirestore(podcastId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) return;
   const path = `podcasts/${podcastId}`;
   try {
     await deleteDoc(doc(db, 'podcasts', podcastId));
@@ -1369,7 +1388,7 @@ export function subscribeToPodcasts(
   uid: string,
   onPodcasts: (items: PodcastBroadcast[]) => void
 ): Unsubscribe {
-  if (!auth.currentUser) {
+  if (!db || !auth?.currentUser) {
     return () => {};
   }
   const path = 'podcasts';
@@ -1412,7 +1431,7 @@ export function subscribeToPodcastMessages(
   podcastId: string,
   onMessages: (msgs: PodcastMessage[]) => void
 ): Unsubscribe {
-  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) {
     return () => {};
   }
   const path = `podcasts/${podcastId}/messages`;
@@ -1441,7 +1460,7 @@ export function subscribeToPodcastMessages(
 }
 
 export async function sendPodcastMessageInFirestore(msg: Omit<PodcastMessage, 'id'>): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(msg.podcastId) || isLocalSeedId(msg.podcastId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(msg.podcastId) || isLocalSeedId(msg.podcastId)) return;
   const path = `podcasts/${msg.podcastId}/messages`;
   try {
     await addDoc(collection(db, 'podcasts', msg.podcastId, 'messages'), {
@@ -1465,7 +1484,7 @@ export function subscribeToPodcastJoinRequests(
   onRequests: (requests: PodcastJoinRequest[]) => void,
   hostIdForRoom?: string
 ): Unsubscribe {
-  if (!auth.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(podcastId) || isLocalSeedId(podcastId)) {
     return () => {};
   }
   const path = `podcasts/${podcastId}/joinRequests`;
@@ -1549,7 +1568,7 @@ export async function submitPodcastJoinRequestInFirestore(params: {
   avatarId: AvatarId;
   note?: string;
 }): Promise<string> {
-  if (!auth.currentUser || !isValidDocId(params.podcastId) || isLocalSeedId(params.podcastId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(params.podcastId) || isLocalSeedId(params.podcastId)) {
     return `pjr-local-${Date.now()}`;
   }
   const path = `podcasts/${params.podcastId}/joinRequests`;
@@ -1580,7 +1599,8 @@ export async function updatePodcastJoinRequestStatusInFirestore(
   status: 'Disetujui' | 'Ditolak' | 'Selesai'
 ): Promise<void> {
   if (
-    !auth.currentUser ||
+    !db ||
+    !auth?.currentUser ||
     !isValidDocId(podcastId) ||
     !isValidDocId(requestId) ||
     isLocalSeedId(podcastId) ||
@@ -1604,7 +1624,8 @@ export async function cancelPodcastJoinRequestInFirestore(
   requestId: string
 ): Promise<void> {
   if (
-    !auth.currentUser ||
+    !db ||
+    !auth?.currentUser ||
     !isValidDocId(podcastId) ||
     !isValidDocId(requestId) ||
     isLocalSeedId(podcastId) ||
@@ -1625,7 +1646,7 @@ export async function cancelPodcastJoinRequestInFirestore(
 // ---------------------------------------------------------------------------
 
 export async function loadKaraokePlaylistsFromFirestore(uid: string): Promise<KaraokePlaylist[]> {
-  if (!auth.currentUser) return [];
+  if (!db || !auth?.currentUser) return [];
   const path = 'karaokePlaylists';
   try {
     const [mineSnap, pubSnap] = await Promise.all([
@@ -1674,6 +1695,7 @@ export async function loadKaraokePlaylistsFromFirestore(uid: string): Promise<Ka
 export async function createKaraokePlaylistInFirestore(
   pl: Omit<KaraokePlaylist, 'id' | 'sampleLyrics' | 'durationSec'>
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `kar-local-${Date.now()}`;
   const path = 'karaokePlaylists';
   try {
     const docPayload: Record<string, unknown> = {
@@ -1703,7 +1725,7 @@ export async function toggleKaraokePlaylistVisibilityInFirestore(
   playlistId: string,
   visibility: 'saya' | 'publik'
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(playlistId) || isLocalSeedId(playlistId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(playlistId) || isLocalSeedId(playlistId)) return;
   const path = `karaokePlaylists/${playlistId}`;
   try {
     await updateDoc(doc(db, 'karaokePlaylists', playlistId), {
@@ -1716,7 +1738,7 @@ export async function toggleKaraokePlaylistVisibilityInFirestore(
 }
 
 export async function deleteKaraokePlaylistInFirestore(playlistId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(playlistId) || isLocalSeedId(playlistId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(playlistId) || isLocalSeedId(playlistId)) return;
   const path = `karaokePlaylists/${playlistId}`;
   try {
     await deleteDoc(doc(db, 'karaokePlaylists', playlistId));
@@ -1732,6 +1754,7 @@ export async function deleteKaraokePlaylistInFirestore(playlistId: string): Prom
 export async function createKaraokeRoomInFirestore(
   room: Omit<KaraokeRoom, 'id' | 'isMine'>
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `kar-room-local-${Date.now()}`;
   const path = 'karaokeRooms';
   try {
     const payload: Record<string, unknown> = {
@@ -1779,7 +1802,7 @@ export async function updateKaraokeRoomSettingsInFirestore(
     >
   >
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) return;
   const path = `karaokeRooms/${roomId}`;
   try {
     const payload: Record<string, unknown> = {
@@ -1822,7 +1845,7 @@ export async function updateKaraokeRoomSettingsInFirestore(
 }
 
 export async function deleteKaraokeRoomInFirestore(roomId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) return;
   const path = `karaokeRooms/${roomId}`;
   try {
     await deleteDoc(doc(db, 'karaokeRooms', roomId));
@@ -1835,7 +1858,7 @@ export function subscribeToKaraokeRooms(
   uid: string,
   onRooms: (rooms: KaraokeRoom[]) => void
 ): Unsubscribe {
-  if (!auth.currentUser) {
+  if (!db || !auth?.currentUser) {
     return () => {};
   }
   const path = 'karaokeRooms';
@@ -1912,7 +1935,7 @@ export function subscribeToKaraokeDuetRequests(
   onRequests: (requests: KaraokeDuetRequest[]) => void,
   hostIdForRoom?: string
 ): Unsubscribe {
-  if (!auth.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(roomId) || isLocalSeedId(roomId)) {
     return () => {};
   }
   const path = `karaokeRooms/${roomId}/duetRequests`;
@@ -1996,7 +2019,7 @@ export async function submitKaraokeDuetRequestInFirestore(params: {
   avatarId: AvatarId;
   note?: string;
 }): Promise<string> {
-  if (!auth.currentUser || !isValidDocId(params.roomId) || isLocalSeedId(params.roomId)) {
+  if (!db || !auth?.currentUser || !isValidDocId(params.roomId) || isLocalSeedId(params.roomId)) {
     return `kdr-${Date.now()}`;
   }
   const path = `karaokeRooms/${params.roomId}/duetRequests`;
@@ -2027,7 +2050,8 @@ export async function updateKaraokeDuetRequestStatusInFirestore(
   status: 'Disetujui' | 'Ditolak' | 'Selesai'
 ): Promise<void> {
   if (
-    !auth.currentUser ||
+    !db ||
+    !auth?.currentUser ||
     !isValidDocId(roomId) ||
     !isValidDocId(requestId) ||
     isLocalSeedId(roomId) ||
@@ -2051,7 +2075,8 @@ export async function cancelKaraokeDuetRequestInFirestore(
   requestId: string
 ): Promise<void> {
   if (
-    !auth.currentUser ||
+    !db ||
+    !auth?.currentUser ||
     !isValidDocId(roomId) ||
     !isValidDocId(requestId) ||
     isLocalSeedId(roomId) ||
@@ -2076,7 +2101,7 @@ export async function createReportInFirestore(
   targetType: string,
   reason: string
 ): Promise<string> {
-  if (!auth.currentUser) return `rep-local-${Date.now()}`;
+  if (!db || !auth?.currentUser) return `rep-local-${Date.now()}`;
   const path = 'reports';
   try {
     const ref = await addDoc(collection(db, 'reports'), {
@@ -2097,7 +2122,7 @@ export async function updateReportStatusInFirestore(
   reportId: string,
   status: ModerationReport['status']
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(reportId) || isLocalSeedId(reportId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(reportId) || isLocalSeedId(reportId)) return;
   const path = `reports/${reportId}`;
   try {
     await updateDoc(doc(db, 'reports', reportId), {
@@ -2110,7 +2135,7 @@ export async function updateReportStatusInFirestore(
 }
 
 export async function saveAdoptionSettingsInFirestore(settings: AdoptionSettings): Promise<void> {
-  if (!auth.currentUser) return;
+  if (!db || !auth?.currentUser) return;
   const path = 'appSettings/adoption';
   try {
     await setDoc(doc(db, 'appSettings', 'adoption'), {
@@ -2130,6 +2155,7 @@ export async function saveAdoptionSettingsInFirestore(settings: AdoptionSettings
 export async function createPetshopProductInFirestore(
   product: Omit<PetshopProduct, 'id'>
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `shop-local-${Date.now()}`;
   const path = 'petshopProducts';
   try {
     const payload: Record<string, unknown> = {
@@ -2160,7 +2186,7 @@ export async function updatePetshopProductInFirestore(
   productId: string,
   updates: Partial<Omit<PetshopProduct, 'id'>>
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(productId) || isLocalSeedId(productId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(productId) || isLocalSeedId(productId)) return;
   const path = `petshopProducts/${productId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -2188,7 +2214,7 @@ export async function updatePetshopProductInFirestore(
 }
 
 export async function deletePetshopProductInFirestore(productId: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(productId) || isLocalSeedId(productId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(productId) || isLocalSeedId(productId)) return;
   const path = `petshopProducts/${productId}`;
   try {
     await deleteDoc(doc(db, 'petshopProducts', productId));
@@ -2198,7 +2224,7 @@ export async function deletePetshopProductInFirestore(productId: string): Promis
 }
 
 export async function savePetshopSettingsInFirestore(settings: PetshopSettings): Promise<void> {
-  if (!auth.currentUser) return;
+  if (!db || !auth?.currentUser) return;
   const path = 'appSettings/petshop';
   try {
     await setDoc(doc(db, 'appSettings', 'petshop'), {
@@ -2218,6 +2244,7 @@ export async function savePetshopSettingsInFirestore(settings: PetshopSettings):
 export async function createPetshopOrderInFirestore(
   order: Omit<PetshopOrder, 'id' | 'createdAtLabel'>
 ): Promise<string> {
+  if (!db || !auth?.currentUser) return `order-local-${Date.now()}`;
   const path = 'petshopOrders';
   try {
     const payload: Record<string, unknown> = {
@@ -2249,7 +2276,7 @@ export async function updatePetshopOrderStatusInFirestore(
   orderId: string,
   status: PetshopOrderStatus
 ): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(orderId) || isLocalSeedId(orderId)) return;
+  if (!db || !auth?.currentUser || !isValidDocId(orderId) || isLocalSeedId(orderId)) return;
   const path = `petshopOrders/${orderId}`;
   try {
     await updateDoc(doc(db, 'petshopOrders', orderId), {
@@ -2266,7 +2293,7 @@ export async function updatePetshopOrderStatusInFirestore(
 // ---------------------------------------------------------------------------
 
 export async function seedStarterDatabaseInFirestore(adminUid: string, adminName: string): Promise<void> {
-  if (!auth.currentUser || !isValidDocId(adminUid)) {
+  if (!db || !auth?.currentUser || !isValidDocId(adminUid)) {
     throw new Error('Silakan masuk sebagai Admin dengan Google terlebih dahulu.');
   }
   const path = 'seedBatch';

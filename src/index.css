@@ -99,6 +99,8 @@
   --spacing-page-margin: 16px;
 
   --font-display: "Playfair", serif;
+  --font-brand-script: "Courgette", "Playfair", cursive;
+  --font-hand: "Caveat", "Poppins", cursive;
   --font-headline: "Poppins", sans-serif;
   --font-title: "Poppins", sans-serif;
   --font-body: "Poppins", sans-serif;
@@ -277,6 +279,68 @@
 .lunea-live-badge-glow {
   animation: lunea-live-badge-glow 1.8s ease-in-out infinite;
   will-change: box-shadow;
+}
+
+@keyframes lunea-neon-trace {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes lunea-neon-trace-offset {
+  0% {
+    stroke-dashoffset: -50;
+  }
+  100% {
+    stroke-dashoffset: -150;
+  }
+}
+
+@keyframes lunea-neon-orbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lunea-neon-heart-beat {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
+}
+
+.lunea-neon-trace {
+  animation: lunea-neon-trace 1.75s linear infinite;
+}
+
+.lunea-neon-trace-offset {
+  animation: lunea-neon-trace-offset 1.75s linear infinite;
+}
+
+.lunea-neon-orbit {
+  animation: lunea-neon-orbit 3.2s linear infinite;
+  will-change: transform;
+}
+
+.lunea-neon-orbit-reverse {
+  animation: lunea-neon-orbit 4.8s linear infinite reverse;
+  will-change: transform;
+}
+
+.lunea-neon-heart-beat {
+  animation: lunea-neon-heart-beat 1.75s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {

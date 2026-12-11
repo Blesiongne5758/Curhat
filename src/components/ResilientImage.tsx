@@ -4,20 +4,34 @@ interface ResilientImageProps {
   src: string;
   alt: string;
   className?: string;
+  fallbackSrc?: string;
   fallbackIcon?: string;
   fallbackLabel?: string;
+  loading?: 'lazy' | 'eager';
+  fetchPriority?: 'high' | 'low' | 'auto';
 }
 
 export function ResilientImage({
   src,
   alt,
   className = '',
+  fallbackSrc,
   fallbackIcon = 'image',
   fallbackLabel,
+  loading = 'lazy',
+  fetchPriority = 'auto',
 }: ResilientImageProps) {
-  const [failed, setFailed] = useState(false);
+  const [failedStage, setFailedStage] = useState<{
+    src: string;
+    usedFallback: boolean;
+  } | null>(null);
 
-  if (failed || !src) {
+  const primaryFailed = failedStage?.src === src;
+  const activeSrc = primaryFailed && fallbackSrc ? fallbackSrc : src;
+  const failed =
+    !activeSrc || (primaryFailed && (!fallbackSrc || failedStage?.usedFallback));
+
+  if (failed) {
     return (
       <div
         role="img"
@@ -38,10 +52,19 @@ export function ResilientImage({
 
   return (
     <img
-      src={src}
+      src={activeSrc}
       alt={alt}
+      loading={loading}
+      decoding="async"
+      fetchPriority={fetchPriority}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (!primaryFailed && fallbackSrc && fallbackSrc !== src) {
+          setFailedStage({ src, usedFallback: false });
+        } else {
+          setFailedStage({ src, usedFallback: true });
+        }
+      }}
       className={className}
     />
   );

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { ResilientImage } from '../components/ResilientImage';
+import { LUNEA_IMAGES } from '../data/luneaAssets';
 import type { AvatarId, ScreenId } from '../types/lunea';
 
 interface RegisterScreenProps {
@@ -275,9 +276,13 @@ export function RegisterScreen({
                 onClick={() => void handleSubmit(true)}
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-sm rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low transition-colors duration-state-change disabled:opacity-60"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  cloud_sync
-                </span>
+                {authLoading ? (
+                  <NeonHeartLoader size="xs" />
+                ) : (
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    cloud_sync
+                  </span>
+                )}
                 <span className="font-label text-label-md">
                   {authLoading ? 'Menyimpan...' : 'Daftar & Sinkron dengan Google'}
                 </span>

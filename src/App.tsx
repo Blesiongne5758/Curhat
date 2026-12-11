@@ -4,9 +4,10 @@
  */
 
 import { onAuthStateChanged } from 'firebase/auth';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { NeonHeartLoader } from './components/NeonHeartLoader';
 import {
   ADMIN_USER_LIST,
   INITIAL_ADOPTION_SETTINGS,
@@ -22,6 +23,7 @@ import {
   INITIAL_POLL,
   INITIAL_POSTS,
   INITIAL_REPORTS,
+  LUNEA_IMAGES,
 } from './data/luneaAssets';
 import {
   auth,
@@ -99,18 +101,41 @@ import {
   verifyLocalAccountPassword,
 } from './lib/localAccounts';
 import { pickRandomSpotlightOffer } from './lib/spotlightGenerator';
-import { AdminScreen } from './screens/AdminScreen';
-import { BerandaScreen } from './screens/BerandaScreen';
-import { DiaryScreen } from './screens/DiaryScreen';
-import { EloraScreen } from './screens/EloraScreen';
-import { KaraokeScreen } from './screens/KaraokeScreen';
-import { PetsScreen } from './screens/PetsScreen';
-import { PetshopScreen } from './screens/PetshopScreen';
-import { PodcastScreen } from './screens/PodcastScreen';
-import { ProfilScreen } from './screens/ProfilScreen';
-import { RegisterScreen } from './screens/RegisterScreen';
-import { TantanganScreen } from './screens/TantanganScreen';
 import { WelcomeScreen } from './screens/WelcomeScreen';
+
+const AdminScreen = lazy(() =>
+  import('./screens/AdminScreen').then((m) => ({ default: m.AdminScreen }))
+);
+const BerandaScreen = lazy(() =>
+  import('./screens/BerandaScreen').then((m) => ({ default: m.BerandaScreen }))
+);
+const DiaryScreen = lazy(() =>
+  import('./screens/DiaryScreen').then((m) => ({ default: m.DiaryScreen }))
+);
+const EloraScreen = lazy(() =>
+  import('./screens/EloraScreen').then((m) => ({ default: m.EloraScreen }))
+);
+const KaraokeScreen = lazy(() =>
+  import('./screens/KaraokeScreen').then((m) => ({ default: m.KaraokeScreen }))
+);
+const PetsScreen = lazy(() =>
+  import('./screens/PetsScreen').then((m) => ({ default: m.PetsScreen }))
+);
+const PetshopScreen = lazy(() =>
+  import('./screens/PetshopScreen').then((m) => ({ default: m.PetshopScreen }))
+);
+const PodcastScreen = lazy(() =>
+  import('./screens/PodcastScreen').then((m) => ({ default: m.PodcastScreen }))
+);
+const ProfilScreen = lazy(() =>
+  import('./screens/ProfilScreen').then((m) => ({ default: m.ProfilScreen }))
+);
+const RegisterScreen = lazy(() =>
+  import('./screens/RegisterScreen').then((m) => ({ default: m.RegisterScreen }))
+);
+const TantanganScreen = lazy(() =>
+  import('./screens/TantanganScreen').then((m) => ({ default: m.TantanganScreen }))
+);
 import type {
   AdminAnalyticsSummary,
   AdminUserEntry,
@@ -247,6 +272,7 @@ export default function App() {
     Boolean(initialSnapshot.isSignedInLocally)
   );
   const [authLoading, setAuthLoading] = useState(false);
+  const [cloudHydrating, setCloudHydrating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [user, setUser] = useState<UserProfile>(() => initialSnapshot.user || DEFAULT_USER);
@@ -347,33 +373,41 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Persist local session snapshot
+  const latestSnapshotRef = useRef<PersistedLocalSnapshot | null>(null);
+
+  // Debounced local session snapshot persistence (prevents main-thread JSON.stringify jank on rapid actions)
   useEffect(() => {
-    try {
-      const snapshot: PersistedLocalSnapshot = {
-        isSignedInLocally,
-        currentScreen,
-        user,
-        diaries,
-        posts,
-        poll,
-        pets,
-        adoptionRequests,
-        podcasts,
-        podcastMessages,
-        playlists,
-        reports,
-        adoptionSettings,
-        petshopProducts,
-        petshopSettings,
-        petshopOrders,
-        notifications,
-        eloraMessages: eloraMessages.slice(-40),
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // Ignore storage errors
-    }
+    const snapshot: PersistedLocalSnapshot = {
+      isSignedInLocally,
+      currentScreen,
+      user,
+      diaries,
+      posts,
+      poll,
+      pets,
+      adoptionRequests,
+      podcasts,
+      podcastMessages,
+      playlists,
+      reports,
+      adoptionSettings,
+      petshopProducts,
+      petshopSettings,
+      petshopOrders,
+      notifications,
+      eloraMessages: eloraMessages.slice(-40),
+    };
+    latestSnapshotRef.current = snapshot;
+
+    const timerId = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore storage errors
+      }
+    }, 650);
+
+    return () => window.clearTimeout(timerId);
   }, [
     isSignedInLocally,
     currentScreen,
@@ -394,6 +428,28 @@ export default function App() {
     notifications,
     eloraMessages,
   ]);
+
+  // Flush latest snapshot synchronously on pagehide & prefetch Beranda chunk during idle time
+  useEffect(() => {
+    const flushSnapshot = () => {
+      if (!latestSnapshotRef.current) return;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(latestSnapshotRef.current));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    window.addEventListener('pagehide', flushSnapshot);
+
+    const idleTimer = window.setTimeout(() => {
+      void import('./screens/BerandaScreen');
+    }, 1200);
+
+    return () => {
+      window.removeEventListener('pagehide', flushSnapshot);
+      window.clearTimeout(idleTimer);
+    };
+  }, []);
 
   const hydrateCloudWorkspace = useCallback(async (uid: string, isAdminUser: boolean) => {
     const [cloudDiaries, cloudElora, communityData] = await Promise.all([
@@ -449,6 +505,7 @@ export default function App() {
 
   // Verify Firestore connection once on startup + listen to Auth readiness gate
   useEffect(() => {
+    if (!auth) return;
     void testConnection();
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -481,13 +538,19 @@ export default function App() {
         };
         setUser(resolvedProfile);
         setIsSignedInLocally(true);
+        setCloudHydrating(true);
 
-        await hydrateCloudWorkspace(firebaseUser.uid, isAdminUser);
+        try {
+          await hydrateCloudWorkspace(firebaseUser.uid, isAdminUser);
+        } finally {
+          setCloudHydrating(false);
+        }
 
         setCurrentScreen((prev) =>
           prev === 'welcome' || prev === 'register' ? 'beranda' : prev
         );
       } catch (err) {
+        setCloudHydrating(false);
         console.error('Auth hydration error:', err);
       }
     });
@@ -544,8 +607,8 @@ export default function App() {
     }
 
     const unsubCloudPodcasts =
-      user.isCloudSynced && auth.currentUser
-        ? subscribeToPodcasts(auth.currentUser.uid, (cloudPods) => {
+      user.isCloudSynced && auth?.currentUser
+        ? subscribeToPodcasts(auth?.currentUser.uid, (cloudPods) => {
             setPodcasts((prev) => mergeById(cloudPods, prev));
           })
         : () => {};
@@ -579,9 +642,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (currentScreen !== 'podcast' || !user.isCloudSynced || !auth.currentUser) return;
+    if (currentScreen !== 'podcast' || !user.isCloudSynced || !auth?.currentUser) return;
 
-    const uid = auth.currentUser.uid;
+    const uid = auth?.currentUser.uid;
     const roomIds = new Set<string>();
     if (activePodcastId) roomIds.add(activePodcastId);
     ownedCloudPodcastIdsKey
@@ -656,8 +719,8 @@ export default function App() {
     }
 
     const unsubCloudRooms =
-      user.isCloudSynced && auth.currentUser
-        ? subscribeToKaraokeRooms(auth.currentUser.uid, (cloudRooms) => {
+      user.isCloudSynced && auth?.currentUser
+        ? subscribeToKaraokeRooms(auth?.currentUser.uid, (cloudRooms) => {
             setKaraokeRooms((prev) => mergeById(cloudRooms, prev));
           })
         : () => {};
@@ -683,9 +746,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (currentScreen !== 'karaoke' || !user.isCloudSynced || !auth.currentUser) return;
+    if (currentScreen !== 'karaoke' || !user.isCloudSynced || !auth?.currentUser) return;
 
-    const uid = auth.currentUser.uid;
+    const uid = auth?.currentUser.uid;
     const roomIds = new Set<string>();
     if (activeKaraokeRoomId) roomIds.add(activeKaraokeRoomId);
     ownedCloudKaraokeRoomIdsKey
@@ -750,39 +813,68 @@ export default function App() {
     return () => window.removeEventListener('pagehide', handlePageHide);
   }, []);
 
-  // Periodic live heartbeat + Firestore online presence
+  const latestPresenceRef = useRef({
+    uid: user.uid,
+    displayName: isSignedInLocally ? user.displayName : 'Tamu Lunea',
+    username: isSignedInLocally ? user.username : 'tamu',
+    screen: currentScreen,
+    isAuthenticated: Boolean(user.isCloudSynced),
+  });
+
+  latestPresenceRef.current = {
+    uid: user.uid,
+    displayName: isSignedInLocally ? user.displayName : 'Tamu Lunea',
+    username: isSignedInLocally ? user.username : 'tamu',
+    screen: currentScreen,
+    isAuthenticated: Boolean(user.isCloudSynced),
+  };
+
+  // Stable periodic live heartbeat every 25s
   useEffect(() => {
     const sendHeartbeat = () => {
+      const p = latestPresenceRef.current;
       void fetch('/api/analytics/heartbeat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           visitorId: visitorIdRef.current,
-          uid: user.uid,
-          displayName: isSignedInLocally ? user.displayName : 'Tamu Lunea',
-          username: isSignedInLocally ? user.username : 'tamu',
-          screen: currentScreen,
-          isAuthenticated: Boolean(user.isCloudSynced),
+          ...p,
         }),
       }).catch(() => {});
     };
 
     sendHeartbeat();
     const intervalId = window.setInterval(sendHeartbeat, 25_000);
-
-    if (auth.currentUser && user.isCloudSynced) {
-      void updateUserPresenceInFirestore(auth.currentUser.uid, true, currentScreen);
-    }
-
     return () => window.clearInterval(intervalId);
-  }, [currentScreen, isSignedInLocally, user.uid, user.displayName, user.username, user.isCloudSynced]);
+  }, []);
+
+  // Debounced screen-change heartbeat & Firestore presence update (prevents rapid tab-switching spam)
+  useEffect(() => {
+    const timerId = window.setTimeout(() => {
+      const p = latestPresenceRef.current;
+      void fetch('/api/analytics/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          visitorId: visitorIdRef.current,
+          ...p,
+        }),
+      }).catch(() => {});
+
+      if (auth?.currentUser && user.isCloudSynced) {
+        void updateUserPresenceInFirestore(auth?.currentUser.uid, true, currentScreen);
+      }
+    }, 600);
+
+    return () => window.clearTimeout(timerId);
+  }, [currentScreen, user.isCloudSynced]);
 
   const refreshAdminAnalytics = useCallback(async () => {
     setAnalyticsLoading(true);
     try {
       const [analyticsRes, cloudUsers] = await Promise.all([
         fetch('/api/analytics/admin').then((r) => (r.ok ? (r.json() as Promise<AdminAnalyticsSummary>) : null)),
-        auth.currentUser && user.role === 'admin'
+        auth?.currentUser && user.role === 'admin'
           ? loadAdminUsersFromFirestore().catch(() => [])
           : Promise.resolve([]),
       ]);
@@ -845,7 +937,7 @@ export default function App() {
         prev.username === clean && prev.displayName
           ? prev.displayName
           : clean.charAt(0).toUpperCase() + clean.slice(1),
-      isCloudSynced: Boolean(auth.currentUser),
+      isCloudSynced: Boolean(auth?.currentUser),
     }));
     setIsSignedInLocally(true);
     handleNavigate('beranda');
@@ -912,10 +1004,10 @@ export default function App() {
     const randomStatus = allowRandom ? 'pending' : 'rejected';
 
     let id = `post-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createCommunityPostInFirestore(
-          auth.currentUser.uid,
+          auth?.currentUser.uid,
           postAuthorLabel,
           trimmed,
           {
@@ -925,7 +1017,7 @@ export default function App() {
             randomSpotlightStatus: randomStatus,
           }
         );
-        void updateUserProfileInFirestore(auth.currentUser.uid, {
+        void updateUserProfileInFirestore(auth?.currentUser.uid, {
           postsCount: user.postsCount + 1,
         });
       } catch (err) {
@@ -935,7 +1027,7 @@ export default function App() {
 
     const newPost: CommunityPost = {
       id,
-      authorId: auth.currentUser?.uid || user.uid,
+      authorId: auth?.currentUser?.uid || user.uid,
       authorLabel: postAuthorLabel,
       timeLabel: 'Baru saja',
       content: trimmed,
@@ -965,18 +1057,18 @@ export default function App() {
     if (target && (target.authorId === user.uid || target.authorId === 'me' || target.authorId === 'local-dreamer')) {
       setUser((prev) => ({ ...prev, postsCount: Math.max(0, prev.postsCount - 1) }));
     }
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deleteCommunityPostInFirestore(postId);
     }
   };
 
   const handleReportPost = async (postId: string, reason: string) => {
-    const id = auth.currentUser
-      ? await createReportInFirestore(auth.currentUser.uid, 'Postingan Komunitas', `${reason} (ID: ${postId})`)
+    const id = auth?.currentUser
+      ? await createReportInFirestore(auth?.currentUser.uid, 'Postingan Komunitas', `${reason} (ID: ${postId})`)
       : `rep-local-${Date.now()}`;
     const newRep: ModerationReport = {
       id,
-      reporterId: auth.currentUser?.uid || user.uid,
+      reporterId: auth?.currentUser?.uid || user.uid,
       targetType: 'Postingan Komunitas',
       reason,
       status: 'Menunggu',
@@ -986,7 +1078,7 @@ export default function App() {
   };
 
   const handleExpandComments = async (postId: string) => {
-    if (!auth.currentUser) return;
+    if (!auth?.currentUser) return;
     try {
       const comments = await loadPostCommentsFromFirestore(postId);
       if (comments.length > 0) {
@@ -1019,7 +1111,7 @@ export default function App() {
       })
     );
 
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       void togglePostLikeInFirestore(postId, delta);
     }
   };
@@ -1047,7 +1139,7 @@ export default function App() {
             {
               id: tempId,
               postId,
-              authorId: auth.currentUser?.uid || user.uid,
+              authorId: auth?.currentUser?.uid || user.uid,
               authorLabel: user.displayName || 'Dreamer',
               content: trimmed,
               createdAtLabel: 'Baru saja',
@@ -1057,10 +1149,10 @@ export default function App() {
       })
     );
 
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       void addPostCommentInFirestore(
         postId,
-        auth.currentUser.uid,
+        auth?.currentUser.uid,
         user.displayName || 'Dreamer',
         trimmed
       );
@@ -1071,8 +1163,8 @@ export default function App() {
     handleAddComment(postId, content);
     const nextPoints = user.kindnessPoints + 15;
     setUser((prev) => ({ ...prev, kindnessPoints: nextPoints }));
-    if (auth.currentUser) {
-      void updateUserProfileInFirestore(auth.currentUser.uid, {
+    if (auth?.currentUser) {
+      void updateUserProfileInFirestore(auth?.currentUser.uid, {
         kindnessPoints: nextPoints,
       });
     }
@@ -1089,9 +1181,9 @@ export default function App() {
     }));
     const nextPoints = user.kindnessPoints + 5;
     setUser((prev) => ({ ...prev, kindnessPoints: nextPoints }));
-    if (auth.currentUser) {
-      void voteCommunityPollInFirestore(poll.id, auth.currentUser.uid, optionId);
-      void updateUserProfileInFirestore(auth.currentUser.uid, {
+    if (auth?.currentUser) {
+      void voteCommunityPollInFirestore(poll.id, auth?.currentUser.uid, optionId);
+      void updateUserProfileInFirestore(auth?.currentUser.uid, {
         kindnessPoints: nextPoints,
       });
     }
@@ -1118,8 +1210,8 @@ export default function App() {
     setEloraMessages((prev) => [...prev, userMsg]);
     setEloraSending(true);
 
-    if (auth.currentUser) {
-      void saveEloraMessageInFirestore(auth.currentUser.uid, 'user', trimmed, timeLabel);
+    if (auth?.currentUser) {
+      void saveEloraMessageInFirestore(auth?.currentUser.uid, 'user', trimmed, timeLabel);
     }
 
     try {
@@ -1150,8 +1242,8 @@ export default function App() {
       };
       setEloraMessages((prev) => [...prev, modelMsg]);
 
-      if (auth.currentUser) {
-        void saveEloraMessageInFirestore(auth.currentUser.uid, 'model', payload.reply, replyTime);
+      if (auth?.currentUser) {
+        void saveEloraMessageInFirestore(auth?.currentUser.uid, 'model', payload.reply, replyTime);
       }
     } catch (err) {
       setEloraError(
@@ -1173,8 +1265,8 @@ export default function App() {
       timeLabel,
     };
     setEloraMessages((prev) => [...prev, newMsg]);
-    if (auth.currentUser) {
-      void saveEloraMessageInFirestore(auth.currentUser.uid, role, trimmed, timeLabel);
+    if (auth?.currentUser) {
+      void saveEloraMessageInFirestore(auth?.currentUser.uid, role, trimmed, timeLabel);
     }
   }, []);
 
@@ -1184,7 +1276,7 @@ export default function App() {
     setDiaries((prev) =>
       prev.map((d) => (d.id === id ? { ...d, isFavorite: !d.isFavorite } : d))
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       void toggleDiaryFavoriteInFirestore(id, nextFav);
     }
   };
@@ -1208,10 +1300,10 @@ export default function App() {
     const randomStatus = allowRandom ? 'pending' : 'rejected';
 
     let id = `diary-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createDiaryInFirestore({
-          authorId: auth.currentUser.uid,
+          authorId: auth?.currentUser.uid,
           authorName: user.displayName,
           title: data.title,
           content: data.content,
@@ -1231,7 +1323,7 @@ export default function App() {
 
     const newEntry: DiaryEntry = {
       id,
-      authorId: auth.currentUser?.uid || user.uid,
+      authorId: auth?.currentUser?.uid || user.uid,
       authorName: user.displayName,
       title: data.title,
       content: data.content,
@@ -1282,7 +1374,7 @@ export default function App() {
           : d
       )
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await updateDiaryInFirestore(id, {
         ...data,
         randomSpotlightStatus: nextStatus,
@@ -1295,7 +1387,7 @@ export default function App() {
     if (spotlightOffer?.sourceType === 'diary' && spotlightOffer.sourceId === id) {
       setSpotlightOffer(null);
     }
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deleteDiaryInFirestore(id);
     }
   };
@@ -1364,7 +1456,7 @@ export default function App() {
     proposedPollOptions?: [string, string, string];
   }) => {
     const anonAuthor = user.postAlias?.trim() || 'Anonim';
-    const uid = auth.currentUser?.uid || user.uid;
+    const uid = auth?.currentUser?.uid || user.uid;
 
     if (params.sourceType === 'diary') {
       setDiaries((prev) =>
@@ -1379,7 +1471,7 @@ export default function App() {
             : d
         )
       );
-      if (auth.currentUser) {
+      if (auth?.currentUser) {
         void updateDiarySpotlightInFirestore(params.sourceId, {
           allowRandomSpotlight: true,
           randomSpotlightStatus: 'accepted',
@@ -1401,7 +1493,7 @@ export default function App() {
             : p
         )
       );
-      if (auth.currentUser) {
+      if (auth?.currentUser) {
         void updateCommunityPostSpotlightInFirestore(params.sourceId, {
           allowRandomSpotlight: true,
           randomSpotlightStatus: 'accepted',
@@ -1417,10 +1509,10 @@ export default function App() {
         const mappedImageKey: CommunityPost['imageKey'] =
           params.imageKey === 'lake' || params.imageKey === 'sunset' ? params.imageKey : 'none';
         let postId = `post-challenge-local-${Date.now()}`;
-        if (auth.currentUser) {
+        if (auth?.currentUser) {
           try {
             postId = await createCommunityPostInFirestore(
-              auth.currentUser.uid,
+              auth?.currentUser.uid,
               anonAuthor,
               params.content,
               {
@@ -1489,10 +1581,10 @@ export default function App() {
           : buildPollFromText(params.content);
 
       let pollId = `poll-local-${Date.now()}`;
-      if (auth.currentUser) {
+      if (auth?.currentUser) {
         try {
           pollId = await createCommunityPollInFirestore({
-            authorId: auth.currentUser.uid,
+            authorId: auth?.currentUser.uid,
             sourceLabel: `Dari ${params.sourceType === 'diary' ? 'Diary' : 'Curhat'} Anonim Komunitas`,
             imageDataUrl: params.imageDataUrl,
             question: drafted.question,
@@ -1540,7 +1632,7 @@ export default function App() {
             : d
         )
       );
-      if (auth.currentUser) {
+      if (auth?.currentUser) {
         void updateDiarySpotlightInFirestore(offer.sourceId, {
           allowRandomSpotlight: false,
           randomSpotlightStatus: 'rejected',
@@ -1554,7 +1646,7 @@ export default function App() {
             : p
         )
       );
-      if (auth.currentUser) {
+      if (auth?.currentUser) {
         void updateCommunityPostSpotlightInFirestore(offer.sourceId, {
           allowRandomSpotlight: false,
           randomSpotlightStatus: 'rejected',
@@ -1584,7 +1676,7 @@ export default function App() {
               : d
           )
         );
-        if (auth.currentUser) {
+        if (auth?.currentUser) {
           void updateDiarySpotlightInFirestore(sourceId, {
             allowRandomSpotlight: false,
             randomSpotlightStatus: 'rejected',
@@ -1598,7 +1690,7 @@ export default function App() {
               : p
           )
         );
-        if (auth.currentUser) {
+        if (auth?.currentUser) {
           void updateCommunityPostSpotlightInFirestore(sourceId, {
             allowRandomSpotlight: false,
             randomSpotlightStatus: 'rejected',
@@ -1643,7 +1735,7 @@ export default function App() {
 
   const handleDeletePoll = async (pollId: string) => {
     setPoll(INITIAL_POLL);
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deleteCommunityPollInFirestore(pollId);
     }
   };
@@ -1659,10 +1751,10 @@ export default function App() {
     const karaokeOwnerLabel = user.karaokeAlias?.trim() || user.displayName;
 
     let id = `kar-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createKaraokePlaylistInFirestore({
-          ownerId: auth.currentUser.uid,
+          ownerId: auth?.currentUser.uid,
           ownerLabel: karaokeOwnerLabel,
           name,
           songsCountLabel,
@@ -1678,7 +1770,7 @@ export default function App() {
 
     const newPlaylist: KaraokePlaylist = {
       id,
-      ownerId: auth.currentUser?.uid || user.uid,
+      ownerId: auth?.currentUser?.uid || user.uid,
       ownerLabel: karaokeOwnerLabel,
       name,
       songsCountLabel,
@@ -1709,14 +1801,14 @@ export default function App() {
     setPlaylists((prev) =>
       prev.map((pl) => (pl.id === playlistId ? { ...pl, visibility: nextVis } : pl))
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await toggleKaraokePlaylistVisibilityInFirestore(playlistId, nextVis);
     }
   };
 
   const handleDeletePlaylist = async (playlistId: string) => {
     setPlaylists((prev) => prev.filter((pl) => pl.id !== playlistId));
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deleteKaraokePlaylistInFirestore(playlistId);
     }
   };
@@ -1731,7 +1823,7 @@ export default function App() {
     invitedPartnerName?: string;
   }): Promise<string> => {
     const karaokeHostName = user.karaokeAlias?.trim() || user.displayName;
-    const hostId = auth.currentUser?.uid || user.uid;
+    const hostId = auth?.currentUser?.uid || user.uid;
     const existing = config.roomId ? karaokeRooms.find((r) => r.id === config.roomId) : undefined;
     const trimmedTitle = config.title.trim() || `Room Duet ${karaokeHostName}`;
     const trimmedSong = config.songTitle.trim() || 'Lagu Pilihan';
@@ -1754,7 +1846,7 @@ export default function App() {
       };
       setKaraokeRooms((prev) => prev.map((r) => (r.id === existing.id ? updatedRoom : r)));
 
-      if (auth.currentUser && !existing.id.startsWith('kar-room-') && !existing.id.includes('-local-')) {
+      if (auth?.currentUser && !existing.id.startsWith('kar-room-') && !existing.id.includes('-local-')) {
         await updateKaraokeRoomSettingsInFirestore(existing.id, {
           title: trimmedTitle,
           songTitle: trimmedSong,
@@ -1783,10 +1875,10 @@ export default function App() {
     }
 
     let id = `kar-room-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createKaraokeRoomInFirestore({
-          hostId: auth.currentUser.uid,
+          hostId: auth?.currentUser.uid,
           hostName: karaokeHostName,
           hostAvatarId: user.avatarId,
           title: trimmedTitle,
@@ -1856,7 +1948,7 @@ export default function App() {
   const handleDeleteKaraokeRoom = async (roomId: string) => {
     setKaraokeRooms((prev) => prev.filter((r) => r.id !== roomId));
     setActiveKaraokeRoomId((prev) => (prev === roomId ? null : prev));
-    if (auth.currentUser && !roomId.startsWith('kar-room-') && !roomId.includes('-local-')) {
+    if (auth?.currentUser && !roomId.startsWith('kar-room-') && !roomId.includes('-local-')) {
       await deleteKaraokeRoomInFirestore(roomId);
     } else {
       await fetch(`/api/karaoke-rooms/${encodeURIComponent(roomId)}`, {
@@ -1867,14 +1959,15 @@ export default function App() {
 
   const handleRequestKaraokeDuet = async (room: KaraokeRoom, note?: string) => {
     const requesterName = user.karaokeAlias?.trim() || user.displayName;
-    const requesterId = auth.currentUser?.uid || user.uid;
+    const requesterId = auth?.currentUser?.uid || user.uid;
     const isServerOnlyRoom = room.id.startsWith('kar-room-') || room.id.includes('-local-');
 
-    if (auth.currentUser && !isServerOnlyRoom) {
+    const fbUser = auth?.currentUser;
+    if (fbUser && !isServerOnlyRoom) {
       const reqId = await submitKaraokeDuetRequestInFirestore({
         roomId: room.id,
         hostId: room.hostId,
-        requesterId: auth.currentUser.uid,
+        requesterId: fbUser.uid,
         requesterName,
         avatarId: user.avatarId,
         note,
@@ -1884,14 +1977,14 @@ export default function App() {
           id: reqId,
           roomId: room.id,
           hostId: room.hostId,
-          requesterId: auth.currentUser!.uid,
+          requesterId: fbUser.uid,
           requesterName,
           avatarId: user.avatarId,
           note,
           status: 'Menunggu',
           createdAtLabel: nowTimeLabel(),
         },
-        ...prev.filter((r) => !(r.roomId === room.id && r.requesterId === auth.currentUser!.uid)),
+        ...prev.filter((r) => !(r.roomId === room.id && r.requesterId === fbUser.uid)),
       ]);
       return;
     }
@@ -1981,7 +2074,7 @@ export default function App() {
       );
     }
 
-    if (auth.currentUser && !requestId.startsWith('kdr-')) {
+    if (auth?.currentUser && !requestId.startsWith('kdr-')) {
       for (const old of previousApproved) {
         if (!old.id.startsWith('kdr-')) {
           await updateKaraokeDuetRequestStatusInFirestore(roomId, old.id, 'Selesai');
@@ -2029,7 +2122,7 @@ export default function App() {
       );
     }
 
-    if (auth.currentUser && !requestId.startsWith('kdr-')) {
+    if (auth?.currentUser && !requestId.startsWith('kdr-')) {
       await cancelKaraokeDuetRequestInFirestore(roomId, requestId);
       if (targetReq && targetReq.status === 'Disetujui') {
         await updateKaraokeRoomSettingsInFirestore(roomId, {
@@ -2053,14 +2146,14 @@ export default function App() {
 
   const handleCreatePodcast = async (config: PodcastRoomConfig): Promise<string> => {
     const podcastHostName = user.podcastAlias?.trim() || user.displayName;
-    const hostId = auth.currentUser?.uid || user.uid;
+    const hostId = auth?.currentUser?.uid || user.uid;
     const resolvedSchedule = config.startLiveNow ? 'Sedang Mengudara' : config.scheduleLabel;
     const resolvedTheme = config.theme.trim() || 'Self-Care & Ketenangan';
     let id = `pod-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createPodcastInFirestore({
-          hostId: auth.currentUser.uid,
+          hostId: auth?.currentUser.uid,
           hostName: podcastHostName,
           title: config.title,
           theme: resolvedTheme,
@@ -2156,7 +2249,7 @@ export default function App() {
           : p
       )
     );
-    if (auth.currentUser && !podcastId.includes('-local-')) {
+    if (auth?.currentUser && !podcastId.includes('-local-')) {
       await updatePodcastSettingsInFirestore(podcastId, updates);
     } else {
       await fetch(`/api/podcasts/${encodeURIComponent(podcastId)}`, {
@@ -2179,7 +2272,7 @@ export default function App() {
           : p
       )
     );
-    if (auth.currentUser && !podcastId.includes('-local-')) {
+    if (auth?.currentUser && !podcastId.includes('-local-')) {
       await togglePodcastLiveInFirestore(podcastId, nextLive);
     } else {
       await fetch(`/api/podcasts/${encodeURIComponent(podcastId)}`, {
@@ -2195,7 +2288,7 @@ export default function App() {
 
   const handleDeletePodcast = async (podcastId: string) => {
     setPodcasts((prev) => prev.filter((p) => p.id !== podcastId));
-    if (auth.currentUser && !podcastId.includes('-local-')) {
+    if (auth?.currentUser && !podcastId.includes('-local-')) {
       await deletePodcastInFirestore(podcastId);
     } else {
       await fetch(`/api/podcasts/${encodeURIComponent(podcastId)}`, {
@@ -2213,7 +2306,7 @@ export default function App() {
     const newMsg: PodcastMessage = {
       id: `pm-${Date.now()}`,
       podcastId,
-      authorId: auth.currentUser?.uid || user.uid,
+      authorId: auth?.currentUser?.uid || user.uid,
       authorName: podcastAuthorName,
       avatarId: user.avatarId,
       text,
@@ -2221,10 +2314,10 @@ export default function App() {
     };
     setPodcastMessages((prev) => [...prev, newMsg]);
 
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       void sendPodcastMessageInFirestore({
         podcastId,
-        authorId: auth.currentUser.uid,
+        authorId: auth?.currentUser.uid,
         authorName: podcastAuthorName,
         avatarId: user.avatarId,
         text,
@@ -2235,7 +2328,7 @@ export default function App() {
 
   const handleRequestJoinPodcast = async (podcast: PodcastBroadcast, note?: string) => {
     const requesterName = user.podcastAlias?.trim() || user.displayName;
-    const requesterId = auth.currentUser?.uid || user.uid;
+    const requesterId = auth?.currentUser?.uid || user.uid;
 
     const isSeedOrLocalRoom =
       podcast.id.startsWith('pod-seed') ||
@@ -2243,11 +2336,12 @@ export default function App() {
       podcast.id.startsWith('pod-mine') ||
       podcast.id.includes('-local-');
 
-    if (auth.currentUser && !isSeedOrLocalRoom) {
+    const fbUser = auth?.currentUser;
+    if (fbUser && !isSeedOrLocalRoom) {
       const reqId = await submitPodcastJoinRequestInFirestore({
         podcastId: podcast.id,
         hostId: podcast.hostId,
-        requesterId: auth.currentUser.uid,
+        requesterId: fbUser.uid,
         requesterName,
         avatarId: user.avatarId,
         note,
@@ -2257,14 +2351,14 @@ export default function App() {
           id: reqId,
           podcastId: podcast.id,
           hostId: podcast.hostId,
-          requesterId: auth.currentUser!.uid,
+          requesterId: fbUser.uid,
           requesterName,
           avatarId: user.avatarId,
           note,
           status: 'Menunggu',
           createdAtLabel: nowTimeLabel(),
         },
-        ...prev.filter((r) => !(r.podcastId === podcast.id && r.requesterId === auth.currentUser!.uid)),
+        ...prev.filter((r) => !(r.podcastId === podcast.id && r.requesterId === fbUser.uid)),
       ]);
       return;
     }
@@ -2320,7 +2414,7 @@ export default function App() {
       prev.map((r) => (r.id === requestId ? { ...r, status } : r))
     );
 
-    if (auth.currentUser && !requestId.startsWith('pjr-')) {
+    if (auth?.currentUser && !requestId.startsWith('pjr-')) {
       await updatePodcastJoinRequestStatusInFirestore(podcastId, requestId, status);
     } else {
       await fetch(
@@ -2338,7 +2432,7 @@ export default function App() {
     setCloudJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
     setWsJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
 
-    if (auth.currentUser && !requestId.startsWith('pjr-')) {
+    if (auth?.currentUser && !requestId.startsWith('pjr-')) {
       await cancelPodcastJoinRequestInFirestore(podcastId, requestId);
     } else {
       await fetch(
@@ -2362,11 +2456,11 @@ export default function App() {
     contact: string
   ) => {
     let reqId = `req-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       reqId = await submitAdoptionRequestInFirestore(
         pet.id,
         pet.name,
-        auth.currentUser.uid,
+        auth?.currentUser.uid,
         applicantName,
         contact
       );
@@ -2376,7 +2470,7 @@ export default function App() {
       id: reqId,
       petId: pet.id,
       petName: pet.name,
-      applicantId: auth.currentUser?.uid || user.uid,
+      applicantId: auth?.currentUser?.uid || user.uid,
       applicantName,
       contact,
       status: 'Menunggu',
@@ -2401,7 +2495,7 @@ export default function App() {
         prev.map((p) => (p.id === petId ? { ...p, status: 'Diadopsi' } : p))
       );
     }
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await updateAdoptionRequestStatusInFirestore(petId, requestId, status);
     }
   };
@@ -2418,10 +2512,10 @@ export default function App() {
     imageDataUrl?: string;
   }) => {
     let id = `pet-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createPetInFirestore({
-          ownerId: auth.currentUser.uid,
+          ownerId: auth?.currentUser.uid,
           name: data.name,
           category: data.category,
           gender: data.gender,
@@ -2440,7 +2534,7 @@ export default function App() {
 
     const newPet: PetListing = {
       id,
-      ownerId: auth.currentUser?.uid || user.uid,
+      ownerId: auth?.currentUser?.uid || user.uid,
       name: data.name,
       category: data.category,
       gender: data.gender,
@@ -2459,18 +2553,18 @@ export default function App() {
 
   const handleDeletePetOffer = async (petId: string) => {
     setPets((prev) => prev.filter((p) => p.id !== petId));
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deletePetInFirestore(petId);
     }
   };
 
   const handleReportPet = async (pet: PetListing, reason: string) => {
-    const id = auth.currentUser
-      ? await createReportInFirestore(auth.currentUser.uid, `Listing Adopsi (${pet.name})`, reason)
+    const id = auth?.currentUser
+      ? await createReportInFirestore(auth?.currentUser.uid, `Listing Adopsi (${pet.name})`, reason)
       : `rep-local-${Date.now()}`;
     const newRep: ModerationReport = {
       id,
-      reporterId: auth.currentUser?.uid || user.uid,
+      reporterId: auth?.currentUser?.uid || user.uid,
       targetType: `Listing Adopsi (${pet.name})`,
       reason,
       status: 'Menunggu',
@@ -2490,8 +2584,8 @@ export default function App() {
       bio: updates.bio,
       avatarId: updates.avatarId,
     }));
-    if (auth.currentUser) {
-      await updateUserProfileInFirestore(auth.currentUser.uid, updates);
+    if (auth?.currentUser) {
+      await updateUserProfileInFirestore(auth?.currentUser.uid, updates);
     }
   };
 
@@ -2504,9 +2598,9 @@ export default function App() {
       notifDaily: daily,
       notifCommunity: community,
     }));
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await updateUserNotificationPrefsInFirestore(
-        auth.currentUser.uid,
+        auth?.currentUser.uid,
         daily,
         community
       );
@@ -2524,8 +2618,8 @@ export default function App() {
       karaokeAlias: aliases.karaokeAlias,
       postAlias: aliases.postAlias,
     }));
-    if (auth.currentUser) {
-      await updateUserProfileInFirestore(auth.currentUser.uid, aliases);
+    if (auth?.currentUser) {
+      await updateUserProfileInFirestore(auth?.currentUser.uid, aliases);
     }
   };
 
@@ -2542,8 +2636,8 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      if (auth.currentUser) {
-        await updateUserPresenceInFirestore(auth.currentUser.uid, false, 'welcome');
+      if (auth?.currentUser) {
+        await updateUserPresenceInFirestore(auth?.currentUser.uid, false, 'welcome');
         await signOutFirebase();
       }
     } catch (err) {
@@ -2556,23 +2650,31 @@ export default function App() {
 
   const handleAdminAddPet = async (data: {
     name: string;
-    feeLabel: string;
-    status: PetListing['status'];
+    category: PetCategory;
+    gender: 'male' | 'female';
+    meta: string;
     location: string;
+    feeLabel: string;
+    description: string;
+    status: PetListing['status'];
+    imageKey: PetListing['imageKey'];
+    imageDataUrl?: string;
   }) => {
     let id = `pet-admin-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createPetInFirestore({
-          ownerId: auth.currentUser.uid,
+          ownerId: auth?.currentUser.uid,
           name: data.name,
-          gender: 'male',
-          meta: 'Kucing · 3 bulan · Sehat',
+          category: data.category,
+          gender: data.gender,
+          meta: data.meta,
           location: data.location,
           feeLabel: data.feeLabel,
-          description: 'Siap menyambut keluarga baru yang penuh kasih.',
+          description: data.description,
           status: data.status,
-          imageKey: 'milo',
+          imageKey: data.imageKey,
+          imageDataUrl: data.imageDataUrl,
         });
       } catch (err) {
         console.error(err);
@@ -2581,15 +2683,17 @@ export default function App() {
 
     const newPet: PetListing = {
       id,
-      ownerId: auth.currentUser?.uid || user.uid,
+      ownerId: auth?.currentUser?.uid || user.uid,
       name: data.name,
-      gender: 'male',
-      meta: 'Kucing · 3 bulan · Sehat',
+      category: data.category,
+      gender: data.gender,
+      meta: data.meta,
       location: data.location,
       feeLabel: data.feeLabel,
-      description: 'Siap menyambut keluarga baru yang penuh kasih.',
+      description: data.description,
       status: data.status,
-      imageKey: 'milo',
+      imageKey: data.imageKey,
+      imageDataUrl: data.imageDataUrl,
       isFavorited: false,
       isMine: true,
     };
@@ -2598,26 +2702,40 @@ export default function App() {
 
   const handleAdminUpdatePet = async (
     petId: string,
-    data: { name: string; feeLabel: string; status: PetListing['status'] }
+    data: {
+      name: string;
+      category: PetCategory;
+      gender: 'male' | 'female';
+      meta: string;
+      location: string;
+      feeLabel: string;
+      description: string;
+      status: PetListing['status'];
+      imageKey: PetListing['imageKey'];
+      imageDataUrl?: string;
+    }
   ) => {
+    const resolvedImageDataUrl = data.imageDataUrl ? data.imageDataUrl : undefined;
     setPets((prev) =>
-      prev.map((p) => (p.id === petId ? { ...p, ...data } : p))
+      prev.map((p) =>
+        p.id === petId ? { ...p, ...data, imageDataUrl: resolvedImageDataUrl } : p
+      )
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await updatePetInFirestore(petId, data);
     }
   };
 
   const handleAdminDeletePet = async (petId: string) => {
     setPets((prev) => prev.filter((p) => p.id !== petId));
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deletePetInFirestore(petId);
     }
   };
 
   const handleSaveAdoptionSettings = async (settings: AdoptionSettings) => {
     setAdoptionSettings(settings);
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await saveAdoptionSettingsInFirestore(settings);
     }
   };
@@ -2633,14 +2751,14 @@ export default function App() {
     handlingFeeIdr: number;
     totalIdr: number;
   }) => {
-    const buyerId = auth.currentUser?.uid || user.uid;
+    const buyerId = auth?.currentUser?.uid || user.uid;
     const totalItemsCount = payload.items.reduce((sum, item) => sum + item.quantity, 0);
     const itemsSummary = payload.items
       .map((item) => `${item.product.name} x${item.quantity}`)
       .join(', ');
 
     let id = `order-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       id = await createPetshopOrderInFirestore({
         buyerId,
         buyerName: payload.buyerName,
@@ -2692,7 +2810,7 @@ export default function App() {
 
   const handleAdminAddPetshopProduct = async (data: Omit<PetshopProduct, 'id'>) => {
     let id = `shop-local-${Date.now()}`;
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         id = await createPetshopProductInFirestore(data);
       } catch (err) {
@@ -2709,21 +2827,21 @@ export default function App() {
     setPetshopProducts((prev) =>
       prev.map((p) => (p.id === productId ? { ...p, ...updates } : p))
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await updatePetshopProductInFirestore(productId, updates);
     }
   };
 
   const handleAdminDeletePetshopProduct = async (productId: string) => {
     setPetshopProducts((prev) => prev.filter((p) => p.id !== productId));
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await deletePetshopProductInFirestore(productId);
     }
   };
 
   const handleSavePetshopSettings = async (settings: PetshopSettings) => {
     setPetshopSettings(settings);
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await savePetshopSettingsInFirestore(settings);
     }
   };
@@ -2735,7 +2853,7 @@ export default function App() {
     setPetshopOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status } : o))
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       await updatePetshopOrderStatusInFirestore(orderId, status);
     }
   };
@@ -2747,15 +2865,15 @@ export default function App() {
     setReports((prev) =>
       prev.map((r) => (r.id === reportId ? { ...r, status } : r))
     );
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       void updateReportStatusInFirestore(reportId, status);
     }
   };
 
   const handleSeedDatabase = async () => {
-    if (!auth.currentUser) return;
-    await seedStarterDatabaseInFirestore(auth.currentUser.uid, user.displayName);
-    await hydrateCloudWorkspace(auth.currentUser.uid, user.role === 'admin');
+    if (!auth?.currentUser) return;
+    await seedStarterDatabaseInFirestore(auth?.currentUser.uid, user.displayName);
+    await hydrateCloudWorkspace(auth?.currentUser.uid, user.role === 'admin');
   };
 
   const challengePost = useMemo(
@@ -2769,29 +2887,70 @@ export default function App() {
 
   if (currentScreen === 'welcome') {
     return (
-      <WelcomeScreen
-        onNavigate={handleNavigate}
-        onGoogleLogin={handleGoogleLogin}
-        onUsernameLogin={handleUsernameLogin}
-        authLoading={authLoading}
-        authError={authError}
-      />
+      <>
+        <WelcomeScreen
+          onNavigate={handleNavigate}
+          onGoogleLogin={handleGoogleLogin}
+          onUsernameLogin={handleUsernameLogin}
+          authLoading={authLoading}
+          authError={authError}
+        />
+        {(authLoading || cloudHydrating) && (
+          <NeonHeartLoader
+            overlay
+            size="lg"
+            label={authLoading ? 'Menghubungkan akun...' : 'Menyinkronkan ruang tenang...'}
+            sublabel="Sebentar ya, kami sedang menyiapkan ruang amanmu"
+          />
+        )}
+      </>
     );
   }
 
   if (currentScreen === 'register') {
     return (
-      <RegisterScreen
-        onNavigate={handleNavigate}
-        onCompleteRegistration={handleCompleteRegistration}
-        authLoading={authLoading}
-        authError={authError}
-      />
+      <>
+        <Suspense
+          fallback={
+            <NeonHeartLoader
+              fullScreen
+              size="lg"
+              label="Menyiapkan pendaftaran..."
+              sublabel="Memuat formulir ruang aman Lunea"
+            />
+          }
+        >
+          <RegisterScreen
+            onNavigate={handleNavigate}
+            onCompleteRegistration={handleCompleteRegistration}
+            authLoading={authLoading}
+            authError={authError}
+          />
+        </Suspense>
+        {(authLoading || cloudHydrating) && (
+          <NeonHeartLoader
+            overlay
+            size="lg"
+            label={authLoading ? 'Menyimpan akun...' : 'Menyinkronkan ruang tenang...'}
+          />
+        )}
+      </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface flex flex-col md:flex-row">
+    <div className="relative min-h-screen bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface flex flex-col md:flex-row">
+      {/* Clean Welcome-Style Gingham, Clouds & Stars Background (all pages except Welcome & Register) */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-0 pointer-events-none bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: `url('${LUNEA_IMAGES.appSkyBackground}')` }}
+      />
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-0 pointer-events-none bg-light-surface/20 dark:bg-dark-surface/85"
+      />
+
       <DesktopSidebar
         currentScreen={currentScreen}
         onNavigate={handleNavigate}
@@ -2800,7 +2959,17 @@ export default function App() {
         onToggleTheme={() => setIsDark((prev) => !prev)}
       />
 
-      <div className="flex-1 min-w-0">
+      <div className="relative z-10 flex-1 min-w-0">
+        <Suspense
+          fallback={
+            <NeonHeartLoader
+              fullScreen
+              size="lg"
+              label="Memuat ruang tenang..."
+              sublabel="Menyiapkan halaman dengan cepat dan lembut"
+            />
+          }
+        >
         {currentScreen === 'beranda' && (
           <BerandaScreen
             user={user}
@@ -2951,6 +3120,16 @@ export default function App() {
             user={user}
             diaries={diaries}
             playlists={playlists}
+            bookmarkedPostsCount={posts.filter((p) => p.isBookmarked).length}
+            myPetsCount={pets.filter((p) => p.isMine || p.ownerId === user.uid).length}
+            petshopOrdersCount={
+              petshopOrders.filter(
+                (o) =>
+                  o.buyerId === user.uid ||
+                  o.buyerId === 'local-dreamer' ||
+                  o.buyerId === 'me'
+              ).length
+            }
             isDark={isDark}
             onToggleTheme={() => setIsDark((prev) => !prev)}
             onNavigate={handleNavigate}
@@ -2999,10 +3178,20 @@ export default function App() {
             onSeedDatabase={handleSeedDatabase}
           />
         )}
+        </Suspense>
       </div>
 
       {showMobileBottomNav && (
         <BottomNav currentScreen={currentScreen} onNavigate={handleNavigate} />
+      )}
+
+      {(authLoading || cloudHydrating) && (
+        <NeonHeartLoader
+          overlay
+          size="lg"
+          label="Menyinkronkan ruang tenang..."
+          sublabel="Memuat pembaruan terbaru untukmu"
+        />
       )}
     </div>
   );

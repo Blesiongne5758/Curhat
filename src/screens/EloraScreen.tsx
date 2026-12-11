@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { ResilientImage } from '../components/ResilientImage';
+import { LUNEA_IMAGES } from '../data/luneaAssets';
 import { buildWsUrl, Pcm24kPlayer, startMic16kCapture } from '../lib/liveAudioClient';
 import {
   CalmingSoundscapeEngine,
@@ -338,9 +339,9 @@ export function EloraScreen({
   ];
 
   return (
-    <div className="w-full min-h-screen md:min-h-[calc(100vh-1rem)] bg-light-surface dark:bg-dark-surface flex flex-col justify-between">
+    <div className="w-full min-h-screen md:min-h-[calc(100vh-1rem)] flex flex-col justify-between">
       {/* Top Header */}
-      <header className="flex items-center justify-between px-gutter-lg py-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container">
+      <header className="flex items-center justify-between px-gutter-lg py-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm">
         <div className="flex items-center gap-gutter-md">
           <button
             type="button"
@@ -360,7 +361,7 @@ export function EloraScreen({
               src={LUNEA_IMAGES.eloraBanner}
               alt="Elora"
               fallbackIcon="smart_toy"
-              className="w-10 h-10 rounded-full object-cover border border-light-outline-variant dark:border-dark-outline-variant"
+              className="w-10 h-10 rounded-full object-cover object-top border border-light-outline-variant dark:border-dark-outline-variant"
             />
             <div>
               <h1 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
@@ -538,9 +539,9 @@ export function EloraScreen({
               <div className="rounded-xl overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant shadow-sm bg-light-surface-container-low dark:bg-dark-surface-container">
                 <ResilientImage
                   src={LUNEA_IMAGES.eloraCompanion}
-                  alt="Elora memeluk kucing krem dengan penuh kasih"
+                  alt="Ilustrasi anime Elora memeluk kucing krem dengan penuh kasih"
                   fallbackIcon="favorite"
-                  className="w-full aspect-[4/3] max-h-60 object-cover"
+                  className="w-full aspect-[4/3] max-h-72 object-cover object-[center_18%]"
                 />
               </div>
               <div className="flex flex-col gap-gutter-xs">
@@ -627,7 +628,8 @@ export function EloraScreen({
           )}
 
           {isSending && (
-            <div className="self-start rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-md shadow-sm">
+            <div className="self-start rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-md shadow-sm flex items-center gap-gutter-sm">
+              <NeonHeartLoader size="sm" />
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Elora sedang mendengarkan dengan lembut dan menyiapkan jawaban untukmu...
               </p>
@@ -764,9 +766,13 @@ export function EloraScreen({
                       : 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-primary-container'
                   }`}
                 >
-                  <span className="material-symbols-outlined text-headline-lg" aria-hidden="true">
-                    {isLiveConnecting ? 'hourglass_top' : isLiveActive ? 'call_end' : 'mic'}
-                  </span>
+                  {isLiveConnecting ? (
+                    <NeonHeartLoader size="sm" />
+                  ) : (
+                    <span className="material-symbols-outlined text-headline-lg" aria-hidden="true">
+                      {isLiveActive ? 'call_end' : 'mic'}
+                    </span>
+                  )}
                 </button>
 
                 <div className="flex items-center gap-1" aria-hidden="true">
@@ -802,7 +808,7 @@ export function EloraScreen({
 
       {/* Message Input Bar (available in Chat & Live text assist) */}
       {mode !== 'translate' && (
-        <footer className="px-gutter-lg py-gutter-md bg-light-surface-container-lowest dark:bg-dark-surface-container border-t border-light-outline-variant dark:border-dark-outline-variant">
+        <footer className="px-gutter-lg py-gutter-md bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
           <div className="max-w-4xl mx-auto flex items-center gap-gutter-sm">
             <input
               type="text"

@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
 import { MOOD_OPTIONS, getMoodOption } from '../data/moodOptions';
 import { GuidedCalmSessionCard } from '../components/GuidedCalmSessionCard';
+import { LuneaBrand } from '../components/LuneaBrand';
 import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
@@ -98,20 +99,45 @@ export function BerandaScreen({
   const [reportTargetId, setReportTargetId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [reportSent, setReportSent] = useState(false);
+  const [feedFilter, setFeedFilter] = useState<'semua' | 'tersimpan'>('semua');
+  const [previewImage, setPreviewImage] = useState<{ src: string; alt: string; subtitle?: string } | null>(null);
   const postImageInputRef = useRef<HTMLInputElement | null>(null);
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  useEffect(() => {
+    if (!previewImage) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewImage(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewImage]);
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+  const bookmarkedCount = useMemo(
+    () => posts.filter((p) => p.isBookmarked).length,
+    [posts]
+  );
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const hasActiveFilter = selectedMood !== 'all' || normalizedQuery.length > 0;
-  const filteredPosts = posts.filter((post) => {
-    const moodMeta = getMoodOption(post.mood, post.content);
-    if (selectedMood !== 'all' && moodMeta.id !== selectedMood) return false;
-    if (normalizedQuery) {
-      const haystack = `${post.content} ${post.authorLabel} ${moodMeta.label} ${moodMeta.emoji}`.toLowerCase();
-      if (!haystack.includes(normalizedQuery)) return false;
-    }
-    return true;
-  });
+  const hasActiveFilter = feedFilter === 'tersimpan' || selectedMood !== 'all' || normalizedQuery.length > 0;
+  const filteredPosts = useMemo(
+    () =>
+      posts.filter((post) => {
+        if (feedFilter === 'tersimpan' && !post.isBookmarked) return false;
+        const moodMeta = getMoodOption(post.mood, post.content);
+        if (selectedMood !== 'all' && moodMeta.id !== selectedMood) return false;
+        if (normalizedQuery) {
+          const haystack = `${post.content} ${post.authorLabel} ${moodMeta.label} ${moodMeta.emoji}`.toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return false;
+        }
+        return true;
+      }),
+    [posts, feedFilter, selectedMood, normalizedQuery]
+  );
 
   const handleOpenNotifs = () => {
     setShowNotifDrawer(true);
@@ -158,16 +184,8 @@ export function BerandaScreen({
     <div className="w-full flex flex-col">
       {/* Top Header */}
       <header className="flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
-        <div className="flex items-center gap-gutter-sm md:hidden">
-          <ResilientImage
-            src={LUNEA_IMAGES.luneaLogo}
-            alt="Logo Lunea"
-            fallbackIcon="favorite"
-            className="w-8 h-8 rounded-full object-cover border border-light-outline-variant dark:border-dark-outline-variant"
-          />
-          <span className="font-display text-headline-md text-light-primary dark:text-dark-primary font-bold">
-            Lunea
-          </span>
+        <div className="flex items-center md:hidden">
+          <LuneaBrand size="sm" />
         </div>
         <div className="hidden md:flex items-center gap-gutter-sm">
           <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
@@ -244,9 +262,9 @@ export function BerandaScreen({
               <div className="col-span-5">
                 <ResilientImage
                   src={LUNEA_IMAGES.eloraBanner}
-                  alt="Ilustrasi Elora dengan headphone mendengarkan dengan hangat"
+                  alt="Ilustrasi anime Elora dengan headphone mendengarkan dengan hangat"
                   fallbackIcon="smart_toy"
-                  className="w-full aspect-square max-h-40 object-cover rounded-lg"
+                  className="w-full aspect-square max-h-40 object-cover object-top rounded-lg"
                 />
               </div>
             </button>
@@ -291,20 +309,57 @@ export function BerandaScreen({
 
           {/* Right / Community Feed Column */}
           <section className="lg:col-span-5 flex flex-col gap-gutter-md">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-gutter-sm">
               <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
                 Postingan Terbaru
               </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('tantangan', { tantanganTab: 'tantangan' })}
-                className="inline-flex items-center gap-gutter-xs text-light-primary dark:text-dark-primary hover:underline min-h-[40px]"
-              >
-                <span className="font-label text-label-md">Lihat Semua</span>
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  chevron_right
-                </span>
-              </button>
+              <div className="flex items-center gap-gutter-xs">
+                <div
+                  role="tablist"
+                  aria-label="Filter tampilan postingan"
+                  className="inline-flex items-center rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high p-0.5 border border-light-outline-variant dark:border-dark-outline-variant"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={feedFilter === 'semua'}
+                    onClick={() => setFeedFilter('semua')}
+                    className={`min-h-[36px] px-gutter-sm py-1 rounded-full font-label text-label-sm transition-colors ${
+                      feedFilter === 'semua'
+                        ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    }`}
+                  >
+                    Semua
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={feedFilter === 'tersimpan'}
+                    onClick={() => setFeedFilter('tersimpan')}
+                    className={`min-h-[36px] inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full font-label text-label-sm transition-colors ${
+                      feedFilter === 'tersimpan'
+                        ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                      bookmark
+                    </span>
+                    <span>Tersimpan ({bookmarkedCount})</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('tantangan', { tantanganTab: 'tantangan' })}
+                  className="inline-flex items-center gap-0.5 text-light-primary dark:text-dark-primary hover:underline min-h-[40px]"
+                >
+                  <span className="font-label text-label-md hidden sm:inline">Tantangan</span>
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    chevron_right
+                  </span>
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-col gap-gutter-sm">
@@ -391,10 +446,16 @@ export function BerandaScreen({
                   {hasActiveFilter ? 'search_off' : 'forum'}
                 </span>
                 <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                  {hasActiveFilter ? 'Tidak ada curhatan yang cocok' : 'Belum ada curhatan di komunitas'}
+                  {feedFilter === 'tersimpan'
+                    ? 'Belum ada postingan tersimpan'
+                    : hasActiveFilter
+                    ? 'Tidak ada curhatan yang cocok'
+                    : 'Belum ada curhatan di komunitas'}
                 </p>
                 <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {hasActiveFilter
+                  {feedFilter === 'tersimpan'
+                    ? 'Tekan ikon bookmark pada curhatan yang ingin kamu simpan untuk dibaca lagi nanti.'
+                    : hasActiveFilter
                     ? 'Coba ganti kata kunci atau pilih kategori suasana hati yang lain.'
                     : 'Jadilah yang pertama membagikan ceritamu secara anonim hari ini.'}
                 </p>
@@ -402,6 +463,7 @@ export function BerandaScreen({
                   <button
                     type="button"
                     onClick={() => {
+                      setFeedFilter('semua');
                       setSearchQuery('');
                       setSelectedMood('all');
                     }}
@@ -513,14 +575,30 @@ export function BerandaScreen({
                   </p>
 
                   {resolvedPostImage && (
-                    <div className="rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewImage({
+                          src: resolvedPostImage,
+                          alt: `Foto postingan curhat dari ${post.authorLabel}`,
+                          subtitle: `${post.authorLabel} · ${postMood.emoji} ${postMood.label}`,
+                        })
+                      }
+                      aria-label={`Lihat foto curhat dari ${post.authorLabel} ke layar penuh`}
+                      className="relative w-full rounded-lg overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant cursor-zoom-in group block text-left"
+                    >
                       <ResilientImage
                         src={resolvedPostImage}
                         alt={`Foto postingan curhat dari ${post.authorLabel}`}
                         fallbackIcon="image"
-                        className="w-full max-h-72 object-cover"
+                        className="w-full max-h-72 object-cover group-hover:scale-[1.01] transition-transform duration-300"
                       />
-                    </div>
+                      <span className="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center backdrop-blur-xs">
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          fullscreen
+                        </span>
+                      </span>
+                    </button>
                   )}
 
                   {isOwnPost && (
@@ -908,6 +986,43 @@ export function BerandaScreen({
                 </button>
               </>
             )}
+          </div>
+        </div>
+      )}
+      {/* Fullscreen Post Image Preview Lightbox */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau foto curhat layar penuh"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between gap-4 pb-3">
+            <p className="font-title text-title-md text-white truncate">
+              {previewImage.subtitle || 'Foto Komunitas Lunea'}
+            </p>
+            <button
+              type="button"
+              aria-label="Tutup pratinjau layar penuh"
+              onClick={() => setPreviewImage(null)}
+              className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors shrink-0"
+            >
+              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </div>
+          <div
+            className="w-full max-w-4xl max-h-[82vh] flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ResilientImage
+              src={previewImage.src}
+              alt={previewImage.alt}
+              fallbackIcon="image"
+              className="max-w-full max-h-[80vh] w-auto h-auto rounded-lg object-contain shadow-2xl"
+            />
           </div>
         </div>
       )}

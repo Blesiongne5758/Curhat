@@ -1,7 +1,6 @@
-import { LUNEA_IMAGES } from '../data/luneaAssets';
 import type { ScreenId, UserProfile } from '../types/lunea';
 import { AvatarBadge } from './AvatarBadge';
-import { ResilientImage } from './ResilientImage';
+import { LuneaBrand } from './LuneaBrand';
 
 interface DesktopSidebarProps {
   currentScreen: ScreenId;
@@ -31,22 +30,14 @@ export function DesktopSidebar({
   onToggleTheme,
 }: DesktopSidebarProps) {
   return (
-    <aside className="hidden md:flex md:flex-col md:w-64 lg:w-72 shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low min-h-screen sticky top-0 h-screen justify-between p-gutter-lg">
+    <aside className="relative z-10 hidden md:flex md:flex-col md:w-64 lg:w-72 shrink-0 border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest/85 dark:bg-dark-surface-container-low/90 backdrop-blur-sm min-h-screen sticky top-0 h-screen justify-between p-gutter-lg">
       <div className="flex flex-col gap-gutter-lg">
         <button
           type="button"
           onClick={() => onNavigate('beranda')}
-          className="flex items-center gap-gutter-sm px-gutter-sm py-gutter-xs text-left"
+          className="flex items-center px-gutter-sm py-gutter-xs text-left"
         >
-          <ResilientImage
-            src={LUNEA_IMAGES.luneaLogo}
-            alt="Logo Lunea"
-            fallbackIcon="favorite"
-            className="w-9 h-9 rounded-full object-cover border border-light-outline-variant dark:border-dark-outline-variant"
-          />
-          <span className="font-display text-headline-md text-light-primary dark:text-dark-primary font-bold whitespace-nowrap">
-            Lunea
-          </span>
+          <LuneaBrand size="md" showTagline />
         </button>
 
         <nav aria-label="Navigasi Desktop" className="flex flex-col gap-1">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioSoundSystemPanel, CompactAudioStatusBar } from '../components/AudioSoundSystemPanel';
 import { AvatarBadge } from '../components/AvatarBadge';
+import { DigitalSoundMixerPanel } from '../components/DigitalSoundMixerPanel';
 import {
   PlaylistSearchFilterBar,
   filterPlaylists,
@@ -62,7 +63,7 @@ interface KaraokeScreenProps {
   onDeletePlaylist: (playlistId: string) => Promise<void>;
 }
 
-type KaraokeMenuTabId = 'room' | 'pengaturan' | 'musik' | 'live';
+type KaraokeMenuTabId = 'room' | 'mixer' | 'pengaturan' | 'musik' | 'live';
 
 function formatTime(sec: number): string {
   const m = String(Math.floor(sec / 60)).padStart(2, '0');
@@ -351,17 +352,21 @@ export function KaraokeScreen({
     void audio.setPlaybackActive(isPlayingStage && !isYouTubeTrack);
   }, [isPlayingStage, isYouTubeTrack, audio.setPlaybackActive]);
 
-  // Sync recorded take player volume & YouTube player volume with Sound System master speaker setting
+  // Sync recorded take player volume & YouTube player volume with Sound System master speaker & mixer music bus setting
+  const effectiveKaraokeMusicVolume = audio.speakerEnabled
+    ? Math.round(audio.speakerVolume * Math.max(0, Math.min(1, audio.dsp.musicLevel / 100)))
+    : 0;
+
   useEffect(() => {
     if (audioPlayerRef.current) {
       audioPlayerRef.current.volume = audio.speakerEnabled ? audio.speakerVolume / 100 : 0;
     }
     if (isYouTubeTrack) {
-      sendYouTubeCommand(audio.speakerEnabled ? 'unMute' : 'mute');
-      sendYouTubeCommand('setVolume', [audio.speakerVolume]);
+      sendYouTubeCommand(effectiveKaraokeMusicVolume > 0 ? 'unMute' : 'mute');
+      sendYouTubeCommand('setVolume', [effectiveKaraokeMusicVolume]);
     }
-    soundscapeRef.current?.setVolume(audio.speakerEnabled ? audio.speakerVolume : 0);
-  }, [audio.speakerEnabled, audio.speakerVolume, isYouTubeTrack, sendYouTubeCommand]);
+    soundscapeRef.current?.setVolume(effectiveKaraokeMusicVolume);
+  }, [audio.speakerEnabled, audio.speakerVolume, effectiveKaraokeMusicVolume, isYouTubeTrack, sendYouTubeCommand]);
 
   useEffect(() => {
     return () => {
@@ -620,6 +625,29 @@ export function KaraokeScreen({
               <span>Room Saya</span>
             </button>
           )}
+          <button
+            type="button"
+            aria-label="Mixer & Pengubah Suara Digital"
+            aria-expanded={activeMenuTab === 'mixer'}
+            title="Mixer & Pengubah Suara Digital"
+            onClick={() => {
+              if (activeMenuTab === 'mixer') {
+                selectMenuTab(null);
+              } else {
+                selectMenuTab('mixer');
+                rightPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
+            }}
+            className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors ${
+              activeMenuTab === 'mixer'
+                ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-primary'
+                : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low'
+            }`}
+          >
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              equalizer
+            </span>
+          </button>
           {isRoomHost && (
             <button
               type="button"
@@ -1176,7 +1204,8 @@ export function KaraokeScreen({
                       label: 'Room',
                       badge: pendingDuetRequests.length,
                     },
-                    { id: 'pengaturan', icon: 'tune', label: 'Pengaturan', badge: 0 },
+                    { id: 'mixer', icon: 'equalizer', label: 'Mixer', badge: 0 },
+                    { id: 'pengaturan', icon: 'tune', label: 'Atur', badge: 0 },
                     { id: 'musik', icon: 'library_music', label: 'Musik', badge: 0 },
                     {
                       id: 'live',
@@ -1193,6 +1222,7 @@ export function KaraokeScreen({
                       label: 'Room',
                       badge: 0,
                     },
+                    { id: 'mixer', icon: 'equalizer', label: 'Mixer', badge: 0 },
                     {
                       id: 'live',
                       icon: 'sensors',
@@ -1206,7 +1236,7 @@ export function KaraokeScreen({
                   role="tablist"
                   aria-label="Menu Karaoke Room"
                   className={`grid ${
-                    visibleTabs.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+                    visibleTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
                   } gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container`}
                 >
                   {visibleTabs.map((tab) => {
@@ -1712,6 +1742,11 @@ export function KaraokeScreen({
                         {/* Studio Audio & Microphone Panel */}
                         <AudioSoundSystemPanel audio={audio} mode="karaoke" />
                       </div>
+                    )}
+
+                    {/* TAB MIXER: Digital Sound Engineering Mixer, Voice Filter & Pengubah Suara */}
+                    {renderedMenuTab === 'mixer' && (
+                      <DigitalSoundMixerPanel audio={audio} mode="karaoke" compact />
                     )}
 
                     {/* TAB 3: MUSIK (Hanya pemilik room) */}

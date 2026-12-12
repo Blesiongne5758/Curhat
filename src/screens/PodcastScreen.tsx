@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getKaraokeImage, getPodcastImage } from '../data/luneaAssets';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { AudioSoundSystemPanel } from '../components/AudioSoundSystemPanel';
+import { DigitalSoundMixerPanel } from '../components/DigitalSoundMixerPanel';
 import {
   PlaylistSearchFilterBar,
   filterPlaylists,
@@ -72,7 +73,7 @@ interface PodcastScreenProps {
   onCancelJoinRequest: (podcastId: string, requestId: string) => Promise<void>;
 }
 
-type PodcastTabId = 'siaran' | 'jadwal' | 'siaran-saya' | 'pengaturan';
+type PodcastTabId = 'siaran' | 'jadwal' | 'siaran-saya' | 'mixer' | 'pengaturan';
 
 export function PodcastScreen({
   user,
@@ -211,12 +212,15 @@ export function PodcastScreen({
     win.postMessage(JSON.stringify({ event: 'command', func, args }), 'https://www.youtube.com');
   }, []);
 
+  const musicFaderScale = Math.max(0, Math.min(1, audio.dsp.musicLevel / 100));
+  const scaledMusicVolume = Math.round(musicVolume * musicFaderScale);
+
   const effectiveMusicVolume =
     !audio.speakerEnabled || musicMuted
       ? 0
       : duckMusicOnMic && audio.micStatus === 'active' && audio.micLevel > 15
-      ? Math.max(8, Math.round(musicVolume * 0.4))
-      : musicVolume;
+      ? Math.max(8, Math.round(scaledMusicVolume * 0.4))
+      : scaledMusicVolume;
 
   // Keep selectedMusicId synced with room's linkedPlaylistId when room switches
   useEffect(() => {
@@ -726,6 +730,27 @@ export function PodcastScreen({
           </h1>
         </div>
         <div className="flex items-center gap-gutter-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              selectPodcastTab(activeTab === 'mixer' ? null : 'mixer');
+              if (activeTab !== 'mixer') {
+                rightPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
+            }}
+            aria-label="Mixer & Pengubah Suara Digital"
+            aria-expanded={activeTab === 'mixer'}
+            title="Mixer & Pengubah Suara Digital"
+            className={`inline-flex items-center justify-center w-11 h-11 rounded-full border transition-colors shrink-0 ${
+              activeTab === 'mixer'
+                ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-primary'
+                : 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
+            }`}
+          >
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              equalizer
+            </span>
+          </button>
           {canAccessCreatorMenus && (
             <button
               type="button"
@@ -1271,6 +1296,7 @@ export function PodcastScreen({
                             ? `Siaran Saya (${totalMyPendingCount})`
                             : 'Siaran Saya',
                       },
+                      { id: 'mixer', icon: 'equalizer', label: 'Mixer & Pengubah Suara' },
                       { id: 'pengaturan', icon: 'tune', label: 'Pengaturan' },
                     ]
                   : [
@@ -1280,13 +1306,14 @@ export function PodcastScreen({
                         label: siaranList.length > 0 ? `Siaran (${siaranList.length})` : 'Siaran',
                       },
                       { id: 'jadwal', icon: 'calendar_month', label: 'Jadwal' },
+                      { id: 'mixer', icon: 'equalizer', label: 'Mixer & Pengubah Suara' },
                     ];
               return (
                 <div
                   role="tablist"
                   aria-label="Kategori Podcast"
                   className={`grid ${
-                    visibleTabs.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+                    visibleTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
                   } gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container`}
                 >
                   {visibleTabs.map((tab) => {
@@ -2237,6 +2264,10 @@ export function PodcastScreen({
                   </label>
                 </section>
               </div>
+            )}
+
+            {renderedTab === 'mixer' && (
+              <DigitalSoundMixerPanel audio={audio} mode="podcast" compact />
             )}
                   </div>
                 )}

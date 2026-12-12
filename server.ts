@@ -5,7 +5,7 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
+import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,65 +17,315 @@ const isProduction = process.env.NODE_ENV === 'production';
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 
-// Module-scope GoogleGenAI clients with mandatory telemetry header
-const apiKey = process.env.GEMINI_API_KEY;
+const MISSING_GEMINI_KEY_MSG =
+  'Kunci API Gemini gratis belum terpasang. Silakan pilih atau atur GEMINI_API_KEY di panel Settings > Secrets.';
+const MISSING_OPENROUTER_KEY_MSG =
+  'Kunci API gratis OpenRouter belum terpasang. Silakan atur OPENROUTER_API_KEY di panel Settings > Secrets.';
+const MISSING_ELORA_CHAT_KEY_MSG =
+  'Kunci API AI gratis untuk Elora belum terpasang. Silakan atur OPENROUTER_API_KEY atau GEMINI_API_KEY di panel Settings > Secrets.';
 
-const ai = apiKey
-  ? new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    })
-  : null;
+const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_FREE_MODELS = [
+  'openrouter/free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemma-3-27b-it:free',
+] as const;
 
-// Dedicated v1beta client for Live API (BidiGenerateContent) & voices
-const liveAi = apiKey
-  ? new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    })
-  : null;
+let cachedKey = '';
+let cachedAi: GoogleGenAI | null = null;
+let cachedLiveAi: GoogleGenAI | null = null;
+let cachedTtsAi: GoogleGenAI | null = null;
 
-// Dedicated v1beta client for TTS (speechMetadata & speechConfig)
-const ttsAi = apiKey
-  ? new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+function getGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || '').trim();
+}
+
+function getOpenRouterApiKey(): string {
+  return (process.env.OPENROUTER_API_KEY || '').trim();
+}
+
+function getSafeRefererUrl(): string {
+  const raw = (process.env.APP_URL || '').trim();
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fallback to safe static origin
+  }
+  return 'https://lunea.app';
+}
+
+function ensureGeminiClients(): {
+  ai: GoogleGenAI;
+  liveAi: GoogleGenAI;
+  ttsAi: GoogleGenAI;
+} {
+  const key = getGeminiApiKey();
+  if (!key) {
+    throw new Error(MISSING_GEMINI_KEY_MSG);
+  }
+  if (key !== cachedKey || !cachedAi || !cachedLiveAi || !cachedTtsAi) {
+    cachedKey = key;
+    const httpOptions = {
+      headers: {
+        'User-Agent': 'aistudio-build',
       },
-    })
-  : null;
+    };
+    cachedAi = new GoogleGenAI({ apiKey: key, httpOptions });
+    cachedLiveAi = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta', httpOptions });
+    cachedTtsAi = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta', httpOptions });
+  }
+  return { ai: cachedAi, liveAi: cachedLiveAi, ttsAi: cachedTtsAi };
+}
 
 function requireAi(): GoogleGenAI {
-  if (!ai) {
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
-  }
-  return ai;
+  return ensureGeminiClients().ai;
 }
 
 function requireLiveAi(): GoogleGenAI {
-  if (!liveAi) {
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
-  }
-  return liveAi;
+  return ensureGeminiClients().liveAi;
 }
 
 function requireTtsAi(): GoogleGenAI {
-  if (!ttsAi) {
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
+  return ensureGeminiClients().ttsAi;
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\b(429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|ECONNRESET|ETIMEDOUT)\b/i.test(
+    msg
+  );
+}
+
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === maxRetries || !isRetryableGeminiError(err)) {
+        throw err;
+      }
+      const delayMs = 450 * Math.pow(2, attempt);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
-  return ttsAi;
+  throw lastErr;
+}
+
+function formatGeminiApiError(err: unknown, fallbackMsg: string): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!getGeminiApiKey() || raw.includes('GEMINI_API_KEY') || raw.includes('Settings > Secrets')) {
+    return { status: 500, message: MISSING_GEMINI_KEY_MSG };
+  }
+  if (/\b(API_KEY_INVALID|PERMISSION_DENIED|400|403)\b/i.test(raw) && /key|permission|auth/i.test(raw)) {
+    return {
+      status: 403,
+      message:
+        'Kunci API Gemini belum valid atau tidak diizinkan. Silakan periksa kembali kunci API di panel Settings > Secrets.',
+    };
+  }
+  if (/\b(429|RESOURCE_EXHAUSTED|quota)\b/i.test(raw)) {
+    return {
+      status: 429,
+      message:
+        'Batas penggunaan gratis Gemini AI sedang penuh sesaat. Coba kirim ulang sebentar lagi, atau tingkatkan kuota di Settings > Secrets.',
+    };
+  }
+  return { status: 502, message: raw || fallbackMsg };
+}
+
+class OpenRouterApiError extends Error {
+  statusCode: number;
+  retryable: boolean;
+
+  constructor(message: string, statusCode: number, retryable: boolean) {
+    super(message);
+    this.name = 'OpenRouterApiError';
+    this.statusCode = statusCode;
+    this.retryable = retryable;
+  }
+}
+
+function extractOpenRouterMessageText(content: unknown): string {
+  if (typeof content === 'string') {
+    return content.trim();
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+async function generateEloraReplyWithOpenRouter(
+  systemInstruction: string,
+  historyTurns: ChatTurn[],
+  message: string
+): Promise<string> {
+  const apiKey = getOpenRouterApiKey();
+  if (!apiKey) {
+    throw new OpenRouterApiError(MISSING_OPENROUTER_KEY_MSG, 500, false);
+  }
+
+  const messagesPayload = [
+    { role: 'system', content: systemInstruction },
+    ...historyTurns.map((t) => ({
+      role: t.role === 'model' ? 'assistant' : 'user',
+      content: t.text,
+    })),
+    { role: 'user', content: message },
+  ];
+
+  let lastErr: OpenRouterApiError | null = null;
+
+  for (const modelId of OPENROUTER_FREE_MODELS) {
+    try {
+      const response = await fetch(OPENROUTER_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': getSafeRefererUrl(),
+          'X-Title': 'Lunea - Elora Care',
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages: messagesPayload,
+          temperature: 0.75,
+          max_tokens: 700,
+        }),
+        signal: AbortSignal.timeout(25_000),
+      });
+
+      const rawText = await response.text();
+      let parsed: {
+        choices?: Array<{ message?: { content?: unknown } }>;
+        error?: { message?: string; code?: number };
+      } | null = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+
+      if (!response.ok) {
+        const upstreamMsg = parsed?.error?.message || `OpenRouter HTTP ${response.status}`;
+        if (response.status === 401 || response.status === 403) {
+          throw new OpenRouterApiError(
+            'Kunci API OpenRouter tidak valid atau ditolak. Silakan periksa kembali OPENROUTER_API_KEY di panel Settings > Secrets.',
+            403,
+            false
+          );
+        }
+        if (response.status === 402) {
+          throw new OpenRouterApiError(
+            'Model OpenRouter memerlukan kredit tambahan. Gunakan jalur model gratis atau atur kunci API di Settings > Secrets.',
+            402,
+            false
+          );
+        }
+        const isRetryableStatus =
+          response.status === 404 ||
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500;
+        const friendly =
+          response.status === 429
+            ? 'Batas penggunaan gratis OpenRouter sedang padat sesaat. Coba kirim ulang sebentar lagi.'
+            : `Layanan OpenRouter gratis sedang sibuk (${upstreamMsg}).`;
+        lastErr = new OpenRouterApiError(friendly, response.status === 429 ? 429 : 502, isRetryableStatus);
+        if (isRetryableStatus) {
+          continue;
+        }
+        throw lastErr;
+      }
+
+      const reply = extractOpenRouterMessageText(parsed?.choices?.[0]?.message?.content);
+      if (reply) {
+        return reply;
+      }
+      lastErr = new OpenRouterApiError(
+        'Model OpenRouter mengembalikan respons kosong.',
+        502,
+        true
+      );
+    } catch (err) {
+      if (err instanceof OpenRouterApiError) {
+        lastErr = err;
+        if (!err.retryable) {
+          throw err;
+        }
+        continue;
+      }
+      const errMsg = err instanceof Error ? err.message : 'Koneksi ke OpenRouter terganggu.';
+      lastErr = new OpenRouterApiError(errMsg, 502, true);
+    }
+  }
+
+  throw (
+    lastErr ||
+    new OpenRouterApiError('Elora belum dapat tersambung ke layanan OpenRouter gratis saat ini.', 502, true)
+  );
+}
+
+async function generateEloraReplyWithGemini(
+  systemInstruction: string,
+  historyTurns: ChatTurn[],
+  message: string
+): Promise<string> {
+  const client = requireAi();
+  const contents = [
+    ...historyTurns.map((t) => ({
+      role: t.role,
+      parts: [{ text: t.text }],
+    })),
+    {
+      role: 'user' as const,
+      parts: [{ text: message }],
+    },
+  ];
+
+  try {
+    const response = await withGeminiRetry(() =>
+      client.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      })
+    );
+    return (response.text || '').trim();
+  } catch (primaryErr) {
+    if (!isRetryableGeminiError(primaryErr)) {
+      throw primaryErr;
+    }
+    const fallbackResponse = await withGeminiRetry(
+      () =>
+        client.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents,
+          config: {
+            systemInstruction,
+          },
+        }),
+      1
+    );
+    return (fallbackResponse.text || '').trim();
+  }
 }
 
 interface ChatTurn {
@@ -89,6 +339,7 @@ interface EloraChatBody {
   userName?: string;
   mode?: 'chat' | 'voice';
   mood?: string;
+  provider?: 'auto' | 'openrouter' | 'gemini';
 }
 
 function buildEloraPersonaInstruction(userName: string, modeHint: string, mood?: string): string {
@@ -1065,7 +1316,7 @@ app.delete('/api/karaoke-rooms/:roomId/duet-requests/:requestId', (req, res) => 
   res.json({ ok: true });
 });
 
-// Comforting text chat with Elora (gemini-4-hydrogen)
+// Comforting text chat with Elora (OpenRouter Free primary when configured + Gemini Free fallback)
 app.post('/api/elora/chat', async (req, res) => {
   try {
     const body = (req.body || {}) as EloraChatBody;
@@ -1092,7 +1343,24 @@ app.post('/api/elora/chat', async (req, res) => {
           .slice(-12)
       : [];
 
-    const client = requireAi();
+    const requestedProvider =
+      body.provider === 'openrouter' || body.provider === 'gemini' ? body.provider : 'auto';
+
+    const hasOpenRouter = Boolean(getOpenRouterApiKey());
+    const hasGemini = Boolean(getGeminiApiKey());
+
+    if (requestedProvider === 'openrouter' && !hasOpenRouter) {
+      res.status(500).json({ error: MISSING_OPENROUTER_KEY_MSG });
+      return;
+    }
+    if (requestedProvider === 'gemini' && !hasGemini) {
+      res.status(500).json({ error: MISSING_GEMINI_KEY_MSG });
+      return;
+    }
+    if (!hasOpenRouter && !hasGemini) {
+      res.status(500).json({ error: MISSING_ELORA_CHAT_KEY_MSG });
+      return;
+    }
 
     const modeHint =
       body.mode === 'voice'
@@ -1101,26 +1369,21 @@ app.post('/api/elora/chat', async (req, res) => {
 
     const systemInstruction = buildEloraPersonaInstruction(userName, modeHint, body.mood);
 
-    const contents = [
-      ...historyTurns.map((t) => ({
-        role: t.role,
-        parts: [{ text: t.text }],
-      })),
-      {
-        role: 'user' as const,
-        parts: [{ text: message }],
-      },
-    ];
+    let reply = '';
+    if (requestedProvider === 'openrouter' || (requestedProvider === 'auto' && hasOpenRouter)) {
+      try {
+        reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
+      } catch (openRouterErr) {
+        if (requestedProvider === 'auto' && hasGemini) {
+          reply = await generateEloraReplyWithGemini(systemInstruction, historyTurns, message);
+        } else {
+          throw openRouterErr;
+        }
+      }
+    } else {
+      reply = await generateEloraReplyWithGemini(systemInstruction, historyTurns, message);
+    }
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction,
-      },
-    });
-
-    const reply = (response.text || '').trim();
     if (!reply) {
       res.status(502).json({ error: 'Elora tidak dapat memberikan respons saat ini. Coba lagi sebentar.' });
       return;
@@ -1128,9 +1391,12 @@ app.post('/api/elora/chat', async (req, res) => {
 
     res.json({ reply });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat menghubungi Elora AI.';
-    const status = message.includes('GEMINI_API_KEY') ? 500 : 502;
-    res.status(status).json({ error: message });
+    if (err instanceof OpenRouterApiError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    const formatted = formatGeminiApiError(err, 'Terjadi kesalahan saat menghubungi Elora AI.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -1150,30 +1416,32 @@ app.post('/api/elora/tts', async (req, res) => {
         : 'Zephyr';
 
     const client = requireTtsAi();
-    const response = await client.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text,
-              speechMetadata: {
-                style: 'Warm, soothing, gentle, comforting companion voice speaking slowly and reassuringly',
+    const response = await withGeminiRetry(() =>
+      client.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text,
+                speechMetadata: {
+                  style: 'Warm, soothing, gentle, comforting companion voice speaking slowly and reassuringly',
+                },
               },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
             },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
           },
         },
-      },
-    });
+      })
+    );
 
     const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
     if (!base64Audio) {
@@ -1183,9 +1451,8 @@ app.post('/api/elora/tts', async (req, res) => {
 
     res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Gagal membuat audio suara Elora.';
-    const status = message.includes('GEMINI_API_KEY') ? 500 : 502;
-    res.status(status).json({ error: message });
+    const formatted = formatGeminiApiError(err, 'Gagal membuat audio suara Elora.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -1204,22 +1471,24 @@ app.post('/api/transcribe', async (req, res) => {
     }
 
     const client = requireAi();
-    const response = await client.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: audioBase64,
+    const response = await withGeminiRetry(() =>
+      client.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: audioBase64,
+              },
             },
-          },
-          {
-            text: 'Transkripsikan rekaman audio ini secara akurat dan rapi sesuai ucapan pembicara (utamakan ejaan yang natural dan nyaman dibaca sebagai catatan pribadi).',
-          },
-        ],
-      },
-    });
+            {
+              text: 'Transkripsikan rekaman audio ini secara akurat dan rapi sesuai ucapan pembicara (utamakan ejaan yang natural dan nyaman dibaca sebagai catatan pribadi).',
+            },
+          ],
+        },
+      })
+    );
 
     const transcript = (response.text || '').trim();
     if (!transcript) {
@@ -1229,9 +1498,8 @@ app.post('/api/transcribe', async (req, res) => {
 
     res.json({ transcript });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Gagal mentranskripsi berkas audio.';
-    const status = message.includes('GEMINI_API_KEY') ? 500 : 502;
-    res.status(status).json({ error: message });
+    const formatted = formatGeminiApiError(err, 'Gagal mentranskripsi berkas audio.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -1292,8 +1560,8 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
           }
         },
         onerror: (err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Koneksi suara langsung dengan Elora terputus.';
-          sendWsJson(clientWs, { type: 'error', message: msg });
+          const { message } = formatGeminiApiError(err, 'Koneksi suara langsung dengan Elora terputus.');
+          sendWsJson(clientWs, { type: 'error', message });
         },
         onclose: () => {
           sendWsJson(clientWs, { type: 'closed' });
@@ -1301,8 +1569,8 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Gagal memulai sesi suara Elora.';
-    sendWsJson(clientWs, { type: 'error', message: msg });
+    const { message } = formatGeminiApiError(err, 'Gagal memulai sesi suara Elora.');
+    sendWsJson(clientWs, { type: 'error', message });
     clientWs.close();
     return;
   }
@@ -1369,8 +1637,8 @@ async function handleTranscribeLiveConnection(clientWs: WebSocket) {
           }
         },
         onerror: (err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Koneksi transkripsi langsung terputus.';
-          sendWsJson(clientWs, { type: 'error', message: msg });
+          const { message } = formatGeminiApiError(err, 'Koneksi transkripsi langsung terputus.');
+          sendWsJson(clientWs, { type: 'error', message });
         },
         onclose: () => {
           sendWsJson(clientWs, { type: 'closed' });
@@ -1378,8 +1646,8 @@ async function handleTranscribeLiveConnection(clientWs: WebSocket) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Gagal memulai transkripsi suara langsung.';
-    sendWsJson(clientWs, { type: 'error', message: msg });
+    const { message } = formatGeminiApiError(err, 'Gagal memulai transkripsi suara langsung.');
+    sendWsJson(clientWs, { type: 'error', message });
     clientWs.close();
     return;
   }
@@ -1463,8 +1731,8 @@ async function handleTranslateLiveConnection(clientWs: WebSocket, urlObj: URL) {
           }
         },
         onerror: (err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Koneksi penerjemah suara langsung terputus.';
-          sendWsJson(clientWs, { type: 'error', message: msg });
+          const { message } = formatGeminiApiError(err, 'Koneksi penerjemah suara langsung terputus.');
+          sendWsJson(clientWs, { type: 'error', message });
         },
         onclose: () => {
           sendWsJson(clientWs, { type: 'closed' });
@@ -1472,8 +1740,8 @@ async function handleTranslateLiveConnection(clientWs: WebSocket, urlObj: URL) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Gagal memulai penerjemah suara langsung.';
-    sendWsJson(clientWs, { type: 'error', message: msg });
+    const { message } = formatGeminiApiError(err, 'Gagal memulai penerjemah suara langsung.');
+    sendWsJson(clientWs, { type: 'error', message });
     clientWs.close();
     return;
   }

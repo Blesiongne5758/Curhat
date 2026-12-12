@@ -505,6 +505,15 @@
           "type": "string",
           "enum": ["Menunggu", "Disetujui", "Ditolak"]
         },
+        "qrisProofDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["Belum Bayar", "Menunggu Verifikasi", "Terverifikasi"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -789,6 +798,11 @@
         "waiveDowry": {
           "type": "boolean"
         },
+        "adminQrisImageDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -1011,6 +1025,16 @@
         "handlingFeeIdr": {
           "type": "number"
         },
+        "adminQrisImageDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
+        "vendorQrisImageDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -1071,6 +1095,23 @@
         "status": {
           "type": "string",
           "enum": ["Menunggu", "Diproses", "Dikirim", "Selesai", "Dibatalkan"]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["QRIS Admin", "QRIS Vendor", "COD"]
+        },
+        "qrisProofDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["Menunggu Verifikasi", "Terverifikasi", "COD"]
+        },
+        "sourceChannel": {
+          "type": "string",
+          "enum": ["Katalog", "Scan Kasir Vendor"]
         },
         "createdAt": {
           "type": "string",

@@ -136,6 +136,9 @@ const RegisterScreen = lazy(() =>
 const TantanganScreen = lazy(() =>
   import('./screens/TantanganScreen').then((m) => ({ default: m.TantanganScreen }))
 );
+const VendorPetshopScreen = lazy(() =>
+  import('./screens/VendorPetshopScreen').then((m) => ({ default: m.VendorPetshopScreen }))
+);
 import type {
   AdminAnalyticsSummary,
   AdminUserEntry,
@@ -156,6 +159,7 @@ import type {
   PetListing,
   PetshopOrder,
   PetshopOrderStatus,
+  PetshopPaymentMethod,
   PetshopProduct,
   PetshopSettings,
   PodcastBroadcast,
@@ -165,6 +169,9 @@ import type {
   RandomSpotlightOffer,
   RandomSpotlightTarget,
   ScreenId,
+  SharedQrisConfig,
+  StaffAccount,
+  StaffRole,
   UserProfile,
 } from './types/lunea';
 
@@ -262,11 +269,25 @@ export default function App() {
     }
   });
 
-  const [currentScreen, setCurrentScreen] = useState<ScreenId>(() =>
-    initialSnapshot.isSignedInLocally && initialSnapshot.currentScreen
+  const [deepLinkProductId, setDeepLinkProductId] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('product');
+    } catch {
+      return null;
+    }
+  });
+
+  const [currentScreen, setCurrentScreen] = useState<ScreenId>(() => {
+    try {
+      const productParam = new URLSearchParams(window.location.search).get('product');
+      if (productParam) return 'petshop';
+    } catch {
+      // Ignore query parse error
+    }
+    return initialSnapshot.isSignedInLocally && initialSnapshot.currentScreen
       ? initialSnapshot.currentScreen
-      : 'welcome'
-  );
+      : 'welcome';
+  });
   const [tantanganTab, setTantanganTab] = useState<'tantangan' | 'polling'>('tantangan');
   const [isSignedInLocally, setIsSignedInLocally] = useState<boolean>(
     Boolean(initialSnapshot.isSignedInLocally)
@@ -349,6 +370,8 @@ export default function App() {
   const [eloraError, setEloraError] = useState<string | null>(null);
   const [adminAnalytics, setAdminAnalytics] = useState<AdminAnalyticsSummary | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
+  const [staffAccountsLoading, setStaffAccountsLoading] = useState(false);
   const [spotlightOffer, setSpotlightOffer] = useState<RandomSpotlightOffer | null>(null);
   const [spotlightFeedback, setSpotlightFeedback] = useState<{
     status: 'accepted' | 'rejected';
@@ -356,6 +379,7 @@ export default function App() {
   } | null>(null);
 
   const visitorIdRef = useRef<string>(getOrCreateVisitorId());
+  const staffSessionTokenRef = useRef<string | null>(null);
 
   const pendingRegistrationRef = useRef<{
     username?: string;
@@ -450,6 +474,194 @@ export default function App() {
       window.clearTimeout(idleTimer);
     };
   }, []);
+
+  // Hydrate shared QRIS images + Petshop POS catalog/orders from backend
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/payment-qris')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            qrisConfig?: SharedQrisConfig;
+            products?: PetshopProduct[];
+            orders?: PetshopOrder[];
+            petshopSettings?: Partial<PetshopSettings> | null;
+            adoptionSettings?: Partial<AdoptionSettings> | null;
+          } | null
+        ) => {
+          if (!data || cancelled) return;
+          if (data.qrisConfig || data.petshopSettings) {
+            setPetshopSettings((prev) => ({
+              ...prev,
+              ...(data.petshopSettings || {}),
+              adminQrisImageDataUrl:
+                data.qrisConfig?.adminPetshopQrisDataUrl ?? prev.adminQrisImageDataUrl,
+              vendorQrisImageDataUrl:
+                data.qrisConfig?.vendorPetshopQrisDataUrl ?? prev.vendorQrisImageDataUrl,
+            }));
+          }
+          if (data.qrisConfig || data.adoptionSettings) {
+            setAdoptionSettings((prev) => ({
+              ...prev,
+              ...(data.adoptionSettings || {}),
+              adminQrisImageDataUrl:
+                data.qrisConfig?.adminAdoptionQrisDataUrl ?? prev.adminQrisImageDataUrl,
+            }));
+          }
+          if (Array.isArray(data.products) && data.products.length > 0) {
+            setPetshopProducts((prev) => mergeById(data.products!, prev));
+          }
+          if (Array.isArray(data.orders) && data.orders.length > 0) {
+            setPetshopOrders((prev) => mergeById(data.orders!, prev));
+          }
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const ensureAdminOrStaffToken = useCallback(async (): Promise<string | null> => {
+    if (staffSessionTokenRef.current) {
+      return staffSessionTokenRef.current;
+    }
+    try {
+      const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : undefined;
+      const res = await fetch('/api/staff/admin-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(idToken ? { idToken } : { previewAdminMode: true }),
+      });
+      if (!res.ok) return null;
+      const payload = (await res.json()) as { token?: string };
+      if (payload.token) {
+        staffSessionTokenRef.current = payload.token;
+        return payload.token;
+      }
+    } catch {
+      // Ignore transient auth exchange errors
+    }
+    return null;
+  }, []);
+
+  const handleRefreshStaffAccounts = useCallback(async () => {
+    setStaffAccountsLoading(true);
+    try {
+      const token = await ensureAdminOrStaffToken();
+      if (!token) return;
+      const res = await fetch('/api/staff/accounts', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const payload = (await res.json()) as { items?: StaffAccount[] };
+      if (Array.isArray(payload.items)) {
+        setStaffAccounts(payload.items);
+      }
+    } finally {
+      setStaffAccountsLoading(false);
+    }
+  }, [ensureAdminOrStaffToken]);
+
+  const handleCreateStaffAccount = async (payload: {
+    username: string;
+    password: string;
+    displayName: string;
+    divisionName?: string;
+    role: StaffRole;
+    notes?: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const token = await ensureAdminOrStaffToken();
+    if (!token) {
+      return { ok: false, error: 'Sesi Admin belum terverifikasi. Masuk sebagai Admin terlebih dahulu.' };
+    }
+    try {
+      const res = await fetch('/api/staff/accounts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { item?: StaffAccount; error?: string };
+      if (!res.ok || !data.item) {
+        return { ok: false, error: data.error || 'Gagal membuat akun mitra/staf.' };
+      }
+      setStaffAccounts((prev) => [data.item!, ...prev.filter((a) => a.id !== data.item!.id)]);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menghubungi server.',
+      };
+    }
+  };
+
+  const handleUpdateStaffAccount = async (
+    accountId: string,
+    updates: {
+      isActive?: boolean;
+      password?: string;
+      displayName?: string;
+      divisionName?: string;
+      role?: StaffRole;
+      notes?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const token = await ensureAdminOrStaffToken();
+    if (!token) {
+      return { ok: false, error: 'Sesi Admin belum terverifikasi.' };
+    }
+    try {
+      const res = await fetch(`/api/staff/accounts/${encodeURIComponent(accountId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(updates),
+      });
+      const data = (await res.json()) as { item?: StaffAccount; error?: string };
+      if (!res.ok || !data.item) {
+        return { ok: false, error: data.error || 'Gagal memperbarui akun mitra/staf.' };
+      }
+      setStaffAccounts((prev) => prev.map((a) => (a.id === accountId ? data.item! : a)));
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menghubungi server.',
+      };
+    }
+  };
+
+  const handleDeleteStaffAccount = async (
+    accountId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const token = await ensureAdminOrStaffToken();
+    if (!token) {
+      return { ok: false, error: 'Sesi Admin belum terverifikasi.' };
+    }
+    try {
+      const res = await fetch(`/api/staff/accounts/${encodeURIComponent(accountId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const data = (await res.json()) as { error?: string };
+        return { ok: false, error: data.error || 'Gagal menghapus akun.' };
+      }
+      setStaffAccounts((prev) => prev.filter((a) => a.id !== accountId));
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menghubungi server.',
+      };
+    }
+  };
 
   const hydrateCloudWorkspace = useCallback(async (uid: string, isAdminUser: boolean) => {
     const [cloudDiaries, cloudElora, communityData] = await Promise.all([
@@ -922,13 +1134,55 @@ export default function App() {
 
   const handleUsernameLogin = async (
     rawUsername: string,
-    rawPassword: string
+    rawPassword: string,
+    mode: 'user' | 'staff' = 'user'
   ): Promise<{ ok: boolean; message?: string }> => {
+    if (mode === 'staff') {
+      try {
+        const res = await fetch('/api/staff/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: rawUsername.trim(), password: rawPassword }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          account?: StaffAccount;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.account) {
+          return {
+            ok: false,
+            message: data.error || 'Username atau kata sandi mitra/staf tidak cocok.',
+          };
+        }
+        staffSessionTokenRef.current = data.token;
+        setAuthError(null);
+        setUser({
+          ...DEFAULT_USER,
+          uid: data.account.id,
+          username: data.account.username,
+          displayName: data.account.displayName,
+          bio: `${data.account.divisionName}${data.account.notes ? ` · ${data.account.notes}` : ''}`,
+          role: 'user',
+          staffRole: data.account.role,
+          staffAccountId: data.account.id,
+          divisionName: data.account.divisionName,
+          isCloudSynced: false,
+        });
+        setIsSignedInLocally(true);
+        handleNavigate('vendor');
+        return { ok: true };
+      } catch {
+        return { ok: false, message: 'Gagal terhubung ke server autentikasi mitra.' };
+      }
+    }
+
     const clean = sanitizeUsername(rawUsername);
     const valid = await verifyLocalAccountPassword(clean, rawPassword);
     if (!valid) {
       return { ok: false, message: 'Password tidak sesuai untuk username ini.' };
     }
+    staffSessionTokenRef.current = null;
     setAuthError(null);
     setUser((prev) => ({
       ...prev,
@@ -937,6 +1191,9 @@ export default function App() {
         prev.username === clean && prev.displayName
           ? prev.displayName
           : clean.charAt(0).toUpperCase() + clean.slice(1),
+      staffRole: undefined,
+      staffAccountId: undefined,
+      divisionName: undefined,
       isCloudSynced: Boolean(auth?.currentUser),
     }));
     setIsSignedInLocally(true);
@@ -2453,7 +2710,8 @@ export default function App() {
   const handleSubmitAdoption = async (
     pet: PetListing,
     applicantName: string,
-    contact: string
+    contact: string,
+    qrisProofDataUrl?: string
   ) => {
     let reqId = `req-local-${Date.now()}`;
     if (auth?.currentUser) {
@@ -2462,7 +2720,8 @@ export default function App() {
         pet.name,
         auth?.currentUser.uid,
         applicantName,
-        contact
+        contact,
+        qrisProofDataUrl
       );
     }
 
@@ -2474,6 +2733,8 @@ export default function App() {
       applicantName,
       contact,
       status: 'Menunggu',
+      qrisProofDataUrl,
+      paymentStatus: qrisProofDataUrl ? 'Menunggu Verifikasi' : 'Belum Bayar',
       createdAtLabel: 'Baru saja',
     };
     setAdoptionRequests((prev) => [newReq, ...prev]);
@@ -2485,10 +2746,21 @@ export default function App() {
   const handleUpdateAdoptionStatus = async (
     petId: string,
     requestId: string,
-    status: AdoptionRequest['status']
+    status: AdoptionRequest['status'],
+    paymentStatus?: AdoptionRequest['paymentStatus']
   ) => {
+    const nextPaymentStatus =
+      paymentStatus || (status === 'Disetujui' ? 'Terverifikasi' : undefined);
     setAdoptionRequests((prev) =>
-      prev.map((r) => (r.id === requestId ? { ...r, status } : r))
+      prev.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status,
+              paymentStatus: nextPaymentStatus || r.paymentStatus,
+            }
+          : r
+      )
     );
     if (status === 'Disetujui') {
       setPets((prev) =>
@@ -2496,7 +2768,7 @@ export default function App() {
       );
     }
     if (auth?.currentUser) {
-      await updateAdoptionRequestStatusInFirestore(petId, requestId, status);
+      await updateAdoptionRequestStatusInFirestore(petId, requestId, status, nextPaymentStatus);
     }
   };
 
@@ -2643,6 +2915,7 @@ export default function App() {
     } catch (err) {
       console.error(err);
     }
+    staffSessionTokenRef.current = null;
     setIsSignedInLocally(false);
     setUser(DEFAULT_USER);
     setCurrentScreen('welcome');
@@ -2733,10 +3006,101 @@ export default function App() {
     }
   };
 
+  const syncCatalogToBackend = useCallback(
+    async (
+      nextProducts?: PetshopProduct[],
+      nextShopSettings?: PetshopSettings,
+      nextAdoptSettings?: AdoptionSettings
+    ) => {
+      const token = await ensureAdminOrStaffToken();
+      if (!token) return;
+      await fetch('/api/petshop/sync-catalog', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...(nextProducts ? { products: nextProducts } : {}),
+          ...(nextShopSettings ? { petshopSettings: nextShopSettings } : {}),
+          ...(nextAdoptSettings ? { adoptionSettings: nextAdoptSettings } : {}),
+        }),
+      }).catch(() => {});
+    },
+    [ensureAdminOrStaffToken]
+  );
+
   const handleSaveAdoptionSettings = async (settings: AdoptionSettings) => {
     setAdoptionSettings(settings);
     if (auth?.currentUser) {
       await saveAdoptionSettingsInFirestore(settings);
+    }
+    await syncCatalogToBackend(undefined, undefined, settings);
+  };
+
+  const handleSaveAdminQris = async (target: 'petshop' | 'adoption', dataUrl: string | null) => {
+    const token = await ensureAdminOrStaffToken();
+    if (target === 'adoption') {
+      const next: AdoptionSettings = {
+        ...adoptionSettings,
+        adminQrisImageDataUrl: dataUrl || undefined,
+      };
+      setAdoptionSettings(next);
+      if (auth?.currentUser) {
+        await saveAdoptionSettingsInFirestore(next);
+      }
+      if (token) {
+        await fetch('/api/payment-qris', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ adminAdoptionQrisDataUrl: dataUrl }),
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    const nextShop: PetshopSettings = {
+      ...petshopSettings,
+      adminQrisImageDataUrl: dataUrl || undefined,
+    };
+    setPetshopSettings(nextShop);
+    if (auth?.currentUser) {
+      await savePetshopSettingsInFirestore(nextShop);
+    }
+    if (token) {
+      await fetch('/api/payment-qris', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ adminPetshopQrisDataUrl: dataUrl }),
+      }).catch(() => {});
+    }
+  };
+
+  const handleSaveVendorQris = async (dataUrl: string | null) => {
+    const token = await ensureAdminOrStaffToken();
+    const nextShop: PetshopSettings = {
+      ...petshopSettings,
+      vendorQrisImageDataUrl: dataUrl || undefined,
+    };
+    setPetshopSettings(nextShop);
+    if (auth?.currentUser) {
+      await savePetshopSettingsInFirestore(nextShop);
+    }
+    if (token) {
+      await fetch('/api/payment-qris', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ vendorPetshopQrisDataUrl: dataUrl }),
+      }).catch(() => {});
     }
   };
 
@@ -2750,12 +3114,23 @@ export default function App() {
     shippingFeeIdr: number;
     handlingFeeIdr: number;
     totalIdr: number;
+    paymentMethod?: PetshopPaymentMethod;
+    qrisProofDataUrl?: string;
+    sourceChannel?: 'Katalog' | 'Scan Kasir Vendor';
   }) => {
     const buyerId = auth?.currentUser?.uid || user.uid;
     const totalItemsCount = payload.items.reduce((sum, item) => sum + item.quantity, 0);
     const itemsSummary = payload.items
       .map((item) => `${item.product.name} x${item.quantity}`)
       .join(', ');
+    const paymentMethod: PetshopPaymentMethod = payload.paymentMethod || 'QRIS Vendor';
+    const paymentStatus: PetshopOrder['paymentStatus'] =
+      paymentMethod === 'COD'
+        ? 'COD'
+        : payload.qrisProofDataUrl && payload.sourceChannel === 'Scan Kasir Vendor'
+        ? 'Terverifikasi'
+        : 'Menunggu Verifikasi';
+    const sourceChannel: PetshopOrder['sourceChannel'] = payload.sourceChannel || 'Katalog';
 
     let id = `order-local-${Date.now()}`;
     if (auth?.currentUser) {
@@ -2772,7 +3147,42 @@ export default function App() {
         handlingFeeIdr: payload.handlingFeeIdr,
         totalIdr: payload.totalIdr,
         status: 'Menunggu',
+        paymentMethod,
+        qrisProofDataUrl: payload.qrisProofDataUrl,
+        paymentStatus,
+        sourceChannel,
       });
+    } else {
+      try {
+        const res = await fetch('/api/petshop/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            buyerId,
+            buyerName: payload.buyerName,
+            contact: payload.contact,
+            shippingAddress: payload.shippingAddress,
+            note: payload.note,
+            itemsSummary,
+            totalItemsCount,
+            subtotalIdr: payload.subtotalIdr,
+            shippingFeeIdr: payload.shippingFeeIdr,
+            handlingFeeIdr: payload.handlingFeeIdr,
+            totalIdr: payload.totalIdr,
+            status: 'Menunggu',
+            paymentMethod,
+            qrisProofDataUrl: payload.qrisProofDataUrl,
+            paymentStatus,
+            sourceChannel,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { item?: PetshopOrder };
+          if (data.item?.id) id = data.item.id;
+        }
+      } catch {
+        // Non-fatal server POS order fallback
+      }
     }
 
     const newOrder: PetshopOrder = {
@@ -2789,23 +3199,27 @@ export default function App() {
       handlingFeeIdr: payload.handlingFeeIdr,
       totalIdr: payload.totalIdr,
       status: 'Menunggu',
+      paymentMethod,
+      qrisProofDataUrl: payload.qrisProofDataUrl,
+      paymentStatus,
+      sourceChannel,
       createdAtLabel: 'Baru saja',
     };
     setPetshopOrders((prev) => [newOrder, ...prev]);
 
     const qtyByProductId = new Map(payload.items.map((item) => [item.product.id, item.quantity]));
-    setPetshopProducts((prev) =>
-      prev.map((prod) => {
-        const orderedQty = qtyByProductId.get(prod.id);
-        if (!orderedQty) return prod;
-        const nextStock = Math.max(0, prod.stock - orderedQty);
-        return {
-          ...prod,
-          stock: nextStock,
-          status: nextStock === 0 ? 'Habis' : prod.status,
-        };
-      })
-    );
+    const updatedProducts = petshopProducts.map((prod) => {
+      const orderedQty = qtyByProductId.get(prod.id);
+      if (!orderedQty) return prod;
+      const nextStock = Math.max(0, prod.stock - orderedQty);
+      return {
+        ...prod,
+        stock: nextStock,
+        status: nextStock === 0 ? ('Habis' as const) : prod.status,
+      };
+    });
+    setPetshopProducts(updatedProducts);
+    void syncCatalogToBackend(updatedProducts);
   };
 
   const handleAdminAddPetshopProduct = async (data: Omit<PetshopProduct, 'id'>) => {
@@ -2817,26 +3231,30 @@ export default function App() {
         console.error(err);
       }
     }
-    setPetshopProducts((prev) => [{ ...data, id }, ...prev]);
+    const nextList = [{ ...data, id }, ...petshopProducts];
+    setPetshopProducts(nextList);
+    await syncCatalogToBackend(nextList);
   };
 
   const handleAdminUpdatePetshopProduct = async (
     productId: string,
     updates: Partial<Omit<PetshopProduct, 'id'>>
   ) => {
-    setPetshopProducts((prev) =>
-      prev.map((p) => (p.id === productId ? { ...p, ...updates } : p))
-    );
+    const nextList = petshopProducts.map((p) => (p.id === productId ? { ...p, ...updates } : p));
+    setPetshopProducts(nextList);
     if (auth?.currentUser) {
       await updatePetshopProductInFirestore(productId, updates);
     }
+    await syncCatalogToBackend(nextList);
   };
 
   const handleAdminDeletePetshopProduct = async (productId: string) => {
-    setPetshopProducts((prev) => prev.filter((p) => p.id !== productId));
+    const nextList = petshopProducts.filter((p) => p.id !== productId);
+    setPetshopProducts(nextList);
     if (auth?.currentUser) {
       await deletePetshopProductInFirestore(productId);
     }
+    await syncCatalogToBackend(nextList);
   };
 
   const handleSavePetshopSettings = async (settings: PetshopSettings) => {
@@ -2844,17 +3262,38 @@ export default function App() {
     if (auth?.currentUser) {
       await savePetshopSettingsInFirestore(settings);
     }
+    await syncCatalogToBackend(undefined, settings);
   };
 
   const handleUpdatePetshopOrderStatus = async (
     orderId: string,
-    status: PetshopOrderStatus
+    status: PetshopOrderStatus,
+    paymentStatus?: PetshopOrder['paymentStatus']
   ) => {
     setPetshopOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status } : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status,
+              paymentStatus: paymentStatus || o.paymentStatus,
+            }
+          : o
+      )
     );
     if (auth?.currentUser) {
-      await updatePetshopOrderStatusInFirestore(orderId, status);
+      await updatePetshopOrderStatusInFirestore(orderId, status, paymentStatus);
+    }
+    const token = await ensureAdminOrStaffToken();
+    if (token) {
+      await fetch(`/api/petshop/orders/${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status, ...(paymentStatus ? { paymentStatus } : {}) }),
+      }).catch(() => {});
     }
   };
 
@@ -3110,8 +3549,32 @@ export default function App() {
             products={petshopProducts}
             settings={petshopSettings}
             orders={petshopOrders}
+            initialProductId={deepLinkProductId}
+            onClearInitialProduct={() => setDeepLinkProductId(null)}
             onNavigate={handleNavigate}
             onPlaceOrder={handlePlacePetshopOrder}
+          />
+        )}
+
+        {currentScreen === 'vendor' && (
+          <VendorPetshopScreen
+            user={user}
+            products={petshopProducts}
+            petshopSettings={petshopSettings}
+            adoptionSettings={adoptionSettings}
+            orders={petshopOrders}
+            adoptionRequests={adoptionRequests}
+            onNavigate={handleNavigate}
+            onAddProduct={handleAdminAddPetshopProduct}
+            onUpdateProduct={handleAdminUpdatePetshopProduct}
+            onDeleteProduct={handleAdminDeletePetshopProduct}
+            onSavePetshopSettings={handleSavePetshopSettings}
+            onSaveAdoptionSettings={handleSaveAdoptionSettings}
+            onSaveVendorQris={handleSaveVendorQris}
+            onSaveAdminQris={handleSaveAdminQris}
+            onPlacePosOrder={handlePlacePetshopOrder}
+            onUpdateOrderStatus={handleUpdatePetshopOrderStatus}
+            onUpdateAdoptionStatus={handleUpdateAdoptionStatus}
           />
         )}
 
@@ -3169,6 +3632,7 @@ export default function App() {
             onDeletePet={handleAdminDeletePet}
             onUpdateAdoptionStatus={handleUpdateAdoptionStatus}
             onSaveSettings={handleSaveAdoptionSettings}
+            onSaveAdminQris={handleSaveAdminQris}
             onAddPetshopProduct={handleAdminAddPetshopProduct}
             onUpdatePetshopProduct={handleAdminUpdatePetshopProduct}
             onDeletePetshopProduct={handleAdminDeletePetshopProduct}
@@ -3176,6 +3640,12 @@ export default function App() {
             onUpdatePetshopOrderStatus={handleUpdatePetshopOrderStatus}
             onUpdateReportStatus={handleUpdateReportStatus}
             onSeedDatabase={handleSeedDatabase}
+            staffAccounts={staffAccounts}
+            staffAccountsLoading={staffAccountsLoading}
+            onRefreshStaffAccounts={handleRefreshStaffAccounts}
+            onCreateStaffAccount={handleCreateStaffAccount}
+            onUpdateStaffAccount={handleUpdateStaffAccount}
+            onDeleteStaffAccount={handleDeleteStaffAccount}
           />
         )}
         </Suspense>

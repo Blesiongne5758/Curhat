@@ -67,6 +67,32 @@ export function DesktopSidebar({
 
           <div className="my-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant" />
 
+          {(user.role === 'admin' || Boolean(user.staffRole)) && (
+            <button
+              type="button"
+              onClick={() => onNavigate('vendor')}
+              className={`flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded-lg text-left transition-colors duration-state-change min-h-[44px] ${
+                currentScreen === 'vendor'
+                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container'
+              }`}
+            >
+              <span
+                className={`material-symbols-outlined text-title-lg ${currentScreen === 'vendor' ? 'material-symbols-filled' : ''}`}
+                aria-hidden="true"
+              >
+                qr_code_scanner
+              </span>
+              <span className="font-label text-label-lg whitespace-nowrap truncate">
+                {user.staffRole === 'marketing'
+                  ? 'Portal Marketing'
+                  : user.staffRole === 'keuangan'
+                  ? 'Portal Keuangan'
+                  : 'Portal Vendor & Kasir'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onNavigate('admin')}

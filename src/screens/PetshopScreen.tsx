@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { QrCameraScannerModal } from '../components/QrCameraScannerModal';
+import { QrProductPrintModal } from '../components/QrProductPrintModal';
 import { ResilientImage } from '../components/ResilientImage';
 import {
   PET_CATEGORY_OPTIONS,
@@ -6,9 +8,11 @@ import {
   formatRupiah,
   getPetshopProductImage,
 } from '../data/luneaAssets';
+import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import type {
   PetCategory,
   PetshopOrder,
+  PetshopPaymentMethod,
   PetshopProduct,
   PetshopProductCategory,
   PetshopSettings,
@@ -21,6 +25,8 @@ interface PetshopScreenProps {
   products: PetshopProduct[];
   settings: PetshopSettings;
   orders: PetshopOrder[];
+  initialProductId?: string | null;
+  onClearInitialProduct?: () => void;
   onNavigate: (screen: ScreenId) => void;
   onPlaceOrder: (payload: {
     buyerName: string;
@@ -32,6 +38,9 @@ interface PetshopScreenProps {
     shippingFeeIdr: number;
     handlingFeeIdr: number;
     totalIdr: number;
+    paymentMethod: PetshopPaymentMethod;
+    qrisProofDataUrl?: string;
+    sourceChannel?: 'Katalog' | 'Scan Kasir Vendor';
   }) => Promise<void>;
 }
 
@@ -53,6 +62,8 @@ export function PetshopScreen({
   products,
   settings,
   orders,
+  initialProductId,
+  onClearInitialProduct,
   onNavigate,
   onPlaceOrder,
 }: PetshopScreenProps) {
@@ -64,11 +75,23 @@ export function PetshopScreen({
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [showCartModal, setShowCartModal] = useState(false);
   const [previewProduct, setPreviewProduct] = useState<PetshopProduct | null>(null);
+  const [showScannerModal, setShowScannerModal] = useState(false);
+  const [qrViewProduct, setQrViewProduct] = useState<PetshopProduct | null>(null);
 
   const [buyerName, setBuyerName] = useState(user.displayName || 'Dreamer');
   const [contact, setContact] = useState('');
   const [shippingAddress, setShippingAddress] = useState('');
   const [orderNote, setOrderNote] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PetshopPaymentMethod>(() =>
+    settings.vendorQrisImageDataUrl
+      ? 'QRIS Vendor'
+      : settings.adminQrisImageDataUrl
+      ? 'QRIS Admin'
+      : 'COD'
+  );
+  const [qrisProofDataUrl, setQrisProofDataUrl] = useState<string | undefined>(undefined);
+  const [proofError, setProofError] = useState<string | null>(null);
+  const proofInputRef = useRef<HTMLInputElement | null>(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [orderSuccessBanner, setOrderSuccessBanner] = useState(false);
@@ -76,6 +99,18 @@ export function PetshopScreen({
   useEffect(() => {
     setBuyerName((prev) => prev || user.displayName || 'Dreamer');
   }, [user.displayName]);
+
+  useEffect(() => {
+    if (!initialProductId) return;
+    const found = products.find(
+      (p) => p.id === initialProductId || p.id.toLowerCase() === initialProductId.toLowerCase()
+    );
+    if (found) {
+      setActiveTab('katalog');
+      setPreviewProduct(found);
+      onClearInitialProduct?.();
+    }
+  }, [initialProductId, products, onClearInitialProduct]);
 
   useEffect(() => {
     if (!previewProduct) return;
@@ -177,6 +212,27 @@ export function PetshopScreen({
     );
   };
 
+  const activeQrisImage =
+    paymentMethod === 'QRIS Vendor'
+      ? settings.vendorQrisImageDataUrl
+      : paymentMethod === 'QRIS Admin'
+      ? settings.adminQrisImageDataUrl
+      : undefined;
+
+  const handleProofFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProofError(null);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setQrisProofDataUrl(compressed);
+    } catch (err) {
+      setProofError(err instanceof Error ? err.message : 'Gagal membaca file bukti pembayaran.');
+    } finally {
+      if (proofInputRef.current) proofInputRef.current.value = '';
+    }
+  };
+
   const handleSubmitOrder = async () => {
     if (!settings.isOpen || cartWithProducts.length === 0) return;
     const trimmedContact = contact.trim();
@@ -202,9 +258,13 @@ export function PetshopScreen({
         shippingFeeIdr,
         handlingFeeIdr,
         totalIdr: grandTotalIdr,
+        paymentMethod,
+        qrisProofDataUrl,
+        sourceChannel: 'Katalog',
       });
       setCart([]);
       setOrderNote('');
+      setQrisProofDataUrl(undefined);
       setShowCartModal(false);
       setOrderSuccessBanner(true);
       setActiveTab('pesanan');
@@ -245,6 +305,19 @@ export function PetshopScreen({
         </div>
 
         <div className="flex items-center gap-gutter-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowScannerModal(true)}
+            aria-label="Scan QR Produk"
+            title="Scan QR Produk dari Kamera"
+            className="inline-flex items-center gap-1 px-3 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:text-light-primary transition-colors"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              qr_code_scanner
+            </span>
+            <span className="hidden sm:inline font-label text-label-md">Scan QR</span>
+          </button>
+
           <button
             type="button"
             onClick={() => onNavigate('pets')}
@@ -704,6 +777,9 @@ export function PetshopScreen({
                     <div className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col gap-0.5">
                       <span>Tujuan: {order.shippingAddress}</span>
                       <span>Kontak: {order.contact}</span>
+                      <span>
+                        Pembayaran: {order.paymentMethod || 'COD'} · {order.paymentStatus || 'COD'}
+                      </span>
                       {order.note && <span>Catatan: {order.note}</span>}
                     </div>
 
@@ -793,21 +869,31 @@ export function PetshopScreen({
                 </p>
               </div>
 
-              {settings.isOpen &&
-                previewProduct.status === 'Tersedia' &&
-                previewProduct.stock > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleAddToCart(previewProduct);
-                      setPreviewProduct(null);
-                      setShowCartModal(true);
-                    }}
-                    className="min-h-[42px] px-gutter-md rounded-full bg-light-primary text-light-on-primary font-label text-label-md shrink-0"
-                  >
-                    + Keranjang
-                  </button>
-                )}
+              <div className="flex flex-wrap items-center gap-gutter-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setQrViewProduct(previewProduct)}
+                  className="min-h-[42px] px-gutter-md rounded-full bg-white/20 hover:bg-white/30 text-white font-label text-label-md inline-flex items-center gap-1"
+                >
+                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">qr_code_2</span>
+                  QR Produk
+                </button>
+                {settings.isOpen &&
+                  previewProduct.status === 'Tersedia' &&
+                  previewProduct.stock > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddToCart(previewProduct);
+                        setPreviewProduct(null);
+                        setShowCartModal(true);
+                      }}
+                      className="min-h-[42px] px-gutter-md rounded-full bg-light-primary text-light-on-primary font-label text-label-md shrink-0"
+                    >
+                      + Keranjang
+                    </button>
+                  )}
+              </div>
             </div>
           </div>
         </div>
@@ -983,6 +1069,85 @@ export function PetshopScreen({
                   </label>
                 </div>
 
+                {/* Payment Method & QRIS Display + Proof Upload */}
+                <div className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
+                  <span className="font-label text-label-md">Metode Pembayaran</span>
+                  <div className="grid grid-cols-3 gap-gutter-xs">
+                    {(['QRIS Vendor', 'QRIS Admin', 'COD'] as const).map((method) => (
+                      <button
+                        key={method}
+                        type="button"
+                        onClick={() => setPaymentMethod(method)}
+                        className={`min-h-[38px] px-2 rounded-lg font-label text-label-sm border transition-colors ${
+                          paymentMethod === method
+                            ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary border-light-primary'
+                            : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant'
+                        }`}
+                      >
+                        {method}
+                      </button>
+                    ))}
+                  </div>
+
+                  {paymentMethod !== 'COD' && (
+                    <div className="space-y-gutter-xs pt-1">
+                      {activeQrisImage ? (
+                        <div className="rounded-xl bg-white p-3 border border-light-outline-variant flex flex-col items-center gap-1.5 text-center">
+                          <img
+                            src={activeQrisImage}
+                            alt={`QRIS ${paymentMethod}`}
+                            className="max-h-44 object-contain rounded-lg"
+                          />
+                          <span className="font-body text-body-sm text-neutral-700">
+                            Scan {paymentMethod} sebesar {formatRupiah(grandTotalIdr)}, lalu upload bukti bayar di bawah.
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          QRIS {paymentMethod} belum diunggah. Kamu tetap bisa mengunggah bukti transfer atau memilih COD.
+                        </p>
+                      )}
+
+                      <input
+                        ref={proofInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleProofFileChange(e)}
+                        className="hidden"
+                      />
+                      <div className="flex flex-wrap items-center gap-gutter-xs">
+                        <button
+                          type="button"
+                          onClick={() => proofInputRef.current?.click()}
+                          className="min-h-[38px] px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm inline-flex items-center gap-1"
+                        >
+                          <span className="material-symbols-outlined text-title-sm" aria-hidden="true">upload_file</span>
+                          {qrisProofDataUrl ? 'Ganti Bukti QRIS' : 'Upload Bukti QRIS'}
+                        </button>
+                        {qrisProofDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setQrisProofDataUrl(undefined)}
+                            className="min-h-[38px] px-gutter-sm rounded-full text-light-error font-label text-label-sm"
+                          >
+                            Hapus Bukti
+                          </button>
+                        )}
+                      </div>
+                      {qrisProofDataUrl && (
+                        <img
+                          src={qrisProofDataUrl}
+                          alt="Pratinjau bukti bayar QRIS"
+                          className="w-24 h-24 object-cover rounded-lg border border-light-outline-variant"
+                        />
+                      )}
+                      {proofError && (
+                        <p className="font-body text-body-sm text-light-error">{proofError}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {orderError && (
                   <p className="font-body text-body-sm text-light-error">{orderError}</p>
                 )}
@@ -1001,6 +1166,27 @@ export function PetshopScreen({
             )}
           </div>
         </div>
+      )}
+
+      {/* Camera QR Scanner Modal */}
+      {showScannerModal && (
+        <QrCameraScannerModal
+          products={products}
+          onDetectedProduct={(product) => {
+            setShowScannerModal(false);
+            setActiveTab('katalog');
+            setPreviewProduct(product);
+          }}
+          onClose={() => setShowScannerModal(false)}
+        />
+      )}
+
+      {/* Single Product QR Label Modal */}
+      {qrViewProduct && (
+        <QrProductPrintModal
+          products={[qrViewProduct]}
+          onClose={() => setQrViewProduct(null)}
+        />
       )}
     </div>
   );

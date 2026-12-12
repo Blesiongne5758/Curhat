@@ -743,6 +743,10 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       settings = {
         adminFeeLabel: String(s.adminFeeLabel || 'Rp 10.000'),
         waiveDowry: Boolean(s.waiveDowry),
+        adminQrisImageDataUrl:
+          typeof s.adminQrisImageDataUrl === 'string' && s.adminQrisImageDataUrl
+            ? s.adminQrisImageDataUrl
+            : undefined,
       };
     }
 
@@ -779,6 +783,14 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         shippingFeeIdr: Number(ps.shippingFeeIdr ?? 12000),
         freeShippingMinIdr: Number(ps.freeShippingMinIdr ?? 150000),
         handlingFeeIdr: Number(ps.handlingFeeIdr ?? 2000),
+        adminQrisImageDataUrl:
+          typeof ps.adminQrisImageDataUrl === 'string' && ps.adminQrisImageDataUrl
+            ? ps.adminQrisImageDataUrl
+            : undefined,
+        vendorQrisImageDataUrl:
+          typeof ps.vendorQrisImageDataUrl === 'string' && ps.vendorQrisImageDataUrl
+            ? ps.vendorQrisImageDataUrl
+            : undefined,
       };
     }
 
@@ -802,6 +814,24 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
             handlingFeeIdr: Number(data.handlingFeeIdr ?? 0),
             totalIdr: Number(data.totalIdr ?? 0),
             status: (data.status as PetshopOrderStatus) || 'Menunggu',
+            paymentMethod:
+              data.paymentMethod === 'QRIS Admin' ||
+              data.paymentMethod === 'QRIS Vendor' ||
+              data.paymentMethod === 'COD'
+                ? data.paymentMethod
+                : undefined,
+            qrisProofDataUrl:
+              typeof data.qrisProofDataUrl === 'string' && data.qrisProofDataUrl
+                ? data.qrisProofDataUrl
+                : undefined,
+            paymentStatus:
+              data.paymentStatus === 'Menunggu Verifikasi' ||
+              data.paymentStatus === 'Terverifikasi' ||
+              data.paymentStatus === 'COD'
+                ? data.paymentStatus
+                : undefined,
+            sourceChannel:
+              data.sourceChannel === 'Scan Kasir Vendor' ? 'Scan Kasir Vendor' : 'Katalog',
             createdAtLabel: new Date(createdMs).toLocaleDateString('id-ID', {
               day: 'numeric',
               month: 'short',
@@ -1187,7 +1217,8 @@ export async function submitAdoptionRequestInFirestore(
   petName: string,
   applicantId: string,
   applicantName: string,
-  contact: string
+  contact: string,
+  qrisProofDataUrl?: string
 ): Promise<string> {
   if (!db || !auth?.currentUser || !isValidDocId(petId) || isLocalSeedId(petId)) {
     return `req-local-${Date.now()}`;
@@ -1195,15 +1226,20 @@ export async function submitAdoptionRequestInFirestore(
   const path = `pets/${petId}/adoptionRequests`;
   try {
     const safeContact = contact.trim().slice(0, 40);
-    const ref = await addDoc(collection(db, 'pets', petId, 'adoptionRequests'), {
+    const payload: Record<string, unknown> = {
       petId,
       petName: petName.trim().slice(0, 60) || 'Hewan',
       applicantId,
       applicantName: applicantName.trim().slice(0, 80) || 'Dreamer',
       contact: safeContact.length >= 4 ? safeContact : '08120000',
       status: 'Menunggu',
+      paymentStatus: qrisProofDataUrl ? 'Menunggu Verifikasi' : 'Belum Bayar',
       createdAt: serverTimestamp(),
-    });
+    };
+    if (qrisProofDataUrl && qrisProofDataUrl.length <= 300_000) {
+      payload.qrisProofDataUrl = qrisProofDataUrl;
+    }
+    const ref = await addDoc(collection(db, 'pets', petId, 'adoptionRequests'), payload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -1236,6 +1272,16 @@ export async function loadAdoptionRequestsForPets(
             applicantName: String(data.applicantName || 'Dreamer'),
             contact: String(data.contact || ''),
             status: (data.status as AdoptionRequest['status']) || 'Menunggu',
+            qrisProofDataUrl:
+              typeof data.qrisProofDataUrl === 'string' && data.qrisProofDataUrl
+                ? data.qrisProofDataUrl
+                : undefined,
+            paymentStatus:
+              data.paymentStatus === 'Terverifikasi' ||
+              data.paymentStatus === 'Menunggu Verifikasi' ||
+              data.paymentStatus === 'Belum Bayar'
+                ? data.paymentStatus
+                : undefined,
             createdAtLabel: 'Baru saja',
           };
         });
@@ -1251,12 +1297,19 @@ export async function loadAdoptionRequestsForPets(
 export async function updateAdoptionRequestStatusInFirestore(
   petId: string,
   requestId: string,
-  status: AdoptionRequest['status']
+  status: AdoptionRequest['status'],
+  paymentStatus?: AdoptionRequest['paymentStatus']
 ): Promise<void> {
   if (!db || !auth?.currentUser || !isValidDocId(petId) || !isValidDocId(requestId) || isLocalSeedId(petId)) return;
   const path = `pets/${petId}/adoptionRequests/${requestId}`;
   try {
-    await updateDoc(doc(db, 'pets', petId, 'adoptionRequests', requestId), { status });
+    const payload: Record<string, unknown> = { status };
+    if (paymentStatus) {
+      payload.paymentStatus = paymentStatus;
+    } else if (status === 'Disetujui') {
+      payload.paymentStatus = 'Terverifikasi';
+    }
+    await updateDoc(doc(db, 'pets', petId, 'adoptionRequests', requestId), payload);
     if (status === 'Disetujui') {
       await updateDoc(doc(db, 'pets', petId), {
         status: 'Diadopsi',
@@ -2138,11 +2191,15 @@ export async function saveAdoptionSettingsInFirestore(settings: AdoptionSettings
   if (!db || !auth?.currentUser) return;
   const path = 'appSettings/adoption';
   try {
-    await setDoc(doc(db, 'appSettings', 'adoption'), {
+    const payload: Record<string, unknown> = {
       adminFeeLabel: settings.adminFeeLabel.trim().slice(0, 40),
       waiveDowry: Boolean(settings.waiveDowry),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (settings.adminQrisImageDataUrl && settings.adminQrisImageDataUrl.length <= 300_000) {
+      payload.adminQrisImageDataUrl = settings.adminQrisImageDataUrl;
+    }
+    await setDoc(doc(db, 'appSettings', 'adoption'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -2227,7 +2284,7 @@ export async function savePetshopSettingsInFirestore(settings: PetshopSettings):
   if (!db || !auth?.currentUser) return;
   const path = 'appSettings/petshop';
   try {
-    await setDoc(doc(db, 'appSettings', 'petshop'), {
+    const payload: Record<string, unknown> = {
       storeName: settings.storeName.trim().slice(0, 60) || 'Lunea Petshop',
       isOpen: Boolean(settings.isOpen),
       promoBanner: settings.promoBanner.trim().slice(0, 200) || 'Belanja nyaman untuk sahabat berbulu.',
@@ -2235,7 +2292,14 @@ export async function savePetshopSettingsInFirestore(settings: PetshopSettings):
       freeShippingMinIdr: Math.max(0, Math.min(100_000_000, Math.round(settings.freeShippingMinIdr))),
       handlingFeeIdr: Math.max(0, Math.min(1_000_000, Math.round(settings.handlingFeeIdr))),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (settings.adminQrisImageDataUrl && settings.adminQrisImageDataUrl.length <= 300_000) {
+      payload.adminQrisImageDataUrl = settings.adminQrisImageDataUrl;
+    }
+    if (settings.vendorQrisImageDataUrl && settings.vendorQrisImageDataUrl.length <= 300_000) {
+      payload.vendorQrisImageDataUrl = settings.vendorQrisImageDataUrl;
+    }
+    await setDoc(doc(db, 'appSettings', 'petshop'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -2265,6 +2329,18 @@ export async function createPetshopOrderInFirestore(
     if (order.note && order.note.trim()) {
       payload.note = order.note.trim().slice(0, 200);
     }
+    if (order.paymentMethod) {
+      payload.paymentMethod = order.paymentMethod;
+    }
+    if (order.qrisProofDataUrl && order.qrisProofDataUrl.length <= 300_000) {
+      payload.qrisProofDataUrl = order.qrisProofDataUrl;
+    }
+    if (order.paymentStatus) {
+      payload.paymentStatus = order.paymentStatus;
+    }
+    if (order.sourceChannel) {
+      payload.sourceChannel = order.sourceChannel;
+    }
     const ref = await addDoc(collection(db, 'petshopOrders'), payload);
     return ref.id;
   } catch (err) {
@@ -2274,15 +2350,20 @@ export async function createPetshopOrderInFirestore(
 
 export async function updatePetshopOrderStatusInFirestore(
   orderId: string,
-  status: PetshopOrderStatus
+  status: PetshopOrderStatus,
+  paymentStatus?: PetshopOrder['paymentStatus']
 ): Promise<void> {
   if (!db || !auth?.currentUser || !isValidDocId(orderId) || isLocalSeedId(orderId)) return;
   const path = `petshopOrders/${orderId}`;
   try {
-    await updateDoc(doc(db, 'petshopOrders', orderId), {
+    const payload: Record<string, unknown> = {
       status,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (paymentStatus) {
+      payload.paymentStatus = paymentStatus;
+    }
+    await updateDoc(doc(db, 'petshopOrders', orderId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }

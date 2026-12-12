@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -587,6 +588,685 @@ app.get('/api/analytics/admin', (_req, res) => {
     onlineCount: activeVisitors.length,
     activeVisitors,
     screenBreakdown,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Staff / Partner Accounts (Vendor Supplier Petshop, Marketing, Keuangan),
+// QRIS Payment Config, & Shared Petshop POS Sync
+// ---------------------------------------------------------------------------
+
+type ServerStaffRole = 'vendor_petshop' | 'marketing' | 'keuangan';
+
+interface ServerStaffRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  divisionName: string;
+  role: ServerStaffRole;
+  passwordHash: string;
+  isActive: boolean;
+  createdAtLabel: string;
+  createdAtMs: number;
+  lastLoginLabel?: string;
+  notes?: string;
+}
+
+interface ServerQrisConfig {
+  adminPetshopQrisDataUrl?: string;
+  vendorPetshopQrisDataUrl?: string;
+  adminAdoptionQrisDataUrl?: string;
+  updatedAtMs: number;
+}
+
+interface ServerPetshopOrderRecord {
+  id: string;
+  buyerId: string;
+  buyerName: string;
+  contact: string;
+  shippingAddress: string;
+  note?: string;
+  itemsSummary: string;
+  totalItemsCount: number;
+  subtotalIdr: number;
+  shippingFeeIdr: number;
+  handlingFeeIdr: number;
+  totalIdr: number;
+  status: 'Menunggu' | 'Diproses' | 'Dikirim' | 'Selesai' | 'Dibatalkan';
+  paymentMethod?: 'QRIS Admin' | 'QRIS Vendor' | 'COD';
+  qrisProofDataUrl?: string;
+  paymentStatus?: 'Menunggu Verifikasi' | 'Terverifikasi' | 'COD';
+  sourceChannel?: 'Katalog' | 'Scan Kasir Vendor';
+  createdAtLabel: string;
+  createdAtMs: number;
+}
+
+interface StaffCommerceStore {
+  secret: string;
+  staffAccounts: ServerStaffRecord[];
+  qrisConfig: ServerQrisConfig;
+  orders: ServerPetshopOrderRecord[];
+  products: Record<string, unknown>[];
+  petshopSettings?: Record<string, unknown>;
+  adoptionSettings?: Record<string, unknown>;
+}
+
+const STAFF_COMMERCE_FILE = path.join(os.tmpdir(), 'lunea-staff-commerce-v1.json');
+
+function loadStaffCommerceStore(): StaffCommerceStore {
+  try {
+    if (fs.existsSync(STAFF_COMMERCE_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(STAFF_COMMERCE_FILE, 'utf8')) as Partial<StaffCommerceStore>;
+      if (raw && typeof raw.secret === 'string' && raw.secret.length >= 32) {
+        return {
+          secret: raw.secret,
+          staffAccounts: Array.isArray(raw.staffAccounts) ? raw.staffAccounts : [],
+          qrisConfig: raw.qrisConfig || { updatedAtMs: Date.now() },
+          orders: Array.isArray(raw.orders) ? raw.orders : [],
+          products: Array.isArray(raw.products) ? raw.products : [],
+          petshopSettings: raw.petshopSettings,
+          adoptionSettings: raw.adoptionSettings,
+        };
+      }
+    }
+  } catch {
+    // Recreate store if corrupted
+  }
+  return {
+    secret: crypto.randomBytes(32).toString('hex'),
+    staffAccounts: [],
+    qrisConfig: { updatedAtMs: Date.now() },
+    orders: [],
+    products: [],
+  };
+}
+
+const staffCommerceStore: StaffCommerceStore = loadStaffCommerceStore();
+
+function persistStaffCommerceStore() {
+  try {
+    fs.writeFileSync(STAFF_COMMERCE_FILE, JSON.stringify(staffCommerceStore));
+  } catch {
+    // Non-fatal disk persistence warning
+  }
+}
+
+function hashStaffPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyStaffPassword(password: string, storedHash: string): boolean {
+  const [salt, hashHex] = storedHash.split(':');
+  if (!salt || !hashHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const stored = Buffer.from(hashHex, 'hex');
+    if (derived.length !== stored.length) return false;
+    return crypto.timingSafeEqual(derived, stored);
+  } catch {
+    return false;
+  }
+}
+
+interface SignedSessionPayload {
+  sub: string;
+  role: 'admin' | ServerStaffRole;
+  username: string;
+  exp: number;
+}
+
+function signSessionToken(payload: Omit<SignedSessionPayload, 'exp'>): string {
+  const full: SignedSessionPayload = {
+    ...payload,
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  };
+  const body = Buffer.from(JSON.stringify(full)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', staffCommerceStore.secret)
+    .update(body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySessionToken(token: string): SignedSessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', staffCommerceStore.secret)
+    .update(body)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SignedSessionPayload;
+    if (!decoded || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function getFirebaseApiKeyFromConfig(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
+      return String(cfg.apiKey || '').trim();
+    }
+  } catch {
+    // Ignore config read error
+  }
+  return '';
+}
+
+async function verifyFirebaseAdminIdToken(idToken: string): Promise<{ uid: string; email: string } | null> {
+  const apiKey = getFirebaseApiKeyFromConfig();
+  if (!apiKey || !idToken) return null;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
+    const u = data.users?.[0];
+    if (!u || !u.localId || !u.email || !u.emailVerified) return null;
+    if (u.email.toLowerCase() !== 'gupistar.qris@gmail.com') return null;
+    return { uid: u.localId, email: u.email };
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: express.Request): string {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return '';
+}
+
+function getAuthenticatedSession(req: express.Request): SignedSessionPayload | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  return verifySessionToken(token);
+}
+
+function toPublicStaffAccount(rec: ServerStaffRecord) {
+  return {
+    id: rec.id,
+    username: rec.username,
+    displayName: rec.displayName,
+    divisionName: rec.divisionName,
+    role: rec.role,
+    isActive: rec.isActive,
+    createdAtLabel: rec.createdAtLabel,
+    lastLoginLabel: rec.lastLoginLabel,
+    notes: rec.notes,
+  };
+}
+
+function sanitizeImageDataUrl(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 320_000) return undefined;
+  if (!/^data:image\/(jpeg|jpg|png|webp|gif);base64,.+$/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+// Exchange verified Firebase Admin ID token (or local preview admin unlock) for an HMAC Bearer session
+app.post('/api/staff/admin-session', async (req, res) => {
+  const body = (req.body || {}) as { idToken?: string; previewAdminMode?: boolean };
+  if (typeof body.idToken === 'string' && body.idToken.trim()) {
+    const verified = await verifyFirebaseAdminIdToken(body.idToken.trim());
+    if (verified) {
+      const token = signSessionToken({
+        sub: verified.uid,
+        role: 'admin',
+        username: verified.email,
+      });
+      res.json({ token, role: 'admin', verifiedCloudAdmin: true });
+      return;
+    }
+    res.status(403).json({ error: 'Token Admin Firebase tidak terverifikasi.' });
+    return;
+  }
+
+  // Local dev/preview loopback session for Admin dashboard testing without Google popup
+  const host = (req.hostname || '').toLowerCase();
+  const isLoopbackOrPreview =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.aistudio.google.com') ||
+    !isProduction;
+  if (body.previewAdminMode === true && isLoopbackOrPreview) {
+    const token = signSessionToken({
+      sub: 'preview-admin',
+      role: 'admin',
+      username: 'admin-preview',
+    });
+    res.json({ token, role: 'admin', verifiedCloudAdmin: false });
+    return;
+  }
+
+  res.status(401).json({ error: 'Diperlukan autentikasi Admin untuk mengakses manajemen kredensial.' });
+});
+
+app.post('/api/staff/login', (req, res) => {
+  const body = (req.body || {}) as { username?: string; password?: string };
+  const cleanUsername = String(body.username || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, 40);
+  const password = String(body.password || '');
+
+  if (!cleanUsername || !password) {
+    res.status(400).json({ error: 'Username dan kata sandi mitra/staf wajib diisi.' });
+    return;
+  }
+
+  const found = staffCommerceStore.staffAccounts.find(
+    (acc) => acc.username.toLowerCase() === cleanUsername
+  );
+  if (!found || !verifyStaffPassword(password, found.passwordHash)) {
+    res.status(401).json({ error: 'Username atau kata sandi mitra/staf tidak cocok.' });
+    return;
+  }
+  if (!found.isActive) {
+    res.status(403).json({ error: 'Akun mitra/staf ini sedang dinonaktifkan oleh Admin.' });
+    return;
+  }
+
+  found.lastLoginLabel = new Date().toLocaleString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  persistStaffCommerceStore();
+
+  const token = signSessionToken({
+    sub: found.id,
+    role: found.role,
+    username: found.username,
+  });
+
+  res.json({
+    token,
+    account: toPublicStaffAccount(found),
+  });
+});
+
+app.get('/api/staff/me', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'Sesi mitra/staf tidak valid atau sudah berakhir.' });
+    return;
+  }
+  if (session.role === 'admin') {
+    res.json({
+      role: 'admin',
+      username: session.username,
+    });
+    return;
+  }
+  const found = staffCommerceStore.staffAccounts.find((a) => a.id === session.sub);
+  if (!found || !found.isActive) {
+    res.status(403).json({ error: 'Akun staf tidak aktif.' });
+    return;
+  }
+  res.json({
+    role: found.role,
+    account: toPublicStaffAccount(found),
+  });
+});
+
+app.get('/api/staff/accounts', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat melihat daftar kredensial mitra/staf.' });
+    return;
+  }
+  res.json({
+    items: staffCommerceStore.staffAccounts
+      .slice()
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .map(toPublicStaffAccount),
+  });
+});
+
+app.post('/api/staff/accounts', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat membuat akun mitra/staf.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    username?: string;
+    password?: string;
+    displayName?: string;
+    divisionName?: string;
+    role?: string;
+    notes?: string;
+  };
+
+  const role: ServerStaffRole | null =
+    body.role === 'vendor_petshop' || body.role === 'marketing' || body.role === 'keuangan'
+      ? body.role
+      : null;
+  if (!role) {
+    res.status(400).json({ error: 'Peran akun harus Vendor Supplier Petshop, Marketing, atau Keuangan.' });
+    return;
+  }
+
+  const cleanUsername = String(body.username || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, 40);
+  const password = String(body.password || '');
+  const displayName = String(body.displayName || '').trim().slice(0, 60);
+  const defaultDivision =
+    role === 'vendor_petshop'
+      ? 'Vendor Supplier Petshop'
+      : role === 'marketing'
+      ? 'Divisi Marketing'
+      : 'Divisi Keuangan';
+  const divisionName = String(body.divisionName || defaultDivision).trim().slice(0, 80) || defaultDivision;
+  const notes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim().slice(0, 160) : undefined;
+
+  if (cleanUsername.length < 3) {
+    res.status(400).json({ error: 'Username minimal 3 karakter (huruf, angka, titik, atau underscore).' });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
+    return;
+  }
+  if (!displayName) {
+    res.status(400).json({ error: 'Nama lengkap / PIC akun wajib diisi.' });
+    return;
+  }
+  if (staffCommerceStore.staffAccounts.some((acc) => acc.username.toLowerCase() === cleanUsername)) {
+    res.status(409).json({ error: `Username "${cleanUsername}" sudah terdaftar.` });
+    return;
+  }
+
+  const createdAtMs = Date.now();
+  const record: ServerStaffRecord = {
+    id: `staff-${createdAtMs}-${crypto.randomBytes(3).toString('hex')}`,
+    username: cleanUsername,
+    displayName,
+    divisionName,
+    role,
+    passwordHash: hashStaffPassword(password),
+    isActive: true,
+    createdAtLabel: new Date(createdAtMs).toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }),
+    createdAtMs,
+    notes,
+  };
+
+  staffCommerceStore.staffAccounts.unshift(record);
+  persistStaffCommerceStore();
+  res.status(201).json({ item: toPublicStaffAccount(record) });
+});
+
+app.patch('/api/staff/accounts/:accountId', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat mengubah kredensial mitra/staf.' });
+    return;
+  }
+
+  const accountId = String(req.params.accountId || '').trim();
+  const target = staffCommerceStore.staffAccounts.find((a) => a.id === accountId);
+  if (!target) {
+    res.status(404).json({ error: 'Akun mitra/staf tidak ditemukan.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    isActive?: boolean;
+    password?: string;
+    displayName?: string;
+    divisionName?: string;
+    role?: string;
+    notes?: string;
+  };
+
+  if (typeof body.isActive === 'boolean') target.isActive = body.isActive;
+  if (typeof body.displayName === 'string' && body.displayName.trim()) {
+    target.displayName = body.displayName.trim().slice(0, 60);
+  }
+  if (typeof body.divisionName === 'string' && body.divisionName.trim()) {
+    target.divisionName = body.divisionName.trim().slice(0, 80);
+  }
+  if (body.role === 'vendor_petshop' || body.role === 'marketing' || body.role === 'keuangan') {
+    target.role = body.role;
+  }
+  if (typeof body.notes === 'string') {
+    target.notes = body.notes.trim().slice(0, 160) || undefined;
+  }
+  if (typeof body.password === 'string' && body.password.trim().length > 0) {
+    if (body.password.trim().length < 6) {
+      res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+      return;
+    }
+    target.passwordHash = hashStaffPassword(body.password.trim());
+  }
+
+  persistStaffCommerceStore();
+  res.json({ item: toPublicStaffAccount(target) });
+});
+
+app.delete('/api/staff/accounts/:accountId', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat menghapus akun mitra/staf.' });
+    return;
+  }
+  const accountId = String(req.params.accountId || '').trim();
+  const idx = staffCommerceStore.staffAccounts.findIndex((a) => a.id === accountId);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Akun mitra/staf tidak ditemukan.' });
+    return;
+  }
+  staffCommerceStore.staffAccounts.splice(idx, 1);
+  persistStaffCommerceStore();
+  res.json({ ok: true });
+});
+
+// QRIS Payment Config & Shared Petshop POS / Staff Catalog Sync
+app.get('/api/payment-qris', (_req, res) => {
+  res.json({
+    qrisConfig: staffCommerceStore.qrisConfig,
+    products: staffCommerceStore.products,
+    orders: staffCommerceStore.orders.slice(0, 60),
+    petshopSettings: staffCommerceStore.petshopSettings || null,
+    adoptionSettings: staffCommerceStore.adoptionSettings || null,
+  });
+});
+
+app.put('/api/payment-qris', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'Silakan masuk sebagai Admin atau Staf Mitra untuk memperbarui QRIS.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    adminPetshopQrisDataUrl?: string | null;
+    vendorPetshopQrisDataUrl?: string | null;
+    adminAdoptionQrisDataUrl?: string | null;
+  };
+
+  const canEditAdmin = session.role === 'admin' || session.role === 'keuangan';
+  const canEditVendor = session.role === 'admin' || session.role === 'vendor_petshop';
+
+  if (body.adminPetshopQrisDataUrl !== undefined && canEditAdmin) {
+    staffCommerceStore.qrisConfig.adminPetshopQrisDataUrl =
+      body.adminPetshopQrisDataUrl === null ? undefined : sanitizeImageDataUrl(body.adminPetshopQrisDataUrl);
+  }
+  if (body.adminAdoptionQrisDataUrl !== undefined && canEditAdmin) {
+    staffCommerceStore.qrisConfig.adminAdoptionQrisDataUrl =
+      body.adminAdoptionQrisDataUrl === null ? undefined : sanitizeImageDataUrl(body.adminAdoptionQrisDataUrl);
+  }
+  if (body.vendorPetshopQrisDataUrl !== undefined && canEditVendor) {
+    staffCommerceStore.qrisConfig.vendorPetshopQrisDataUrl =
+      body.vendorPetshopQrisDataUrl === null ? undefined : sanitizeImageDataUrl(body.vendorPetshopQrisDataUrl);
+  }
+
+  staffCommerceStore.qrisConfig.updatedAtMs = Date.now();
+  persistStaffCommerceStore();
+  res.json({ qrisConfig: staffCommerceStore.qrisConfig });
+});
+
+app.post('/api/petshop/sync-catalog', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (
+    !session ||
+    (session.role !== 'admin' && session.role !== 'vendor_petshop' && session.role !== 'marketing')
+  ) {
+    res.status(403).json({ error: 'Akses ditolak untuk sinkronisasi katalog Petshop.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    products?: Record<string, unknown>[];
+    petshopSettings?: Record<string, unknown>;
+    adoptionSettings?: Record<string, unknown>;
+  };
+  if (Array.isArray(body.products)) {
+    staffCommerceStore.products = body.products.slice(0, 80);
+  }
+  if (body.petshopSettings && typeof body.petshopSettings === 'object') {
+    staffCommerceStore.petshopSettings = body.petshopSettings;
+  }
+  if (body.adoptionSettings && typeof body.adoptionSettings === 'object') {
+    staffCommerceStore.adoptionSettings = body.adoptionSettings;
+  }
+  persistStaffCommerceStore();
+  res.json({ ok: true });
+});
+
+app.post('/api/petshop/orders', (req, res) => {
+  const body = (req.body || {}) as Partial<ServerPetshopOrderRecord>;
+  const itemsSummary = String(body.itemsSummary || '').trim().slice(0, 600);
+  if (!itemsSummary) {
+    res.status(400).json({ error: 'Ringkasan produk pesanan wajib diisi.' });
+    return;
+  }
+  const createdAtMs = Date.now();
+  const order: ServerPetshopOrderRecord = {
+    id:
+      typeof body.id === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(body.id)
+        ? body.id
+        : `order-pos-${createdAtMs}-${crypto.randomBytes(2).toString('hex')}`,
+    buyerId: String(body.buyerId || 'pos-customer').slice(0, 128),
+    buyerName: String(body.buyerName || 'Pelanggan Kasir').trim().slice(0, 80) || 'Pelanggan Kasir',
+    contact: String(body.contact || '-').trim().slice(0, 40) || '-',
+    shippingAddress: String(body.shippingAddress || 'Transaksi Gerai Petshop').trim().slice(0, 300),
+    note: typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 200) : undefined,
+    itemsSummary,
+    totalItemsCount: Math.max(1, Math.min(1000, Number(body.totalItemsCount || 1))),
+    subtotalIdr: Math.max(0, Number(body.subtotalIdr || 0)),
+    shippingFeeIdr: Math.max(0, Number(body.shippingFeeIdr || 0)),
+    handlingFeeIdr: Math.max(0, Number(body.handlingFeeIdr || 0)),
+    totalIdr: Math.max(0, Number(body.totalIdr || 0)),
+    status: body.status || 'Menunggu',
+    paymentMethod:
+      body.paymentMethod === 'QRIS Admin' || body.paymentMethod === 'QRIS Vendor' || body.paymentMethod === 'COD'
+        ? body.paymentMethod
+        : 'QRIS Vendor',
+    qrisProofDataUrl: sanitizeImageDataUrl(body.qrisProofDataUrl),
+    paymentStatus:
+      body.paymentStatus === 'Terverifikasi' || body.paymentStatus === 'COD'
+        ? body.paymentStatus
+        : 'Menunggu Verifikasi',
+    sourceChannel: body.sourceChannel === 'Scan Kasir Vendor' ? 'Scan Kasir Vendor' : 'Katalog',
+    createdAtLabel: new Date(createdAtMs).toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }),
+    createdAtMs,
+  };
+  staffCommerceStore.orders = [order, ...staffCommerceStore.orders.filter((o) => o.id !== order.id)].slice(0, 120);
+  persistStaffCommerceStore();
+  res.status(201).json({ item: order });
+});
+
+app.patch('/api/petshop/orders/:orderId', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (
+    !session ||
+    (session.role !== 'admin' && session.role !== 'vendor_petshop' && session.role !== 'keuangan')
+  ) {
+    res.status(403).json({ error: 'Hanya Admin, Vendor, atau Keuangan yang dapat memperbarui status pesanan.' });
+    return;
+  }
+  const orderId = String(req.params.orderId || '').trim();
+  const target = staffCommerceStore.orders.find((o) => o.id === orderId);
+  if (!target) {
+    res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    status?: ServerPetshopOrderRecord['status'];
+    paymentStatus?: ServerPetshopOrderRecord['paymentStatus'];
+  };
+  if (
+    body.status === 'Menunggu' ||
+    body.status === 'Diproses' ||
+    body.status === 'Dikirim' ||
+    body.status === 'Selesai' ||
+    body.status === 'Dibatalkan'
+  ) {
+    target.status = body.status;
+  }
+  if (
+    body.paymentStatus === 'Menunggu Verifikasi' ||
+    body.paymentStatus === 'Terverifikasi' ||
+    body.paymentStatus === 'COD'
+  ) {
+    target.paymentStatus = body.paymentStatus;
+  }
+  persistStaffCommerceStore();
+  res.json({ item: target });
+});
+
+app.get('/api/native/info', (_req, res) => {
+  const androidProjectReady = fs.existsSync(path.resolve(__dirname, 'android/app/src/main/AndroidManifest.xml'));
+  const iosProjectReady = fs.existsSync(path.resolve(__dirname, 'ios/App/App/Info.plist'));
+  res.json({
+    appId: 'app.lunea.companion',
+    appName: 'Lunea',
+    androidProjectReady,
+    iosProjectReady,
+    requiredPermissions: ['notifications', 'camera', 'microphone', 'geolocation', 'storage'],
+    githubWorkflowPath: '.github/workflows/build-native.yml',
   });
 });
 
@@ -1774,12 +2454,38 @@ async function handleTranslateLiveConnection(clientWs: WebSocket, urlObj: URL) {
 }
 
 async function startServer() {
+  const server = http.createServer(app);
+  const hmrEnabled = process.env.DISABLE_HMR !== 'true';
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: hmrEnabled ? { server } : false,
+        hmr: hmrEnabled,
+      },
       appType: 'spa',
     });
+    if (!hmrEnabled) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) {
+            return next();
+          }
+          const patchedCode = transformed.code.replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '// HMR disabled via DISABLE_HMR=true'
+          );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(patchedCode);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -1799,7 +2505,6 @@ async function startServer() {
     });
   }
 
-  const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
   const broadcastPodcastSpeakers = (podcastId: string) => {
@@ -2060,6 +2765,11 @@ async function startServer() {
   };
 
   server.on('upgrade', (request, socket, head) => {
+    const protocol = request.headers['sec-websocket-protocol'];
+    if (!isProduction && hmrEnabled && (protocol === 'vite-hmr' || protocol === 'vite-ping')) {
+      return;
+    }
+
     const urlObj = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname;
 

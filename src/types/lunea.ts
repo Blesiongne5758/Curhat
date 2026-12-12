@@ -9,10 +9,25 @@ export type ScreenId =
   | 'podcast'
   | 'pets'
   | 'petshop'
+  | 'vendor'
   | 'profil'
   | 'admin';
 
 export type AvatarId = 'cat' | 'calico' | 'paw' | 'milo';
+
+export type StaffRole = 'vendor_petshop' | 'marketing' | 'keuangan';
+
+export interface StaffAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  divisionName: string;
+  role: StaffRole;
+  isActive: boolean;
+  createdAtLabel: string;
+  lastLoginLabel?: string;
+  notes?: string;
+}
 
 export interface UserProfile {
   uid: string;
@@ -25,6 +40,9 @@ export interface UserProfile {
   followersCount: number;
   followingCount: number;
   role: 'user' | 'admin';
+  staffRole?: StaffRole;
+  staffAccountId?: string;
+  divisionName?: string;
   email?: string | null;
   isCloudSynced?: boolean;
   notifDaily?: boolean;
@@ -187,6 +205,8 @@ export interface AdoptionRequest {
   applicantName: string;
   contact: string;
   status: 'Menunggu' | 'Disetujui' | 'Ditolak';
+  qrisProofDataUrl?: string;
+  paymentStatus?: 'Belum Bayar' | 'Menunggu Verifikasi' | 'Terverifikasi';
   createdAtLabel: string;
 }
 
@@ -312,6 +332,7 @@ export interface ModerationReport {
 export interface AdoptionSettings {
   adminFeeLabel: string;
   waiveDowry: boolean;
+  adminQrisImageDataUrl?: string;
 }
 
 export interface AppNotification {
@@ -361,9 +382,13 @@ export interface PetshopSettings {
   shippingFeeIdr: number;
   freeShippingMinIdr: number;
   handlingFeeIdr: number;
+  adminQrisImageDataUrl?: string;
+  vendorQrisImageDataUrl?: string;
 }
 
 export type PetshopOrderStatus = 'Menunggu' | 'Diproses' | 'Dikirim' | 'Selesai' | 'Dibatalkan';
+
+export type PetshopPaymentMethod = 'QRIS Admin' | 'QRIS Vendor' | 'COD';
 
 export interface PetshopOrder {
   id: string;
@@ -379,5 +404,16 @@ export interface PetshopOrder {
   handlingFeeIdr: number;
   totalIdr: number;
   status: PetshopOrderStatus;
+  paymentMethod?: PetshopPaymentMethod;
+  qrisProofDataUrl?: string;
+  paymentStatus?: 'Menunggu Verifikasi' | 'Terverifikasi' | 'COD';
+  sourceChannel?: 'Katalog' | 'Scan Kasir Vendor';
   createdAtLabel: string;
+}
+
+export interface SharedQrisConfig {
+  adminPetshopQrisDataUrl?: string;
+  vendorPetshopQrisDataUrl?: string;
+  adminAdoptionQrisDataUrl?: string;
+  updatedAtMs?: number;
 }

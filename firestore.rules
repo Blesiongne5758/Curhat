@@ -87,13 +87,15 @@ service cloud.firestore {
 
     function isValidPetshopSettings(data) {
       return data.keys().hasAll(['storeName', 'isOpen', 'promoBanner', 'shippingFeeIdr', 'freeShippingMinIdr', 'handlingFeeIdr', 'updatedAt'])
-        && data.keys().hasOnly(['storeName', 'isOpen', 'promoBanner', 'shippingFeeIdr', 'freeShippingMinIdr', 'handlingFeeIdr', 'updatedAt'])
+        && data.keys().hasOnly(['storeName', 'isOpen', 'promoBanner', 'shippingFeeIdr', 'freeShippingMinIdr', 'handlingFeeIdr', 'adminQrisImageDataUrl', 'vendorQrisImageDataUrl', 'updatedAt'])
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 60
         && data.isOpen is bool
         && data.promoBanner is string && data.promoBanner.size() >= 1 && data.promoBanner.size() <= 200
         && data.shippingFeeIdr is number && data.shippingFeeIdr >= 0 && data.shippingFeeIdr <= 1000000
         && data.freeShippingMinIdr is number && data.freeShippingMinIdr >= 0 && data.freeShippingMinIdr <= 100000000
         && data.handlingFeeIdr is number && data.handlingFeeIdr >= 0 && data.handlingFeeIdr <= 1000000
+        && (!('adminQrisImageDataUrl' in data) || (data.adminQrisImageDataUrl is string && data.adminQrisImageDataUrl.size() <= 300000 && (data.adminQrisImageDataUrl == '' || data.adminQrisImageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
+        && (!('vendorQrisImageDataUrl' in data) || (data.vendorQrisImageDataUrl is string && data.vendorQrisImageDataUrl.size() <= 300000 && (data.vendorQrisImageDataUrl == '' || data.vendorQrisImageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
         && data.updatedAt is timestamp;
     }
 
@@ -104,7 +106,7 @@ service cloud.firestore {
 
     function isValidPetshopOrder(data) {
       return data.keys().hasAll(['buyerId', 'buyerName', 'contact', 'shippingAddress', 'itemsSummary', 'totalItemsCount', 'subtotalIdr', 'shippingFeeIdr', 'handlingFeeIdr', 'totalIdr', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['buyerId', 'buyerName', 'contact', 'shippingAddress', 'note', 'itemsSummary', 'totalItemsCount', 'subtotalIdr', 'shippingFeeIdr', 'handlingFeeIdr', 'totalIdr', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['buyerId', 'buyerName', 'contact', 'shippingAddress', 'note', 'itemsSummary', 'totalItemsCount', 'subtotalIdr', 'shippingFeeIdr', 'handlingFeeIdr', 'totalIdr', 'status', 'paymentMethod', 'qrisProofDataUrl', 'paymentStatus', 'sourceChannel', 'createdAt', 'updatedAt'])
         && data.buyerId is string && data.buyerId.size() >= 1 && data.buyerId.size() <= 128 && data.buyerId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 80
         && data.contact is string && data.contact.size() >= 4 && data.contact.size() <= 40
@@ -117,6 +119,10 @@ service cloud.firestore {
         && data.handlingFeeIdr is number && data.handlingFeeIdr >= 0 && data.handlingFeeIdr <= 1000000
         && data.totalIdr is number && data.totalIdr >= 0 && data.totalIdr <= 100000000
         && data.status in ['Menunggu', 'Diproses', 'Dikirim', 'Selesai', 'Dibatalkan']
+        && (!('paymentMethod' in data) || data.paymentMethod in ['QRIS Admin', 'QRIS Vendor', 'COD'])
+        && (!('qrisProofDataUrl' in data) || (data.qrisProofDataUrl is string && data.qrisProofDataUrl.size() <= 300000 && (data.qrisProofDataUrl == '' || data.qrisProofDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Menunggu Verifikasi', 'Terverifikasi', 'COD'])
+        && (!('sourceChannel' in data) || data.sourceChannel in ['Katalog', 'Scan Kasir Vendor'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -237,13 +243,15 @@ service cloud.firestore {
 
     function isValidAdoptionRequest(data) {
       return data.keys().hasAll(['petId', 'petName', 'applicantId', 'applicantName', 'contact', 'status', 'createdAt'])
-        && data.keys().hasOnly(['petId', 'petName', 'applicantId', 'applicantName', 'contact', 'status', 'createdAt'])
+        && data.keys().hasOnly(['petId', 'petName', 'applicantId', 'applicantName', 'contact', 'status', 'qrisProofDataUrl', 'paymentStatus', 'createdAt'])
         && data.petId is string && data.petId.size() >= 1 && data.petId.size() <= 128 && data.petId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.petName is string && data.petName.size() >= 1 && data.petName.size() <= 60
         && data.applicantId is string && data.applicantId.size() >= 1 && data.applicantId.size() <= 128 && data.applicantId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 80
         && data.contact is string && data.contact.size() >= 4 && data.contact.size() <= 40
         && data.status in ['Menunggu', 'Disetujui', 'Ditolak']
+        && (!('qrisProofDataUrl' in data) || (data.qrisProofDataUrl is string && data.qrisProofDataUrl.size() <= 300000 && (data.qrisProofDataUrl == '' || data.qrisProofDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Belum Bayar', 'Menunggu Verifikasi', 'Terverifikasi'])
         && data.createdAt is timestamp;
     }
 
@@ -322,9 +330,10 @@ service cloud.firestore {
 
     function isValidAdoptionSettings(data) {
       return data.keys().hasAll(['adminFeeLabel', 'waiveDowry', 'updatedAt'])
-        && data.keys().hasOnly(['adminFeeLabel', 'waiveDowry', 'updatedAt'])
+        && data.keys().hasOnly(['adminFeeLabel', 'waiveDowry', 'adminQrisImageDataUrl', 'updatedAt'])
         && data.adminFeeLabel is string && data.adminFeeLabel.size() >= 1 && data.adminFeeLabel.size() <= 40
         && data.waiveDowry is bool
+        && (!('adminQrisImageDataUrl' in data) || (data.adminQrisImageDataUrl is string && data.adminQrisImageDataUrl.size() <= 300000 && (data.adminQrisImageDataUrl == '' || data.adminQrisImageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
         && data.updatedAt is timestamp;
     }
 
@@ -612,7 +621,12 @@ service cloud.firestore {
             (
               existing().status == 'Menunggu'
               && get(/databases/$(database)/documents/pets/$(petId)).data.ownerId == request.auth.uid
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus'])
+            ) ||
+            (
+              existing().applicantId == request.auth.uid
+              && incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['qrisProofDataUrl', 'paymentStatus'])
             )
           );
         allow delete: if isValidId(petId) && isValidId(requestId) && isVerified() && (existing().applicantId == request.auth.uid || isAdmin());

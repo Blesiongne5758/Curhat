@@ -20,11 +20,17 @@ interface PetsScreenProps {
   adoptionSettings: AdoptionSettings;
   onNavigate: (screen: ScreenId) => void;
   onToggleFavoritePet: (petId: string) => void;
-  onSubmitAdoption: (pet: PetListing, applicantName: string, contact: string) => Promise<void>;
+  onSubmitAdoption: (
+    pet: PetListing,
+    applicantName: string,
+    contact: string,
+    qrisProofDataUrl?: string
+  ) => Promise<void>;
   onUpdateAdoptionStatus: (
     petId: string,
     requestId: string,
-    status: AdoptionRequest['status']
+    status: AdoptionRequest['status'],
+    paymentStatus?: AdoptionRequest['paymentStatus']
   ) => Promise<void>;
   onCreatePetOffer: (data: {
     name: string;
@@ -70,6 +76,9 @@ export function PetsScreen({
   const [adoptTarget, setAdoptTarget] = useState<PetListing | null>(null);
   const [applicantName, setApplicantName] = useState('');
   const [contact, setContact] = useState('');
+  const [adoptQrisProofDataUrl, setAdoptQrisProofDataUrl] = useState<string | undefined>(undefined);
+  const [adoptProofError, setAdoptProofError] = useState<string | null>(null);
+  const adoptProofInputRef = useRef<HTMLInputElement | null>(null);
   const [adoptSubmitted, setAdoptSubmitted] = useState(false);
   const [reportPetTarget, setReportPetTarget] = useState<PetListing | null>(null);
   const [reportReason, setReportReason] = useState('');
@@ -164,6 +173,22 @@ export function PetsScreen({
     setAdoptSubmitted(false);
     setApplicantName('');
     setContact('');
+    setAdoptQrisProofDataUrl(undefined);
+    setAdoptProofError(null);
+  };
+
+  const handleAdoptProofFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAdoptProofError(null);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setAdoptQrisProofDataUrl(compressed);
+    } catch (err) {
+      setAdoptProofError(err instanceof Error ? err.message : 'Gagal membaca file bukti QRIS.');
+    } finally {
+      if (adoptProofInputRef.current) adoptProofInputRef.current.value = '';
+    }
   };
 
   const handleConfirmAdopt = async () => {
@@ -171,7 +196,8 @@ export function PetsScreen({
     await onSubmitAdoption(
       adoptTarget,
       applicantName.trim() || 'Dreamer',
-      contact.trim() || '0812xxxx'
+      contact.trim() || '0812xxxx',
+      adoptQrisProofDataUrl
     );
     setAdoptSubmitted(true);
   };
@@ -634,12 +660,25 @@ export function PetsScreen({
                           </h3>
                           <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                             Kontak: {req.contact}
+                            {req.paymentStatus ? ` · Mahar: ${req.paymentStatus}` : ''}
                           </p>
                         </div>
                         <span className="px-gutter-sm py-gutter-xs rounded-full bg-accent-container text-on-accent-container font-label text-label-md">
                           {req.status}
                         </span>
                       </div>
+                      {req.qrisProofDataUrl && (
+                        <div className="flex items-center gap-gutter-sm">
+                          <img
+                            src={req.qrisProofDataUrl}
+                            alt={`Bukti QRIS mahar ${req.petName}`}
+                            className="w-16 h-16 rounded-lg object-cover border border-light-outline-variant bg-white"
+                          />
+                          <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Bukti pembayaran QRIS mahar telah diunggah
+                          </span>
+                        </div>
+                      )}
                       {req.status === 'Menunggu' && (
                         <div className="flex items-center gap-gutter-xs pt-1">
                           <button
@@ -950,7 +989,7 @@ export function PetsScreen({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between">
               <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
                 Ajukan Adopsi {adoptTarget.name}
@@ -969,6 +1008,28 @@ export function PetsScreen({
 
             {!adoptSubmitted ? (
               <div className="flex flex-col gap-gutter-md">
+                <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between text-body-sm">
+                  <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Mahar Adopsi · Admin {adoptionSettings.adminFeeLabel}
+                  </span>
+                  <span className="font-title text-title-sm text-light-primary dark:text-dark-primary tabular-nums">
+                    {adoptionSettings.waiveDowry ? 'Gratis Mahar' : adoptTarget.feeLabel}
+                  </span>
+                </div>
+
+                {adoptionSettings.adminQrisImageDataUrl && (
+                  <div className="rounded-xl bg-white p-3 border border-light-outline-variant flex flex-col items-center gap-1.5 text-center">
+                    <img
+                      src={adoptionSettings.adminQrisImageDataUrl}
+                      alt="QRIS Pembayaran Mahar Adopsi Lunea"
+                      className="max-h-44 object-contain rounded-lg"
+                    />
+                    <span className="font-body text-body-sm text-neutral-700">
+                      Scan QRIS untuk pembayaran mahar adopsi, lalu upload bukti bayar di bawah.
+                    </span>
+                  </div>
+                )}
+
                 <label className="flex flex-col gap-gutter-xs">
                   <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
                     Nama Pengaju
@@ -989,10 +1050,53 @@ export function PetsScreen({
                     type="tel"
                     value={contact}
                     onChange={(e) => setContact(e.target.value)}
-                    placeholder="0812xxxx"
+                    placeholder="0812xxxxxxxx"
                     className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md"
                   />
                 </label>
+
+                <div className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Upload Bukti QRIS Pembayaran Mahar
+                  </span>
+                  <input
+                    ref={adoptProofInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => void handleAdoptProofFileChange(e)}
+                    className="hidden"
+                  />
+                  <div className="flex flex-wrap items-center gap-gutter-xs">
+                    <button
+                      type="button"
+                      onClick={() => adoptProofInputRef.current?.click()}
+                      className="min-h-[38px] px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md inline-flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-title-sm" aria-hidden="true">qr_code_2</span>
+                      {adoptQrisProofDataUrl ? 'Ganti Bukti QRIS' : 'Upload Bukti QRIS'}
+                    </button>
+                    {adoptQrisProofDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setAdoptQrisProofDataUrl(undefined)}
+                        className="min-h-[38px] px-gutter-sm rounded-full text-light-error font-label text-label-md"
+                      >
+                        Hapus
+                      </button>
+                    )}
+                  </div>
+                  {adoptQrisProofDataUrl && (
+                    <img
+                      src={adoptQrisProofDataUrl}
+                      alt="Pratinjau bukti bayar mahar QRIS"
+                      className="w-24 h-24 object-cover rounded-lg border border-light-outline-variant mt-1 bg-white"
+                    />
+                  )}
+                  {adoptProofError && (
+                    <p className="font-body text-body-sm text-light-error">{adoptProofError}</p>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => void handleConfirmAdopt()}

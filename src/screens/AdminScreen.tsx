@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { NeonHeartLoader } from '../components/NeonHeartLoader';
+import { QrProductPrintModal } from '../components/QrProductPrintModal';
 import { ResilientImage } from '../components/ResilientImage';
 import {
   ADMIN_USER_LIST,
@@ -26,6 +27,8 @@ import type {
   PetshopProductImageKey,
   PetshopSettings,
   ScreenId,
+  StaffAccount,
+  StaffRole,
 } from '../types/lunea';
 
 interface AdminScreenProps {
@@ -70,15 +73,48 @@ interface AdminScreenProps {
     }
   ) => Promise<void>;
   onDeletePet: (petId: string) => Promise<void>;
-  onUpdateAdoptionStatus: (petId: string, requestId: string, status: AdoptionRequest['status']) => Promise<void>;
+  onUpdateAdoptionStatus: (
+    petId: string,
+    requestId: string,
+    status: AdoptionRequest['status'],
+    paymentStatus?: AdoptionRequest['paymentStatus']
+  ) => Promise<void>;
   onSaveSettings: (settings: AdoptionSettings) => Promise<void>;
+  onSaveAdminQris: (target: 'petshop' | 'adoption', dataUrl: string | null) => Promise<void>;
   onAddPetshopProduct: (data: Omit<PetshopProduct, 'id'>) => Promise<void>;
   onUpdatePetshopProduct: (productId: string, updates: Partial<Omit<PetshopProduct, 'id'>>) => Promise<void>;
   onDeletePetshopProduct: (productId: string) => Promise<void>;
   onSavePetshopSettings: (settings: PetshopSettings) => Promise<void>;
-  onUpdatePetshopOrderStatus: (orderId: string, status: PetshopOrderStatus) => Promise<void>;
+  onUpdatePetshopOrderStatus: (
+    orderId: string,
+    status: PetshopOrderStatus,
+    paymentStatus?: PetshopOrder['paymentStatus']
+  ) => Promise<void>;
   onUpdateReportStatus: (reportId: string, status: ModerationReport['status']) => void;
   onSeedDatabase: () => Promise<void>;
+  staffAccounts: StaffAccount[];
+  staffAccountsLoading?: boolean;
+  onRefreshStaffAccounts: () => Promise<void>;
+  onCreateStaffAccount: (payload: {
+    username: string;
+    password: string;
+    displayName: string;
+    divisionName?: string;
+    role: StaffRole;
+    notes?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateStaffAccount: (
+    accountId: string,
+    updates: {
+      isActive?: boolean;
+      password?: string;
+      displayName?: string;
+      divisionName?: string;
+      role?: StaffRole;
+      notes?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteStaffAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const FEE_OPTIONS = ['Rp 0', 'Rp 10.000', 'Rp 25.000', 'Rp 50.000'];
@@ -128,8 +164,15 @@ export function AdminScreen({
   onUpdatePetshopOrderStatus,
   onUpdateReportStatus,
   onSeedDatabase,
+  staffAccounts,
+  staffAccountsLoading,
+  onRefreshStaffAccounts,
+  onCreateStaffAccount,
+  onUpdateStaffAccount,
+  onDeleteStaffAccount,
+  onSaveAdminQris,
 }: AdminScreenProps) {
-  const [activeTab, setActiveTab] = useState<'analytics' | 'pets' | 'petshop' | 'pengguna' | 'laporan'>('analytics');
+  const [activeTab, setActiveTab] = useState<'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan'>('analytics');
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
   const [waiveDowry, setWaiveDowry] = useState(adoptionSettings.waiveDowry);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -189,6 +232,27 @@ export function AdminScreen({
   const [prodUploadingImage, setProdUploadingImage] = useState(false);
   const prodFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Admin QRIS & QR print & proof lightbox
+  const adminAdoptionQrisInputRef = useRef<HTMLInputElement | null>(null);
+  const adminShopQrisInputRef = useRef<HTMLInputElement | null>(null);
+  const [qrisUploading, setQrisUploading] = useState<'adoption' | 'petshop' | null>(null);
+  const [qrisNotice, setQrisNotice] = useState<string | null>(null);
+  const [qrPrintTargets, setQrPrintTargets] = useState<PetshopProduct[] | null>(null);
+  const [proofPreviewSrc, setProofPreviewSrc] = useState<string | null>(null);
+
+  // Mitra / Staff Accounts state
+  const [staffRole, setStaffRole] = useState<StaffRole>('vendor_petshop');
+  const [staffDisplayName, setStaffDisplayName] = useState('');
+  const [staffDivisionName, setStaffDivisionName] = useState('Vendor Supplier Petshop');
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [staffNotes, setStaffNotes] = useState('');
+  const [staffSubmitting, setStaffSubmitting] = useState(false);
+  const [staffFeedback, setStaffFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedStaffId, setCopiedStaffId] = useState<string | null>(null);
+  const [resetPwdTarget, setResetPwdTarget] = useState<StaffAccount | null>(null);
+  const [resetPwdValue, setResetPwdValue] = useState('');
+
   useEffect(() => {
     setAdminFeeLabel(adoptionSettings.adminFeeLabel);
     setWaiveDowry(adoptionSettings.waiveDowry);
@@ -205,12 +269,15 @@ export function AdminScreen({
 
   useEffect(() => {
     void onRefreshAnalytics();
+    if (activeTab === 'mitra') {
+      void onRefreshStaffAccounts();
+    }
     if (activeTab !== 'analytics') return;
     const id = window.setInterval(() => {
       void onRefreshAnalytics();
     }, 15_000);
     return () => window.clearInterval(id);
-  }, [activeTab, onRefreshAnalytics]);
+  }, [activeTab, onRefreshAnalytics, onRefreshStaffAccounts]);
 
   const displayedUsers: AdminUserEntry[] = adminUsers.length > 0 ? adminUsers : ADMIN_USER_LIST;
   const activeVisitors = analytics?.activeVisitors || [];
@@ -313,13 +380,78 @@ export function AdminScreen({
   };
 
   const handleSaveSettingsClick = async () => {
-    await onSaveSettings({ adminFeeLabel, waiveDowry });
+    await onSaveSettings({ ...adoptionSettings, adminFeeLabel, waiveDowry });
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 1800);
   };
 
+  const handleUploadAdminQris = async (
+    target: 'adoption' | 'petshop',
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    setQrisUploading(target);
+    setQrisNotice(null);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      await onSaveAdminQris(target, compressed);
+      setQrisNotice(
+        target === 'adoption'
+          ? 'QRIS Pembayaran Adopsi Admin berhasil diperbarui.'
+          : 'QRIS Pembayaran Petshop Admin berhasil diperbarui.'
+      );
+    } catch (err) {
+      setQrisNotice(err instanceof Error ? err.message : 'Gagal memproses gambar QRIS.');
+    } finally {
+      setQrisUploading(null);
+    }
+  };
+
+  const handleStaffRoleSelect = (role: StaffRole) => {
+    setStaffRole(role);
+    setStaffDivisionName(
+      role === 'vendor_petshop'
+        ? 'Vendor Supplier Petshop'
+        : role === 'marketing'
+        ? 'Divisi Marketing'
+        : 'Divisi Keuangan'
+    );
+  };
+
+  const handleCreateStaffSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (staffSubmitting) return;
+    setStaffSubmitting(true);
+    setStaffFeedback(null);
+    try {
+      const res = await onCreateStaffAccount({
+        username: staffUsername.trim(),
+        password: staffPassword,
+        displayName: staffDisplayName.trim(),
+        divisionName: staffDivisionName.trim(),
+        role: staffRole,
+        notes: staffNotes.trim() || undefined,
+      });
+      if (!res.ok) {
+        setStaffFeedback({ type: 'err', text: res.error || 'Gagal membuat akun mitra/staf.' });
+      } else {
+        setStaffFeedback({
+          type: 'ok',
+          text: `Akun @${staffUsername.trim().toLowerCase()} berhasil dibuat dan siap dipakai login.`,
+        });
+        setStaffDisplayName('');
+        setStaffUsername('');
+        setStaffPassword('');
+        setStaffNotes('');
+      }
+    } finally {
+      setStaffSubmitting(false);
+    }
+  };
+
   const handleSavePetshopSettingsClick = async () => {
     await onSavePetshopSettings({
+      ...petshopSettings,
       storeName: shopStoreName.trim() || 'Lunea Petshop',
       isOpen: shopIsOpen,
       promoBanner:
@@ -446,11 +578,12 @@ export function AdminScreen({
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         {/* Admin Tabs */}
-        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-5 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-2xl">
+        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-4xl">
           {([
             { id: 'analytics', label: 'Analytics' },
             { id: 'pets', label: 'Pets Adoption' },
             { id: 'petshop', label: 'Petshop' },
+            { id: 'mitra', label: 'Mitra & Staf' },
             { id: 'pengguna', label: 'Pengguna' },
             { id: 'laporan', label: 'Laporan' },
           ] as const).map((tab) => {
@@ -835,6 +968,72 @@ export function AdminScreen({
                 </span>
               </button>
 
+              {/* Admin QRIS for Adoption Mahar */}
+              <div className="pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm">
+                <div>
+                  <h3 className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">
+                    QRIS Pembayaran Mahar Adopsi (Admin)
+                  </h3>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Ditampilkan ke pengaju adopsi saat membayar mahar / biaya layanan admin.
+                  </p>
+                </div>
+
+                {adoptionSettings.adminQrisImageDataUrl ? (
+                  <div className="rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-white p-3 flex flex-col items-center gap-2">
+                    <img
+                      src={adoptionSettings.adminQrisImageDataUrl}
+                      alt="QRIS Admin Adopsi"
+                      className="max-h-44 object-contain rounded-lg"
+                    />
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Belum ada QRIS Adopsi yang diupload.
+                  </div>
+                )}
+
+                <input
+                  ref={adminAdoptionQrisInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    void handleUploadAdminQris('adoption', f);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="flex flex-wrap gap-gutter-xs">
+                  <button
+                    type="button"
+                    disabled={qrisUploading === 'adoption'}
+                    onClick={() => adminAdoptionQrisInputRef.current?.click()}
+                    className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">qr_code_2</span>
+                    {qrisUploading === 'adoption'
+                      ? 'Mengunggah...'
+                      : adoptionSettings.adminQrisImageDataUrl
+                      ? 'Ganti QRIS Adopsi'
+                      : 'Upload QRIS Adopsi'}
+                  </button>
+                  {adoptionSettings.adminQrisImageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void onSaveAdminQris('adoption', null)}
+                      className="min-h-[40px] px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                    >
+                      Hapus
+                    </button>
+                  )}
+                </div>
+                {qrisNotice && (
+                  <p className="font-body text-body-sm text-light-primary dark:text-dark-primary">{qrisNotice}</p>
+                )}
+              </div>
+
               {isCloudAdmin && (
                 <div className="pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
                   <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -875,34 +1074,75 @@ export function AdminScreen({
                   {adoptionRequests.map((req) => (
                     <article
                       key={req.id}
-                      className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md flex items-center justify-between gap-gutter-md"
+                      className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-md flex flex-col gap-gutter-sm"
                     >
-                      <div className="min-w-0">
-                        <p className="font-title text-title-md truncate">
-                          {req.petName} · {req.applicantName}
-                        </p>
-                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                          Kontak: {req.contact} · {req.status}
-                        </p>
-                      </div>
-                      {req.status === 'Menunggu' && (
-                        <div className="flex items-center gap-gutter-xs shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void onUpdateAdoptionStatus(req.petId, req.id, 'Disetujui')}
-                            className="px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md min-h-[34px]"
-                          >
-                            Setujui
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onUpdateAdoptionStatus(req.petId, req.id, 'Ditolak')}
-                            className="px-gutter-md py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md min-h-[34px]"
-                          >
-                            Tolak
-                          </button>
+                      <div className="flex items-start justify-between gap-gutter-md">
+                        <div className="min-w-0">
+                          <p className="font-title text-title-md truncate">
+                            {req.petName} · {req.applicantName}
+                          </p>
+                          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                            Kontak: {req.contact} · {req.status}
+                          </p>
+                          {req.paymentStatus && (
+                            <p className="font-label text-label-sm text-light-primary dark:text-dark-primary mt-0.5">
+                              Pembayaran Mahar: {req.paymentStatus}
+                            </p>
+                          )}
                         </div>
-                      )}
+                        {req.qrisProofDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setProofPreviewSrc(req.qrisProofDataUrl || null)}
+                            className="shrink-0 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden bg-white p-1"
+                            title="Lihat bukti QRIS mahar"
+                          >
+                            <img
+                              src={req.qrisProofDataUrl}
+                              alt={`Bukti QRIS ${req.applicantName}`}
+                              className="w-12 h-12 object-cover rounded"
+                            />
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-gutter-xs">
+                        {req.qrisProofDataUrl && req.paymentStatus !== 'Terverifikasi' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateAdoptionStatus(req.petId, req.id, req.status, 'Terverifikasi')
+                            }
+                            className="px-gutter-md py-1 rounded-full bg-success-container text-on-success-container font-label text-label-md min-h-[34px]"
+                          >
+                            Verifikasi QRIS
+                          </button>
+                        )}
+                        {req.status === 'Menunggu' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onUpdateAdoptionStatus(
+                                  req.petId,
+                                  req.id,
+                                  'Disetujui',
+                                  req.qrisProofDataUrl ? 'Terverifikasi' : req.paymentStatus
+                                )
+                              }
+                              className="px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md min-h-[34px]"
+                            >
+                              Setujui
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onUpdateAdoptionStatus(req.petId, req.id, 'Ditolak')}
+                              className="px-gutter-md py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md min-h-[34px]"
+                            >
+                              Tolak
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </article>
                   ))}
                 </div>
@@ -924,14 +1164,32 @@ export function AdminScreen({
                     Tambah, perbarui stok &amp; harga, atau hapus produk dari katalog Petshop.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('petshop')}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md shrink-0"
-                >
-                  <span className="material-symbols-outlined text-title-sm" aria-hidden="true">storefront</span>
-                  Buka Toko
-                </button>
+                <div className="flex flex-wrap items-center gap-gutter-xs shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setQrPrintTargets(petshopProducts)}
+                    className="min-h-[36px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary/15 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary font-label text-label-md shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">qr_code_2</span>
+                    Cetak QR Produk
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('vendor')}
+                    className="min-h-[36px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">qr_code_scanner</span>
+                    Portal Vendor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('petshop')}
+                    className="min-h-[36px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">storefront</span>
+                    Buka Toko
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto">
@@ -980,6 +1238,14 @@ export function AdminScreen({
                           </span>
                         </td>
                         <td className="py-gutter-sm pl-gutter-xs text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            aria-label={`Cetak QR ${product.name}`}
+                            onClick={() => setQrPrintTargets([product])}
+                            className="text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary p-1.5"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">qr_code_2</span>
+                          </button>
                           <button
                             type="button"
                             aria-label={`Edit ${product.name}`}
@@ -1106,6 +1372,84 @@ export function AdminScreen({
                   {petshopSavedNotice ? 'Pengaturan Petshop Tersimpan!' : 'Simpan Pengaturan Petshop'}
                 </span>
               </button>
+
+              {/* Admin QRIS Upload for Petshop Payments */}
+              <div className="pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm">
+                <div>
+                  <h3 className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">
+                    QRIS Pembayaran Petshop (Admin)
+                  </h3>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Upload gambar QRIS rekening Lunea Admin untuk opsi bayar QRIS Admin di Petshop.
+                  </p>
+                </div>
+
+                {petshopSettings.adminQrisImageDataUrl ? (
+                  <div className="rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-white p-3 flex flex-col items-center gap-2">
+                    <img
+                      src={petshopSettings.adminQrisImageDataUrl}
+                      alt="QRIS Admin Petshop"
+                      className="max-h-44 object-contain rounded-lg"
+                    />
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Belum ada QRIS Petshop Admin yang diunggah.
+                  </div>
+                )}
+
+                <input
+                  ref={adminShopQrisInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    void handleUploadAdminQris('petshop', f);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="flex flex-wrap gap-gutter-xs">
+                  <button
+                    type="button"
+                    disabled={qrisUploading === 'petshop'}
+                    onClick={() => adminShopQrisInputRef.current?.click()}
+                    className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">qr_code_2</span>
+                    {qrisUploading === 'petshop'
+                      ? 'Mengunggah...'
+                      : petshopSettings.adminQrisImageDataUrl
+                      ? 'Ganti QRIS Admin'
+                      : 'Upload QRIS Admin'}
+                  </button>
+                  {petshopSettings.adminQrisImageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void onSaveAdminQris('petshop', null)}
+                      className="min-h-[40px] px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                    >
+                      Hapus
+                    </button>
+                  )}
+                </div>
+
+                {petshopSettings.vendorQrisImageDataUrl && (
+                  <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      QRIS Vendor Petshop juga sudah aktif
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setProofPreviewSrc(petshopSettings.vendorQrisImageDataUrl || null)}
+                      className="font-label text-label-sm text-light-primary dark:text-dark-primary underline"
+                    >
+                      Lihat
+                    </button>
+                  </div>
+                )}
+              </div>
             </section>
 
             {/* Incoming Petshop Orders */}
@@ -1135,6 +1479,9 @@ export function AdminScreen({
                           <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
                             Kontak: {order.contact} · {order.shippingAddress}
                           </p>
+                          <p className="font-label text-label-sm text-light-primary dark:text-dark-primary mt-0.5">
+                            {order.paymentMethod || 'COD'} · {order.paymentStatus || 'COD'} · {order.sourceChannel || 'Katalog'}
+                          </p>
                         </div>
                         <select
                           aria-label={`Status pesanan ${order.buyerName}`}
@@ -1154,8 +1501,284 @@ export function AdminScreen({
                           ))}
                         </select>
                       </div>
+
+                      {(order.qrisProofDataUrl || (order.paymentStatus && order.paymentStatus !== 'Terverifikasi' && order.paymentStatus !== 'COD')) && (
+                        <div className="flex items-center justify-between gap-gutter-sm pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                          {order.qrisProofDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setProofPreviewSrc(order.qrisProofDataUrl || null)}
+                              className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-primary dark:text-dark-primary underline"
+                            >
+                              <span className="material-symbols-outlined text-title-sm" aria-hidden="true">receipt_long</span>
+                              Lihat Bukti QRIS
+                            </button>
+                          ) : (
+                            <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              Menunggu bukti QRIS
+                            </span>
+                          )}
+                          {order.paymentStatus !== 'Terverifikasi' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onUpdatePetshopOrderStatus(
+                                  order.id,
+                                  order.status === 'Menunggu' ? 'Diproses' : order.status,
+                                  'Terverifikasi'
+                                )
+                              }
+                              className="min-h-[32px] px-gutter-md rounded-full bg-success-container text-on-success-container font-label text-label-sm"
+                            >
+                              Verifikasi Bayar
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </article>
                   ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'mitra' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+            {/* Create Credential Form */}
+            <section className="lg:col-span-5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+              <div>
+                <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  Buat Akun &amp; Kredensial Mitra / Staf
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Tambahkan akun akses terpisah untuk Vendor Supplier Petshop, Marketing, dan Keuangan.
+                </p>
+              </div>
+
+              <form onSubmit={(e) => void handleCreateStaffSubmit(e)} className="flex flex-col gap-gutter-sm">
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-md">Peran / Divisi</span>
+                  <select
+                    value={staffRole}
+                    onChange={(e) => handleStaffRoleSelect(e.target.value as StaffRole)}
+                    className="w-full min-h-[42px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+                  >
+                    <option value="vendor_petshop">Vendor Supplier Petshop</option>
+                    <option value="marketing">Marketing</option>
+                    <option value="keuangan">Keuangan</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-md">Nama PIC / Penanggung Jawab</span>
+                  <input
+                    type="text"
+                    required
+                    value={staffDisplayName}
+                    onChange={(e) => setStaffDisplayName(e.target.value)}
+                    placeholder="Contoh: Nadia (PawSupply)"
+                    className="w-full min-h-[42px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-md">Nama Toko / Divisi</span>
+                  <input
+                    type="text"
+                    value={staffDivisionName}
+                    onChange={(e) => setStaffDivisionName(e.target.value)}
+                    placeholder="Contoh: PT PawSupply Nusantara"
+                    className="w-full min-h-[42px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-md">Username Login</span>
+                    <input
+                      type="text"
+                      required
+                      value={staffUsername}
+                      onChange={(e) => setStaffUsername(e.target.value)}
+                      placeholder="vendor_paws"
+                      className="w-full min-h-[42px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label text-label-md">Kata Sandi Awal</span>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Minimal 6 karakter"
+                      className="w-full min-h-[42px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+                    />
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-label-md">Catatan Akses (Opsional)</span>
+                  <input
+                    type="text"
+                    value={staffNotes}
+                    onChange={(e) => setStaffNotes(e.target.value)}
+                    placeholder="Contoh: Supplier pakan kucing & anjing area Jabodetabek"
+                    className="w-full min-h-[42px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+                  />
+                </label>
+
+                {staffFeedback && (
+                  <p
+                    className={`rounded-lg px-3 py-2 font-body text-body-sm ${
+                      staffFeedback.type === 'ok'
+                        ? 'bg-success-container text-on-success-container'
+                        : 'bg-light-error-container text-light-on-error-container'
+                    }`}
+                  >
+                    {staffFeedback.text}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={staffSubmitting}
+                  className="w-full min-h-[46px] inline-flex items-center justify-center gap-gutter-xs px-gutter-xl py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg shadow-sm disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">person_add</span>
+                  {staffSubmitting ? 'Menyimpan Kredensial...' : 'Buat Akun Mitra / Staf'}
+                </button>
+              </form>
+            </section>
+
+            {/* Existing Staff / Partner Accounts Table */}
+            <section className="lg:col-span-7 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md">
+              <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
+                <div>
+                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                    Daftar Kredensial Mitra &amp; Staf ({staffAccounts.length})
+                  </h2>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Kata sandi tersimpan aman dengan hashing scrypt di server. Mitra dapat masuk via tombol Login Mitra di Welcome Page.
+                  </p>
+                </div>
+                <div className="flex items-center gap-gutter-xs">
+                  <button
+                    type="button"
+                    disabled={staffAccountsLoading}
+                    onClick={() => void onRefreshStaffAccounts()}
+                    className="min-h-[38px] px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-md inline-flex items-center gap-1"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">refresh</span>
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('vendor')}
+                    className="min-h-[38px] px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md inline-flex items-center gap-1"
+                  >
+                    <span className="material-symbols-outlined text-title-sm" aria-hidden="true">open_in_new</span>
+                    Buka Portal Mitra
+                  </button>
+                </div>
+              </div>
+
+              {staffAccounts.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Belum ada akun Vendor Supplier, Marketing, atau Keuangan yang dibuat. Gunakan formulir di samping untuk menambahkan akun baru.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-gutter-sm">
+                  {staffAccounts.map((acc) => {
+                    const roleText =
+                      acc.role === 'vendor_petshop'
+                        ? 'Vendor Supplier Petshop'
+                        : acc.role === 'marketing'
+                        ? 'Marketing'
+                        : 'Keuangan';
+                    return (
+                      <article
+                        key={acc.id}
+                        className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-gutter-xs">
+                            <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                              {acc.displayName}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm">
+                              {roleText}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-label text-label-sm ${
+                                acc.isActive
+                                  ? 'bg-success-container text-on-success-container'
+                                  : 'bg-light-error-container text-light-on-error-container'
+                              }`}
+                            >
+                              {acc.isActive ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </div>
+                          <p className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
+                            @{acc.username} · {acc.divisionName}
+                          </p>
+                          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Dibuat: {acc.createdAtLabel}
+                            {acc.lastLoginLabel ? ` · Login terakhir: ${acc.lastLoginLabel}` : ''}
+                            {acc.notes ? ` · ${acc.notes}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-gutter-xs shrink-0">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(acc.username);
+                                setCopiedStaffId(acc.id);
+                                window.setTimeout(() => setCopiedStaffId(null), 1800);
+                              } catch {
+                                // Ignore clipboard errors
+                              }
+                            }}
+                            className="min-h-[36px] px-gutter-sm rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-label text-label-sm"
+                          >
+                            {copiedStaffId === acc.id ? 'Tersalin' : 'Salin Username'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPwdTarget(acc);
+                              setResetPwdValue('');
+                            }}
+                            className="min-h-[36px] px-gutter-sm rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-label text-label-sm"
+                          >
+                            Reset Sandi
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateStaffAccount(acc.id, { isActive: !acc.isActive })
+                            }
+                            className="min-h-[36px] px-gutter-sm rounded-lg bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm"
+                          >
+                            {acc.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Hapus akun ${acc.username}`}
+                            onClick={() => void onDeleteStaffAccount(acc.id)}
+                            className="min-h-[36px] w-9 rounded-lg bg-light-error-container text-light-on-error-container flex items-center justify-center"
+                          >
+                            <span className="material-symbols-outlined text-title-sm" aria-hidden="true">delete</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -1672,6 +2295,90 @@ export function AdminScreen({
             >
               {productModalMode === 'edit' ? 'Simpan Perubahan Produk' : 'Simpan Produk Baru'}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* QR Product Label Print Modal */}
+      {qrPrintTargets && (
+        <QrProductPrintModal
+          products={qrPrintTargets}
+          onClose={() => setQrPrintTargets(null)}
+        />
+      )}
+
+      {/* Reset Staff Password Modal */}
+      {resetPwdTarget && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true">
+          <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg space-y-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 className="font-title text-title-md">Reset Sandi @{resetPwdTarget.username}</h2>
+              <button
+                type="button"
+                aria-label="Tutup"
+                onClick={() => setResetPwdTarget(null)}
+                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined text-title-md">close</span>
+              </button>
+            </div>
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-md">Kata Sandi Baru (min. 6 karakter)</span>
+              <input
+                type="password"
+                minLength={6}
+                value={resetPwdValue}
+                onChange={(e) => setResetPwdValue(e.target.value)}
+                placeholder="Masukkan sandi baru"
+                className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={resetPwdValue.trim().length < 6}
+              onClick={async () => {
+                const res = await onUpdateStaffAccount(resetPwdTarget.id, {
+                  password: resetPwdValue.trim(),
+                });
+                if (res.ok) {
+                  setStaffFeedback({
+                    type: 'ok',
+                    text: `Kata sandi untuk @${resetPwdTarget.username} berhasil diperbarui.`,
+                  });
+                  setResetPwdTarget(null);
+                } else {
+                  setStaffFeedback({
+                    type: 'err',
+                    text: res.error || 'Gagal memperbarui kata sandi.',
+                  });
+                }
+              }}
+              className="w-full min-h-[42px] rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-50"
+            >
+              Simpan Sandi Baru
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Proof / QRIS Lightbox */}
+      {proofPreviewSrc && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
+          onClick={() => setProofPreviewSrc(null)}
+        >
+          <div className="max-w-md w-full rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md space-y-gutter-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="font-title text-title-md">Pratinjau QRIS / Bukti Pembayaran</h3>
+              <button
+                type="button"
+                onClick={() => setProofPreviewSrc(null)}
+                className="w-9 h-9 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <img src={proofPreviewSrc} alt="Bukti QRIS" className="w-full max-h-[70vh] object-contain rounded-xl bg-white p-2" />
           </div>
         </div>
       )}

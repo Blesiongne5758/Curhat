@@ -25,6 +25,7 @@ import type {
   AdoptionSettings,
   AppNotification,
   AvatarId,
+  ChristmasThemeSettings,
   CommunityPoll,
   CommunityPost,
   DiaryEntry,
@@ -40,6 +41,20 @@ import type {
   PodcastBroadcast,
   PodcastMessage,
 } from '../types/lunea';
+
+export const INITIAL_CHRISTMAS_SETTINGS: ChristmasThemeSettings = {
+  enabled: true,
+  effectStyle: 'festive_complete',
+  intensity: 'moderate',
+  showFestiveBanner: true,
+  headlineText: 'Damai & Hangatnya Natal Bersama Lunea',
+  subtextText:
+    'Semoga musim liburan ini membawa ketenangan, kehangatan, dan harapan baru untukmu.',
+  showPineGarland: true,
+  showSantaSleigh: true,
+  startDate: '',
+  endDate: '',
+};
 
 export const LUNEA_IMAGES = {
   welcomeHero:

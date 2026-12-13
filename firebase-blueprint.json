@@ -82,7 +82,7 @@
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
-      "description": "Isolated PII record for a user (email and notification preferences).",
+      "description": "Isolated PII record for a user (email, birthDate, and notification preferences).",
       "type": "object",
       "properties": {
         "uid": {
@@ -94,6 +94,11 @@
         "email": {
           "type": "string",
           "maxLength": 160
+        },
+        "birthDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
         },
         "notificationsEnabled": {
           "type": "boolean"
@@ -107,6 +112,61 @@
         }
       },
       "required": ["uid", "notificationsEnabled", "updatedAt"]
+    },
+    "PersonalSchedule": {
+      "title": "PersonalSchedule",
+      "description": "Private user calendar schedule, activity, or important personal day monitored by Elora.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^(\\d{2}:\\d{2})?$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["aktivitas", "kegiatan", "hari_penting", "kesehatan"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "eloraRemind": {
+          "type": "boolean"
+        },
+        "remindDaysBefore": {
+          "type": "number"
+        },
+        "isCompleted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "title", "date", "category", "eloraRemind", "isCompleted", "createdAt", "updatedAt"]
     },
     "EloraChatMessage": {
       "title": "EloraChatMessage",
@@ -810,6 +870,58 @@
       },
       "required": ["adminFeeLabel", "waiveDowry", "updatedAt"]
     },
+    "ChristmasThemeSettings": {
+      "title": "ChristmasThemeSettings",
+      "description": "Admin-managed Christmas seasonal decoration and animation settings for the home page.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "effectStyle": {
+          "type": "string",
+          "enum": ["snowfall", "twinkle_lights", "festive_complete"]
+        },
+        "intensity": {
+          "type": "string",
+          "enum": ["subtle", "moderate", "merry"]
+        },
+        "showFestiveBanner": {
+          "type": "boolean"
+        },
+        "headlineText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "subtextText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "showPineGarland": {
+          "type": "boolean"
+        },
+        "showSantaSleigh": {
+          "type": "boolean"
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["enabled", "effectStyle", "intensity", "showFestiveBanner", "headlineText", "subtextText", "showPineGarland", "showSantaSleigh", "updatedAt"]
+    },
     "KaraokeRoom": {
       "title": "KaraokeRoom",
       "description": "Public or private karaoke duet room supporting max 1 active duet partner.",
@@ -1137,6 +1249,10 @@
     "/users/{userId}/eloraMessages/{messageId}": {
       "schema": { "$ref": "#/entities/EloraChatMessage" },
       "description": "Private Elora AI Care chat history messages for a user."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/PersonalSchedule" },
+      "description": "Private user calendar schedules and important dates monitored by Elora."
     },
     "/diaries/{diaryId}": {
       "schema": { "$ref": "#/entities/DiaryEntry" },

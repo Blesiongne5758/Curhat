@@ -8,21 +8,43 @@ import {
   getPlaylistCounts,
   type PlaylistVisibilityFilter,
 } from '../components/PlaylistSearchFilterBar';
+import { ProfileCalendarSection } from '../components/ProfileCalendarSection';
 import { ResilientImage } from '../components/ResilientImage';
+import { formatBirthDateIndo, isBirthdayCelebrationActive } from '../lib/birthdayHelper';
 import { getYouTubeThumbnailUrl, parseYouTubeLink } from '../lib/youtube';
-import type { AvatarId, DiaryEntry, KaraokePlaylist, ScreenId, UserProfile } from '../types/lunea';
+import type {
+  AvatarId,
+  DiaryEntry,
+  KaraokePlaylist,
+  PersonalScheduleItem,
+  ScreenId,
+  UserProfile,
+} from '../types/lunea';
 
 interface ProfilScreenProps {
   user: UserProfile;
   diaries: DiaryEntry[];
   playlists: KaraokePlaylist[];
+  schedules: PersonalScheduleItem[];
   bookmarkedPostsCount: number;
   myPetsCount: number;
   petshopOrdersCount: number;
   isDark: boolean;
   onToggleTheme: () => void;
   onNavigate: (screen: ScreenId) => void;
-  onUpdateProfile: (updates: { displayName: string; bio: string; avatarId: AvatarId }) => Promise<void>;
+  onUpdateProfile: (updates: {
+    displayName: string;
+    bio: string;
+    avatarId: AvatarId;
+    email?: string;
+    birthDate?: string;
+  }) => Promise<void>;
+  onReplayBirthdaySplash?: () => void;
+  onAddSchedule: (input: Omit<PersonalScheduleItem, 'id' | 'uid' | 'createdAtMs'>) => Promise<void>;
+  onToggleScheduleComplete: (scheduleId: string, nextCompleted: boolean) => Promise<void>;
+  onToggleScheduleReminder: (scheduleId: string, nextRemind: boolean) => Promise<void>;
+  onDeleteSchedule: (scheduleId: string) => Promise<void>;
+  onAskEloraAboutSchedule?: (schedule: PersonalScheduleItem) => void;
   onUpdateNotificationPrefs: (daily: boolean, community: boolean) => Promise<void>;
   onAddKaraokePlaylist: (
     name: string,
@@ -58,6 +80,7 @@ export function ProfilScreen({
   user,
   diaries,
   playlists,
+  schedules,
   bookmarkedPostsCount,
   myPetsCount,
   petshopOrdersCount,
@@ -65,6 +88,12 @@ export function ProfilScreen({
   onToggleTheme,
   onNavigate,
   onUpdateProfile,
+  onReplayBirthdaySplash,
+  onAddSchedule,
+  onToggleScheduleComplete,
+  onToggleScheduleReminder,
+  onDeleteSchedule,
+  onAskEloraAboutSchedule,
   onUpdateNotificationPrefs,
   onAddKaraokePlaylist,
   onTogglePlaylistVisibility,
@@ -78,6 +107,9 @@ export function ProfilScreen({
   const [activeSheet, setActiveSheet] = useState<ProfileSheet>(null);
   const [editName, setEditName] = useState(user.displayName);
   const [editBio, setEditBio] = useState(user.bio);
+  const [editEmail, setEditEmail] = useState(user.email || '');
+  const [editBirthDate, setEditBirthDate] = useState(user.birthDate || '');
+  const [editProfileError, setEditProfileError] = useState<string | null>(null);
   const [editAvatar, setEditAvatar] = useState<AvatarId>(user.avatarId);
   const [notifDaily, setNotifDaily] = useState(user.notifDaily !== false);
   const [notifCommunity, setNotifCommunity] = useState(user.notifCommunity !== false);
@@ -118,6 +150,9 @@ export function ProfilScreen({
   const openEdit = () => {
     setEditName(user.displayName);
     setEditBio(user.bio);
+    setEditEmail(user.email || '');
+    setEditBirthDate(user.birthDate || '');
+    setEditProfileError(null);
     setEditAvatar(user.avatarId);
     setActiveSheet('edit');
   };
@@ -174,10 +209,18 @@ export function ProfilScreen({
   };
 
   const handleSaveProfile = async () => {
+    const cleanEmail = editEmail.trim();
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setEditProfileError('Format alamat email belum valid.');
+      return;
+    }
+    setEditProfileError(null);
     await onUpdateProfile({
       displayName: editName.trim() || user.displayName,
       bio: editBio.trim() || 'Terus melangkah...',
       avatarId: editAvatar,
+      email: cleanEmail,
+      birthDate: editBirthDate.trim(),
     });
     setActiveSheet(null);
   };
@@ -264,6 +307,27 @@ export function ProfilScreen({
             {user.bio}
           </p>
 
+          {(user.email || user.birthDate) && (
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+              {user.email && <span>{user.email}</span>}
+              {user.email && user.birthDate && <span aria-hidden="true">·</span>}
+              {user.birthDate && <span>Lahir {formatBirthDateIndo(user.birthDate)}</span>}
+            </p>
+          )}
+
+          {isBirthdayCelebrationActive(user.birthDate) && onReplayBirthdaySplash && (
+            <button
+              type="button"
+              onClick={onReplayBirthdaySplash}
+              className="mt-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-gutter-lg py-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md hover:opacity-90 transition-opacity"
+            >
+              <span className="material-symbols-outlined text-title-md text-accent" aria-hidden="true">
+                cake
+              </span>
+              <span>Putar Ucapan Ulang Tahun Elora</span>
+            </button>
+          )}
+
           <div className="grid grid-cols-3 gap-gutter-md w-full max-w-md pt-gutter-sm">
             <div className="flex flex-col items-center">
               <span className="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
@@ -291,6 +355,17 @@ export function ProfilScreen({
             </div>
           </div>
         </section>
+
+        {/* Kalender Hari Libur Nasional, Hari Besar & Jadwal Pribadi */}
+        <ProfileCalendarSection
+          schedules={schedules}
+          birthDate={user.birthDate}
+          onAddSchedule={onAddSchedule}
+          onToggleScheduleComplete={onToggleScheduleComplete}
+          onToggleScheduleReminder={onToggleScheduleReminder}
+          onDeleteSchedule={onDeleteSchedule}
+          onAskEloraAboutSchedule={onAskEloraAboutSchedule}
+        />
 
         {/* Profile Menu List */}
         <section
@@ -418,6 +493,37 @@ export function ProfilScreen({
                     className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md"
                   />
                 </label>
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-md">Email</span>
+                  <input
+                    type="email"
+                    value={editEmail}
+                    onChange={(e) => {
+                      setEditEmail(e.target.value);
+                      setEditProfileError(null);
+                    }}
+                    placeholder="contoh@email.com"
+                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md"
+                  />
+                </label>
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-md">Tanggal Lahir</span>
+                  <input
+                    type="date"
+                    max={new Date().toISOString().slice(0, 10)}
+                    value={editBirthDate}
+                    onChange={(e) => setEditBirthDate(e.target.value)}
+                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-md"
+                  />
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Elora akan menyapamu dengan animasi &amp; lagu ulang tahun di hari spesialmu dan sepanjang bulan lahirmu.
+                  </span>
+                </label>
+                {editProfileError && (
+                  <p className="font-body text-body-sm text-light-error dark:text-dark-error">
+                    {editProfileError}
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleSaveProfile()}

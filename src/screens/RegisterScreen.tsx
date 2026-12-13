@@ -10,6 +10,8 @@ interface RegisterScreenProps {
     username: string;
     password: string;
     displayName: string;
+    email?: string;
+    birthDate?: string;
     avatarId: AvatarId;
     syncGoogle: boolean;
   }) => Promise<void>;
@@ -34,14 +36,20 @@ export function RegisterScreen({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [birthDate, setBirthDate] = useState('');
   const [selectedAvatar, setSelectedAvatar] = useState<AvatarId>('cat');
   const [agreed, setAgreed] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [infoModal, setInfoModal] = useState<'terms' | 'privacy' | null>(null);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+
   const handleSubmit = async (syncGoogle: boolean) => {
     const cleanUser = username.trim();
     const cleanDisplay = displayName.trim() || cleanUser || 'Dreamer';
+    const cleanEmail = email.trim();
+    const cleanBirthDate = birthDate.trim();
 
     if (!syncGoogle) {
       if (cleanUser.length < 2) {
@@ -57,6 +65,10 @@ export function RegisterScreen({
         return;
       }
     }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormError('Format alamat email belum valid.');
+      return;
+    }
     if (!agreed) {
       setFormError('Mohon setujui Syarat & Ketentuan terlebih dahulu.');
       return;
@@ -67,6 +79,8 @@ export function RegisterScreen({
       username: cleanUser || 'dreamer_lunea',
       password,
       displayName: cleanDisplay,
+      email: cleanEmail || undefined,
+      birthDate: cleanBirthDate || undefined,
       avatarId: selectedAvatar,
       syncGoogle,
     });
@@ -172,6 +186,42 @@ export function RegisterScreen({
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Nama Samaran (contoh: Dreamer)"
                   className="w-full border-0 bg-transparent p-0 text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none"
+                />
+              </div>
+            </label>
+
+            {/* Email */}
+            <label className="flex flex-col gap-gutter-xs w-full">
+              <span className="sr-only">Alamat Email</span>
+              <div className="flex items-center gap-gutter-sm rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-md focus-within:border-light-primary focus-within:ring-1 focus-within:ring-light-primary">
+                <span className="material-symbols-outlined text-light-on-surface-variant dark:text-dark-on-surface-variant text-title-lg" aria-hidden="true">
+                  mail
+                </span>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Email (opsional, contoh: kamu@email.com)"
+                  className="w-full border-0 bg-transparent p-0 text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none"
+                />
+              </div>
+            </label>
+
+            {/* Tanggal Lahir */}
+            <label className="flex flex-col gap-1 w-full">
+              <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant px-1">
+                Tanggal Lahir (untuk ucapan spesial Elora)
+              </span>
+              <div className="flex items-center gap-gutter-sm rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-md focus-within:border-light-primary focus-within:ring-1 focus-within:ring-light-primary">
+                <span className="material-symbols-outlined text-light-on-surface-variant dark:text-dark-on-surface-variant text-title-lg" aria-hidden="true">
+                  cake
+                </span>
+                <input
+                  type="date"
+                  max={todayIso}
+                  value={birthDate}
+                  onChange={(e) => setBirthDate(e.target.value)}
+                  className="w-full border-0 bg-transparent p-0 text-body-md text-light-on-surface dark:text-dark-on-surface focus:ring-0 focus:outline-none"
                 />
               </div>
             </label>

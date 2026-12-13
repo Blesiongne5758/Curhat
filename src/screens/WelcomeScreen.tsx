@@ -51,7 +51,24 @@ export function WelcomeScreen({
   };
 
   return (
-    <div className="w-full min-h-screen bg-light-surface dark:bg-dark-surface flex flex-col justify-between md:grid md:grid-cols-12">
+    <div className="relative w-full min-h-screen bg-light-surface dark:bg-dark-surface flex flex-col justify-between md:grid md:grid-cols-12">
+      {/* Top-left Staff / Partner Compass Login Button */}
+      <button
+        type="button"
+        onClick={() => {
+          setLoginMode('staff');
+          setLocalError(null);
+          setShowLoginModal(true);
+        }}
+        aria-label="Login Mitra, Vendor, Marketing, dan Keuangan"
+        title="Login Mitra · Vendor · Marketing · Keuangan"
+        className="fixed md:absolute top-4 left-4 z-20 w-11 h-11 rounded-full inline-flex items-center justify-center bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
+      >
+        <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
+          explore
+        </span>
+      </button>
+
       {/* Top / Left Sky Hero: Exact Lunea Logo, Wordmark & Cat Illustration */}
       <main className="flex-1 flex flex-col md:col-span-7 lg:col-span-7 md:min-h-screen">
         <h1 className="sr-only font-display text-display-lg-mobile">
@@ -98,23 +115,6 @@ export function WelcomeScreen({
             className="w-full min-h-[48px] inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-state-change ease-state-change"
           >
             <span className="font-label text-label-lg whitespace-nowrap">Login</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setLoginMode('staff');
-              setLocalError(null);
-              setShowLoginModal(true);
-            }}
-            className="w-full min-h-[44px] inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant hover:text-light-on-surface transition-colors"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              badge
-            </span>
-            <span className="font-label text-label-md whitespace-nowrap">
-              Login Mitra · Vendor · Marketing · Keuangan
-            </span>
           </button>
 
           {/* Native Android APK & iOS App Install Buttons */}

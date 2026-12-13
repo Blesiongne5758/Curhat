@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LUNEA_IMAGES } from '../data/luneaAssets';
+import { INITIAL_CHRISTMAS_SETTINGS, LUNEA_IMAGES } from '../data/luneaAssets';
 import { MOOD_OPTIONS, getMoodOption } from '../data/moodOptions';
+import { ChristmasFestiveBanner } from '../components/ChristmasHomeDecorations';
 import { GuidedCalmSessionCard } from '../components/GuidedCalmSessionCard';
 import { LuneaBrand } from '../components/LuneaBrand';
 import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
+import { isChristmasThemeActive } from '../lib/christmasHelper';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import type {
   AppNotification,
+  ChristmasThemeSettings,
   CommunityPost,
   MoodCategoryId,
   RandomSpotlightOffer,
@@ -22,6 +25,7 @@ interface BerandaScreenProps {
   notifications: AppNotification[];
   spotlightOffer: RandomSpotlightOffer | null;
   spotlightFeedback?: { status: 'accepted' | 'rejected'; message: string } | null;
+  christmasSettings?: ChristmasThemeSettings;
   onNavigate: (screen: ScreenId, options?: { tantanganTab?: 'tantangan' | 'polling' }) => void;
   onToggleLikePost: (postId: string) => void;
   onToggleBookmarkPost: (postId: string) => void;
@@ -69,6 +73,7 @@ export function BerandaScreen({
   notifications,
   spotlightOffer,
   spotlightFeedback,
+  christmasSettings = INITIAL_CHRISTMAS_SETTINGS,
   onNavigate,
   onToggleLikePost,
   onToggleBookmarkPost,
@@ -84,6 +89,7 @@ export function BerandaScreen({
   onMarkNotificationsRead,
 }: BerandaScreenProps) {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [xmasBannerDismissed, setXmasBannerDismissed] = useState(false);
   const [showNewPostModal, setShowNewPostModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMood, setSelectedMood] = useState<MoodCategoryId | 'all'>('all');
@@ -102,6 +108,15 @@ export function BerandaScreen({
   const [feedFilter, setFeedFilter] = useState<'semua' | 'tersimpan'>('semua');
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string; subtitle?: string } | null>(null);
   const postImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isChristmasActive = useMemo(
+    () => isChristmasThemeActive(christmasSettings),
+    [christmasSettings]
+  );
+
+  useEffect(() => {
+    setXmasBannerDismissed(false);
+  }, [christmasSettings.enabled, christmasSettings.showFestiveBanner, christmasSettings.headlineText]);
 
   useEffect(() => {
     if (!previewImage) return;
@@ -181,9 +196,9 @@ export function BerandaScreen({
   };
 
   return (
-    <div className="w-full flex flex-col">
+    <div className="w-full flex flex-col relative">
       {/* Top Header */}
-      <header className="flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
+      <header className="relative z-10 flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
         <div className="flex items-center md:hidden">
           <LuneaBrand size="sm" />
         </div>
@@ -227,7 +242,18 @@ export function BerandaScreen({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
+      <main className="relative z-10 flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
+        {isChristmasActive &&
+          christmasSettings.showFestiveBanner &&
+          !xmasBannerDismissed && (
+            <ChristmasFestiveBanner
+              settings={christmasSettings}
+              onOpenCalendar={() => onNavigate('profil')}
+              onTalkToElora={() => onNavigate('elora')}
+              onDismiss={() => setXmasBannerDismissed(true)}
+            />
+          )}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
           {/* Left / Main Column */}
           <div className="lg:col-span-7 flex flex-col gap-gutter-lg">

@@ -6,11 +6,15 @@
 import { onAuthStateChanged } from 'firebase/auth';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
+import { ChristmasHomeOverlay } from './components/ChristmasHomeDecorations';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { EloraBirthdaySplash } from './components/EloraBirthdaySplash';
+import { EloraScheduleReminderBanner } from './components/EloraScheduleReminderBanner';
 import { NeonHeartLoader } from './components/NeonHeartLoader';
 import {
   ADMIN_USER_LIST,
   INITIAL_ADOPTION_SETTINGS,
+  INITIAL_CHRISTMAS_SETTINGS,
   INITIAL_DIARIES,
   INITIAL_KARAOKE_PLAYLISTS,
   INITIAL_KARAOKE_ROOMS,
@@ -41,6 +45,7 @@ import {
   createDiaryInFirestore,
   createKaraokePlaylistInFirestore,
   createKaraokeRoomInFirestore,
+  createPersonalScheduleInFirestore,
   createPetInFirestore,
   createPetshopOrderInFirestore,
   createPetshopProductInFirestore,
@@ -51,6 +56,7 @@ import {
   deleteDiaryInFirestore,
   deleteKaraokePlaylistInFirestore,
   deleteKaraokeRoomInFirestore,
+  deletePersonalScheduleInFirestore,
   deletePetInFirestore,
   deletePetshopProductInFirestore,
   deletePodcastInFirestore,
@@ -58,10 +64,12 @@ import {
   loadAdminUsersFromFirestore,
   loadCommunityDataFromFirestore,
   loadEloraMessagesFromFirestore,
+  loadPersonalSchedulesFromFirestore,
   loadPostCommentsFromFirestore,
   loadUserAndPublicDiariesFromFirestore,
   sanitizeUsername,
   saveAdoptionSettingsInFirestore,
+  saveChristmasSettingsInFirestore,
   saveEloraMessageInFirestore,
   savePetshopSettingsInFirestore,
   seedStarterDatabaseInFirestore,
@@ -84,6 +92,7 @@ import {
   updateDiarySpotlightInFirestore,
   updateKaraokeDuetRequestStatusInFirestore,
   updateKaraokeRoomSettingsInFirestore,
+  updatePersonalScheduleInFirestore,
   updatePetInFirestore,
   updatePetshopOrderStatusInFirestore,
   updatePetshopProductInFirestore,
@@ -92,14 +101,34 @@ import {
   updateReportStatusInFirestore,
   updateUserNotificationPrefsInFirestore,
   updateUserPresenceInFirestore,
+  updateUserPrivateInfoInFirestore,
   updateUserProfileInFirestore,
   voteCommunityPollInFirestore,
 } from './lib/firestoreService';
 import {
+  hasSeenBirthdaySplashThisSession,
+  isBirthdayCelebrationActive,
+  markBirthdaySplashSeenThisSession,
+} from './lib/birthdayHelper';
+import {
+  formatUpcomingSchedulesSummaryForElora,
+  getActiveEloraScheduleReminders,
+  toLocalIsoDate,
+} from './lib/indonesianCalendar';
+import {
+  getLocalAccountProfileMeta,
+  getLocalAccountSchedules,
   saveLocalAccountPassword,
+  saveLocalAccountProfileMeta,
+  saveLocalAccountSchedules,
   updateAccountPassword,
   verifyLocalAccountPassword,
 } from './lib/localAccounts';
+import {
+  moderateEloraText,
+  moderateTextViaServer,
+  type EloraModerationContext,
+} from './lib/eloraModeration';
 import { pickRandomSpotlightOffer } from './lib/spotlightGenerator';
 import { WelcomeScreen } from './screens/WelcomeScreen';
 
@@ -146,6 +175,7 @@ import type {
   AdoptionSettings,
   AppNotification,
   AvatarId,
+  ChristmasThemeSettings,
   CommunityPoll,
   CommunityPost,
   DiaryEntry,
@@ -155,6 +185,7 @@ import type {
   KaraokeRoom,
   ModerationReport,
   MoodCategoryId,
+  PersonalScheduleItem,
   PetCategory,
   PetListing,
   PetshopOrder,
@@ -246,6 +277,8 @@ interface PersistedLocalSnapshot {
   petshopOrders: PetshopOrder[];
   notifications: AppNotification[];
   eloraMessages: EloraMessage[];
+  personalSchedules: PersonalScheduleItem[];
+  christmasSettings?: ChristmasThemeSettings;
 }
 
 function loadLocalSnapshot(): Partial<PersistedLocalSnapshot> {
@@ -295,6 +328,33 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [cloudHydrating, setCloudHydrating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [eloraGuardianNotice, setEloraGuardianNotice] = useState<string | null>(null);
+  const guardianTimerRef = useRef<number | null>(null);
+
+  const showEloraGuardianNotice = useCallback((reason?: string) => {
+    setEloraGuardianNotice(
+      reason ||
+        'Elora memfilter konten ini karena mengandung kata kasar, kotor, cacian, perundungan, atau ujaran kebencian.'
+    );
+    if (guardianTimerRef.current) {
+      window.clearTimeout(guardianTimerRef.current);
+    }
+    guardianTimerRef.current = window.setTimeout(() => {
+      setEloraGuardianNotice(null);
+    }, 6500);
+  }, []);
+
+  const ensureSafePublicContent = useCallback(
+    async (text: string, context: EloraModerationContext): Promise<boolean> => {
+      const check = await moderateTextViaServer(text, context);
+      if (!check.allowed) {
+        showEloraGuardianNotice(check.reason);
+        return false;
+      }
+      return true;
+    },
+    [showEloraGuardianNotice]
+  );
 
   const [user, setUser] = useState<UserProfile>(() => initialSnapshot.user || DEFAULT_USER);
   const [diaries, setDiaries] = useState<DiaryEntry[]>(
@@ -359,6 +419,9 @@ export default function App() {
   const [petshopOrders, setPetshopOrders] = useState<PetshopOrder[]>(
     () => initialSnapshot.petshopOrders || []
   );
+  const [christmasSettings, setChristmasSettings] = useState<ChristmasThemeSettings>(
+    () => initialSnapshot.christmasSettings || INITIAL_CHRISTMAS_SETTINGS
+  );
   const [notifications, setNotifications] = useState<AppNotification[]>(
     () => initialSnapshot.notifications || INITIAL_NOTIFICATIONS
   );
@@ -378,14 +441,131 @@ export default function App() {
     message: string;
   } | null>(null);
 
+  const [showBirthdaySplash, setShowBirthdaySplash] = useState(false);
+  const [personalSchedules, setPersonalSchedules] = useState<PersonalScheduleItem[]>(
+    () => initialSnapshot.personalSchedules || []
+  );
+  const [scheduleTickNow, setScheduleTickNow] = useState<Date>(() => new Date());
+  const [showScheduleReminderModal, setShowScheduleReminderModal] = useState(false);
+
   const visitorIdRef = useRef<string>(getOrCreateVisitorId());
   const staffSessionTokenRef = useRef<string | null>(null);
 
   const pendingRegistrationRef = useRef<{
     username?: string;
     displayName?: string;
+    email?: string;
+    birthDate?: string;
     avatarId?: AvatarId;
   } | null>(null);
+
+  // Trigger Elora's Happy Birthday splash when opening the app on/after user's birthday in the same month
+  useEffect(() => {
+    if (!isSignedInLocally || currentScreen === 'welcome' || currentScreen === 'register') {
+      return;
+    }
+    const birthDate = user.birthDate;
+    if (!birthDate || !isBirthdayCelebrationActive(birthDate)) {
+      return;
+    }
+    if (hasSeenBirthdaySplashThisSession(user.uid, birthDate)) {
+      return;
+    }
+    markBirthdaySplashSeenThisSession(user.uid, birthDate);
+    setShowBirthdaySplash(true);
+  }, [isSignedInLocally, currentScreen, user.uid, user.birthDate]);
+
+  // Periodic minute clock tick while signed in so Elora checks upcoming schedules accurately
+  useEffect(() => {
+    if (!isSignedInLocally) return;
+    setScheduleTickNow(new Date());
+    const intervalId = window.setInterval(() => {
+      setScheduleTickNow(new Date());
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [isSignedInLocally]);
+
+  const activeScheduleReminders = useMemo(
+    () => getActiveEloraScheduleReminders(personalSchedules, scheduleTickNow),
+    [personalSchedules, scheduleTickNow]
+  );
+
+  // Persist local account schedules whenever personalSchedules changes for local user accounts
+  useEffect(() => {
+    if (!isSignedInLocally || user.staffRole || !user.username) return;
+    saveLocalAccountSchedules(user.username, personalSchedules);
+  }, [isSignedInLocally, user.staffRole, user.username, personalSchedules]);
+
+  // Sync due/upcoming personal schedules into Notification Bell & trigger Elora's reminder prompt
+  useEffect(() => {
+    if (
+      !isSignedInLocally ||
+      currentScreen === 'welcome' ||
+      currentScreen === 'register' ||
+      activeScheduleReminders.length === 0
+    ) {
+      return;
+    }
+    const todayStr = toLocalIsoDate(scheduleTickNow);
+
+    // Deduplicated notification bell entries for today's active schedule reminders
+    setNotifications((prev) => {
+      const existingIds = new Set(prev.map((n) => n.id));
+      const newNotifs: AppNotification[] = [];
+      for (const rem of activeScheduleReminders) {
+        const notifId = `sched-rem-${rem.schedule.id}-${todayStr}`;
+        if (!existingIds.has(notifId)) {
+          newNotifs.push({
+            id: notifId,
+            title: `Pengingat Elora: ${rem.schedule.title}`,
+            body: rem.eloraMessage,
+            timeLabel: rem.timingLabel,
+            read: false,
+            targetScreen: 'profil',
+          });
+        }
+      }
+      return newNotifs.length > 0 ? [...newNotifs, ...prev] : prev;
+    });
+
+    if (showBirthdaySplash) return;
+
+    const storageKey = `lunea_sched_rem_${user.uid || user.username}_${todayStr}`;
+    let seenTokens: string[] = [];
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      if (raw) seenTokens = JSON.parse(raw) as string[];
+    } catch {
+      seenTokens = [];
+    }
+    const seenSet = new Set(seenTokens);
+    const hasUnseenTrigger = activeScheduleReminders.some(
+      (rem) => !seenSet.has(`${rem.schedule.id}:${rem.urgency}`)
+    );
+
+    if (hasUnseenTrigger) {
+      const nextSeen = Array.from(
+        new Set([
+          ...seenTokens,
+          ...activeScheduleReminders.map((rem) => `${rem.schedule.id}:${rem.urgency}`),
+        ])
+      );
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(nextSeen));
+      } catch {
+        // Ignore storage errors
+      }
+      setShowScheduleReminderModal(true);
+    }
+  }, [
+    isSignedInLocally,
+    currentScreen,
+    showBirthdaySplash,
+    activeScheduleReminders,
+    scheduleTickNow,
+    user.uid,
+    user.username,
+  ]);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -420,6 +600,8 @@ export default function App() {
       petshopOrders,
       notifications,
       eloraMessages: eloraMessages.slice(-40),
+      personalSchedules,
+      christmasSettings,
     };
     latestSnapshotRef.current = snapshot;
 
@@ -451,6 +633,8 @@ export default function App() {
     petshopOrders,
     notifications,
     eloraMessages,
+    personalSchedules,
+    christmasSettings,
   ]);
 
   // Flush latest snapshot synchronously on pagehide & prefetch Beranda chunk during idle time
@@ -488,6 +672,7 @@ export default function App() {
             orders?: PetshopOrder[];
             petshopSettings?: Partial<PetshopSettings> | null;
             adoptionSettings?: Partial<AdoptionSettings> | null;
+            christmasSettings?: Partial<ChristmasThemeSettings> | null;
           } | null
         ) => {
           if (!data || cancelled) return;
@@ -507,6 +692,12 @@ export default function App() {
               ...(data.adoptionSettings || {}),
               adminQrisImageDataUrl:
                 data.qrisConfig?.adminAdoptionQrisDataUrl ?? prev.adminQrisImageDataUrl,
+            }));
+          }
+          if (data.christmasSettings) {
+            setChristmasSettings((prev) => ({
+              ...prev,
+              ...data.christmasSettings,
             }));
           }
           if (Array.isArray(data.products) && data.products.length > 0) {
@@ -664,10 +855,11 @@ export default function App() {
   };
 
   const hydrateCloudWorkspace = useCallback(async (uid: string, isAdminUser: boolean) => {
-    const [cloudDiaries, cloudElora, communityData] = await Promise.all([
+    const [cloudDiaries, cloudElora, communityData, cloudSchedules] = await Promise.all([
       loadUserAndPublicDiariesFromFirestore(uid),
       loadEloraMessagesFromFirestore(uid),
       loadCommunityDataFromFirestore(uid, isAdminUser),
+      loadPersonalSchedulesFromFirestore(uid),
     ]);
 
     if (cloudDiaries.length > 0) {
@@ -675,6 +867,9 @@ export default function App() {
     }
     if (cloudElora.length > 0) {
       setEloraMessages([INITIAL_ELORA_GREETING, ...cloudElora]);
+    }
+    if (cloudSchedules.length > 0) {
+      setPersonalSchedules((prev) => mergeById(cloudSchedules, prev));
     }
     if (communityData.posts.length > 0) {
       setPosts((prev) => mergeById(communityData.posts, prev));
@@ -712,6 +907,9 @@ export default function App() {
     }
     if (communityData.petshopOrders.length > 0) {
       setPetshopOrders((prev) => mergeById(communityData.petshopOrders, prev));
+    }
+    if (communityData.christmasSettings) {
+      setChristmasSettings(communityData.christmasSettings);
     }
   }, []);
 
@@ -1184,18 +1382,26 @@ export default function App() {
     }
     staffSessionTokenRef.current = null;
     setAuthError(null);
+    const localMeta = getLocalAccountProfileMeta(clean);
     setUser((prev) => ({
       ...prev,
       username: clean,
       displayName:
-        prev.username === clean && prev.displayName
+        localMeta?.displayName ||
+        (prev.username === clean && prev.displayName
           ? prev.displayName
-          : clean.charAt(0).toUpperCase() + clean.slice(1),
+          : clean.charAt(0).toUpperCase() + clean.slice(1)),
+      email: localMeta?.email !== undefined ? localMeta.email || null : prev.email,
+      birthDate: localMeta?.birthDate !== undefined ? localMeta.birthDate || undefined : prev.birthDate,
       staffRole: undefined,
       staffAccountId: undefined,
       divisionName: undefined,
       isCloudSynced: Boolean(auth?.currentUser),
     }));
+    const savedLocalSchedules = getLocalAccountSchedules(clean);
+    if (savedLocalSchedules) {
+      setPersonalSchedules(savedLocalSchedules);
+    }
     setIsSignedInLocally(true);
     handleNavigate('beranda');
     return { ok: true };
@@ -1205,21 +1411,32 @@ export default function App() {
     username: string;
     password: string;
     displayName: string;
+    email?: string;
+    birthDate?: string;
     avatarId: AvatarId;
     syncGoogle: boolean;
   }) => {
     setAuthError(null);
     const cleanUsername = sanitizeUsername(data.username);
+    const cleanEmail = data.email?.trim() || null;
+    const cleanBirthDate = data.birthDate?.trim() || '';
 
     if (data.password) {
       await saveLocalAccountPassword(cleanUsername, data.password);
     }
+    saveLocalAccountProfileMeta(cleanUsername, {
+      displayName: data.displayName,
+      email: cleanEmail,
+      birthDate: cleanBirthDate,
+    });
 
     if (data.syncGoogle) {
       setAuthLoading(true);
       pendingRegistrationRef.current = {
         username: cleanUsername,
         displayName: data.displayName,
+        email: cleanEmail || undefined,
+        birthDate: cleanBirthDate || undefined,
         avatarId: data.avatarId,
       };
       try {
@@ -1243,9 +1460,12 @@ export default function App() {
       ...prev,
       username: cleanUsername,
       displayName: data.displayName,
+      email: cleanEmail,
+      birthDate: cleanBirthDate || undefined,
       avatarId: data.avatarId,
       isCloudSynced: false,
     }));
+    setPersonalSchedules([]);
     setIsSignedInLocally(true);
     handleNavigate('beranda');
   };
@@ -1256,6 +1476,9 @@ export default function App() {
   ) => {
     const trimmed = content.trim();
     if (!trimmed) return;
+    if (!(await ensureSafePublicContent(trimmed, 'public_post'))) {
+      return;
+    }
     const postAuthorLabel = user.postAlias?.trim() || 'Anonim';
     const allowRandom = options?.allowRandomSpotlight !== false;
     const randomStatus = allowRandom ? 'pending' : 'rejected';
@@ -1381,9 +1604,7 @@ export default function App() {
     );
   };
 
-  const handleAddComment = (postId: string, content: string) => {
-    const trimmed = content.trim();
-    if (!trimmed) return;
+  const commitApprovedComment = (postId: string, trimmed: string) => {
     const tempId = `c-${Date.now()}`;
     setPosts((prev) =>
       prev.map((post) => {
@@ -1416,15 +1637,39 @@ export default function App() {
     }
   };
 
-  const handleSubmitChallengeComment = (postId: string, content: string) => {
-    handleAddComment(postId, content);
-    const nextPoints = user.kindnessPoints + 15;
-    setUser((prev) => ({ ...prev, kindnessPoints: nextPoints }));
-    if (auth?.currentUser) {
-      void updateUserProfileInFirestore(auth?.currentUser.uid, {
-        kindnessPoints: nextPoints,
-      });
+  const handleAddComment = (postId: string, content: string) => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    const quickMod = moderateEloraText(trimmed, 'comment');
+    if (!quickMod.allowed) {
+      showEloraGuardianNotice(quickMod.reason);
+      return;
     }
+    void (async () => {
+      if (!(await ensureSafePublicContent(trimmed, 'comment'))) return;
+      commitApprovedComment(postId, trimmed);
+    })();
+  };
+
+  const handleSubmitChallengeComment = (postId: string, content: string) => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    const quickMod = moderateEloraText(trimmed, 'comment');
+    if (!quickMod.allowed) {
+      showEloraGuardianNotice(quickMod.reason);
+      return;
+    }
+    void (async () => {
+      if (!(await ensureSafePublicContent(trimmed, 'comment'))) return;
+      commitApprovedComment(postId, trimmed);
+      const nextPoints = user.kindnessPoints + 15;
+      setUser((prev) => ({ ...prev, kindnessPoints: nextPoints }));
+      if (auth?.currentUser) {
+        void updateUserProfileInFirestore(auth?.currentUser.uid, {
+          kindnessPoints: nextPoints,
+        });
+      }
+    })();
   };
 
   const handleVotePoll = (optionId: 'a' | 'b' | 'c') => {
@@ -1447,8 +1692,16 @@ export default function App() {
   };
 
   const handleSendEloraMessage = async (text: string, mode: 'chat' | 'voice', mood?: string) => {
-    const trimmed = text.trim();
-    if (!trimmed || eloraSending) return;
+    const rawTrimmed = text.trim();
+    if (!rawTrimmed || eloraSending) return;
+
+    const localMod = moderateEloraText(rawTrimmed, 'elora_chat');
+    const trimmed = localMod.allowed ? rawTrimmed : localMod.sanitizedText;
+    if (!localMod.allowed) {
+      showEloraGuardianNotice(
+        'Elora menyaring kata kasar/cacian pada pesanmu agar ruang konsultasi tetap aman dan tenang.'
+      );
+    }
 
     setEloraError(null);
     const timeLabel = nowTimeLabel();
@@ -1481,9 +1734,15 @@ export default function App() {
           userName: user.displayName,
           mode,
           mood,
+          upcomingSchedules: formatUpcomingSchedulesSummaryForElora(personalSchedules),
         }),
       });
-      const payload = (await response.json()) as { reply?: string; error?: string };
+      const payload = (await response.json()) as {
+        reply?: string;
+        sources?: EloraMessage['sources'];
+        moderationNotice?: boolean;
+        error?: string;
+      };
       if (!response.ok || !payload.reply) {
         throw new Error(
           payload.error || 'Elora sedang beristirahat sejenak. Coba beberapa saat lagi.'
@@ -1496,6 +1755,8 @@ export default function App() {
         role: 'model',
         text: payload.reply,
         timeLabel: replyTime,
+        sources: Array.isArray(payload.sources) ? payload.sources : undefined,
+        isModerationNotice: Boolean(payload.moderationNotice),
       };
       setEloraMessages((prev) => [...prev, modelMsg]);
 
@@ -1546,6 +1807,12 @@ export default function App() {
     imageDataUrl?: string;
     allowRandomSpotlight?: boolean;
   }) => {
+    if (
+      data.visibility === 'publik' &&
+      !(await ensureSafePublicContent(`${data.title}\n${data.content}`, 'diary'))
+    ) {
+      return;
+    }
     const dateLabel = new Date().toLocaleDateString('id-ID', {
       day: 'numeric',
       month: 'short',
@@ -1608,6 +1875,12 @@ export default function App() {
       allowRandomSpotlight?: boolean;
     }
   ) => {
+    if (
+      data.visibility === 'publik' &&
+      !(await ensureSafePublicContent(`${data.title}\n${data.content}`, 'diary'))
+    ) {
+      return;
+    }
     const nextStatus =
       data.allowRandomSpotlight === false
         ? 'rejected'
@@ -2003,6 +2276,9 @@ export default function App() {
     options?: { visibility?: 'saya' | 'publik'; youtubeUrl?: string; youtubeVideoId?: string }
   ) => {
     const visibility = options?.visibility || 'saya';
+    if (!(await ensureSafePublicContent(`${name} ${songsCountLabel}`, 'karaoke'))) {
+      return;
+    }
     const youtubeUrl = options?.youtubeUrl;
     const youtubeVideoId = options?.youtubeVideoId;
     const karaokeOwnerLabel = user.karaokeAlias?.trim() || user.displayName;
@@ -2085,6 +2361,14 @@ export default function App() {
     const trimmedTitle = config.title.trim() || `Room Duet ${karaokeHostName}`;
     const trimmedSong = config.songTitle.trim() || 'Lagu Pilihan';
     const trimmedInvite = config.invitedPartnerName?.trim() || undefined;
+    if (
+      !(await ensureSafePublicContent(
+        `${trimmedTitle} ${trimmedSong} ${trimmedInvite || ''}`,
+        'karaoke'
+      ))
+    ) {
+      return config.roomId || '';
+    }
 
     if (existing) {
       const updatedRoom: KaraokeRoom = {
@@ -2216,6 +2500,9 @@ export default function App() {
 
   const handleRequestKaraokeDuet = async (room: KaraokeRoom, note?: string) => {
     const requesterName = user.karaokeAlias?.trim() || user.displayName;
+    if (note && !(await ensureSafePublicContent(`${requesterName} ${note}`, 'karaoke'))) {
+      return;
+    }
     const requesterId = auth?.currentUser?.uid || user.uid;
     const isServerOnlyRoom = room.id.startsWith('kar-room-') || room.id.includes('-local-');
 
@@ -2403,6 +2690,14 @@ export default function App() {
 
   const handleCreatePodcast = async (config: PodcastRoomConfig): Promise<string> => {
     const podcastHostName = user.podcastAlias?.trim() || user.displayName;
+    if (
+      !(await ensureSafePublicContent(
+        `${config.title} ${config.theme} ${config.invitedGuests.join(' ')}`,
+        'podcast'
+      ))
+    ) {
+      return '';
+    }
     const hostId = auth?.currentUser?.uid || user.uid;
     const resolvedSchedule = config.startLiveNow ? 'Sedang Mengudara' : config.scheduleLabel;
     const resolvedTheme = config.theme.trim() || 'Self-Care & Ketenangan';
@@ -2495,6 +2790,12 @@ export default function App() {
       linkedPlaylistId?: string;
     }
   ) => {
+    if (
+      (updates.title || updates.theme) &&
+      !(await ensureSafePublicContent(`${updates.title || ''} ${updates.theme || ''}`, 'podcast'))
+    ) {
+      return;
+    }
     setPodcasts((prev) =>
       prev.map((p) =>
         p.id === podcastId
@@ -2559,6 +2860,9 @@ export default function App() {
     text: string,
     isHeart: boolean
   ) => {
+    if (!isHeart && !(await ensureSafePublicContent(text, 'podcast'))) {
+      return;
+    }
     const podcastAuthorName = user.podcastAlias?.trim() || user.displayName;
     const newMsg: PodcastMessage = {
       id: `pm-${Date.now()}`,
@@ -2585,6 +2889,9 @@ export default function App() {
 
   const handleRequestJoinPodcast = async (podcast: PodcastBroadcast, note?: string) => {
     const requesterName = user.podcastAlias?.trim() || user.displayName;
+    if (note && !(await ensureSafePublicContent(`${requesterName} ${note}`, 'podcast'))) {
+      return;
+    }
     const requesterId = auth?.currentUser?.uid || user.uid;
 
     const isSeedOrLocalRoom =
@@ -2713,6 +3020,9 @@ export default function App() {
     contact: string,
     qrisProofDataUrl?: string
   ) => {
+    if (!(await ensureSafePublicContent(`${applicantName} ${contact}`, 'pet'))) {
+      return;
+    }
     let reqId = `req-local-${Date.now()}`;
     if (auth?.currentUser) {
       reqId = await submitAdoptionRequestInFirestore(
@@ -2783,6 +3093,14 @@ export default function App() {
     imageKey: PetListing['imageKey'];
     imageDataUrl?: string;
   }) => {
+    if (
+      !(await ensureSafePublicContent(
+        `${data.name} ${data.meta} ${data.location} ${data.description}`,
+        'pet'
+      ))
+    ) {
+      return;
+    }
     let id = `pet-local-${Date.now()}`;
     if (auth?.currentUser) {
       try {
@@ -2849,15 +3167,41 @@ export default function App() {
     displayName: string;
     bio: string;
     avatarId: AvatarId;
+    email?: string;
+    birthDate?: string;
   }) => {
+    if (!(await ensureSafePublicContent(`${updates.displayName} ${updates.bio}`, 'public_post'))) {
+      return;
+    }
+    const cleanEmail = updates.email !== undefined ? updates.email.trim() || null : user.email;
+    const cleanBirthDate =
+      updates.birthDate !== undefined ? updates.birthDate.trim() : user.birthDate || '';
+
     setUser((prev) => ({
       ...prev,
       displayName: updates.displayName,
       bio: updates.bio,
       avatarId: updates.avatarId,
+      email: cleanEmail,
+      birthDate: cleanBirthDate || undefined,
     }));
+    saveLocalAccountProfileMeta(user.username, {
+      displayName: updates.displayName,
+      email: cleanEmail,
+      birthDate: cleanBirthDate,
+    });
     if (auth?.currentUser) {
-      await updateUserProfileInFirestore(auth?.currentUser.uid, updates);
+      await Promise.all([
+        updateUserProfileInFirestore(auth.currentUser.uid, {
+          displayName: updates.displayName,
+          bio: updates.bio,
+          avatarId: updates.avatarId,
+        }),
+        updateUserPrivateInfoInFirestore(auth.currentUser.uid, {
+          email: updates.email,
+          birthDate: updates.birthDate,
+        }),
+      ]);
     }
   };
 
@@ -2884,6 +3228,14 @@ export default function App() {
     karaokeAlias: string;
     postAlias: string;
   }) => {
+    if (
+      !(await ensureSafePublicContent(
+        `${aliases.podcastAlias} ${aliases.karaokeAlias} ${aliases.postAlias}`,
+        'public_post'
+      ))
+    ) {
+      return;
+    }
     setUser((prev) => ({
       ...prev,
       podcastAlias: aliases.podcastAlias,
@@ -2906,6 +3258,90 @@ export default function App() {
     });
   };
 
+  const handleAddSchedule = async (
+    input: Omit<PersonalScheduleItem, 'id' | 'uid' | 'createdAtMs'>
+  ) => {
+    const uid = auth?.currentUser?.uid || user.uid;
+    let id = `sched-local-${Date.now()}`;
+    if (auth?.currentUser) {
+      try {
+        id = await createPersonalScheduleInFirestore(auth.currentUser.uid, input);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    const created: PersonalScheduleItem = {
+      id,
+      uid,
+      title: input.title,
+      date: input.date,
+      time: input.time,
+      category: input.category,
+      note: input.note,
+      eloraRemind: input.eloraRemind,
+      remindDaysBefore: input.remindDaysBefore,
+      isCompleted: Boolean(input.isCompleted),
+      createdAtMs: Date.now(),
+    };
+    setPersonalSchedules((prev) =>
+      [created, ...prev].sort(
+        (a, b) => a.date.localeCompare(b.date) || (a.time || '23:59').localeCompare(b.time || '23:59')
+      )
+    );
+  };
+
+  const handleToggleScheduleComplete = async (scheduleId: string, nextCompleted: boolean) => {
+    setPersonalSchedules((prev) =>
+      prev.map((s) => (s.id === scheduleId ? { ...s, isCompleted: nextCompleted } : s))
+    );
+    if (auth?.currentUser) {
+      try {
+        await updatePersonalScheduleInFirestore(auth.currentUser.uid, scheduleId, {
+          isCompleted: nextCompleted,
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  };
+
+  const handleToggleScheduleReminder = async (scheduleId: string, nextRemind: boolean) => {
+    setPersonalSchedules((prev) =>
+      prev.map((s) => (s.id === scheduleId ? { ...s, eloraRemind: nextRemind } : s))
+    );
+    if (auth?.currentUser) {
+      try {
+        await updatePersonalScheduleInFirestore(auth.currentUser.uid, scheduleId, {
+          eloraRemind: nextRemind,
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  };
+
+  const handleDeleteSchedule = async (scheduleId: string) => {
+    setPersonalSchedules((prev) => prev.filter((s) => s.id !== scheduleId));
+    if (auth?.currentUser) {
+      try {
+        await deletePersonalScheduleInFirestore(auth.currentUser.uid, scheduleId);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  };
+
+  const handleAskEloraAboutSchedule = (schedule: PersonalScheduleItem) => {
+    setShowScheduleReminderModal(false);
+    handleNavigate('elora');
+    const timeText = schedule.time ? ` pukul ${schedule.time}` : '';
+    const noteText = schedule.note ? ` (${schedule.note})` : '';
+    void handleSendEloraMessage(
+      `Elora, tolong ingatkan dan bantu aku menyiapkan jadwal "${schedule.title}" pada ${schedule.date}${timeText}${noteText}.`,
+      'chat'
+    );
+  };
+
   const handleLogout = async () => {
     try {
       if (auth?.currentUser) {
@@ -2917,6 +3353,8 @@ export default function App() {
     }
     staffSessionTokenRef.current = null;
     setIsSignedInLocally(false);
+    setShowScheduleReminderModal(false);
+    setPersonalSchedules([]);
     setUser(DEFAULT_USER);
     setCurrentScreen('welcome');
   };
@@ -3010,7 +3448,8 @@ export default function App() {
     async (
       nextProducts?: PetshopProduct[],
       nextShopSettings?: PetshopSettings,
-      nextAdoptSettings?: AdoptionSettings
+      nextAdoptSettings?: AdoptionSettings,
+      nextChristmasSettings?: ChristmasThemeSettings
     ) => {
       const token = await ensureAdminOrStaffToken();
       if (!token) return;
@@ -3024,6 +3463,7 @@ export default function App() {
           ...(nextProducts ? { products: nextProducts } : {}),
           ...(nextShopSettings ? { petshopSettings: nextShopSettings } : {}),
           ...(nextAdoptSettings ? { adoptionSettings: nextAdoptSettings } : {}),
+          ...(nextChristmasSettings ? { christmasSettings: nextChristmasSettings } : {}),
         }),
       }).catch(() => {});
     },
@@ -3036,6 +3476,14 @@ export default function App() {
       await saveAdoptionSettingsInFirestore(settings);
     }
     await syncCatalogToBackend(undefined, undefined, settings);
+  };
+
+  const handleSaveChristmasSettings = async (settings: ChristmasThemeSettings) => {
+    setChristmasSettings(settings);
+    if (auth?.currentUser) {
+      await saveChristmasSettingsInFirestore(settings);
+    }
+    await syncCatalogToBackend(undefined, undefined, undefined, settings);
   };
 
   const handleSaveAdminQris = async (target: 'petshop' | 'adoption', dataUrl: string | null) => {
@@ -3323,10 +3771,19 @@ export default function App() {
   const isAuthScreen = currentScreen === 'welcome' || currentScreen === 'register';
   const showMobileBottomNav =
     !isAuthScreen && currentScreen !== 'elora' && currentScreen !== 'karaoke';
+  const showChristmasOverlay =
+    currentScreen === 'welcome' ||
+    currentScreen === 'beranda' ||
+    currentScreen === 'elora' ||
+    currentScreen === 'diary' ||
+    currentScreen === 'profil' ||
+    currentScreen === 'petshop' ||
+    currentScreen === 'pets';
 
   if (currentScreen === 'welcome') {
     return (
       <>
+        <ChristmasHomeOverlay settings={christmasSettings} />
         <WelcomeScreen
           onNavigate={handleNavigate}
           onGoogleLogin={handleGoogleLogin}
@@ -3389,6 +3846,7 @@ export default function App() {
         aria-hidden="true"
         className="fixed inset-0 z-0 pointer-events-none bg-light-surface/20 dark:bg-dark-surface/85"
       />
+      {showChristmasOverlay && <ChristmasHomeOverlay settings={christmasSettings} />}
 
       <DesktopSidebar
         currentScreen={currentScreen}
@@ -3416,6 +3874,7 @@ export default function App() {
             notifications={notifications}
             spotlightOffer={spotlightOffer}
             spotlightFeedback={spotlightFeedback}
+            christmasSettings={christmasSettings}
             onNavigate={handleNavigate}
             onToggleLikePost={handleToggleLikePost}
             onToggleBookmarkPost={handleToggleBookmarkPost}
@@ -3438,9 +3897,11 @@ export default function App() {
           <EloraScreen
             user={user}
             messages={eloraMessages}
+            upcomingReminders={activeScheduleReminders}
             onSendMessage={handleSendEloraMessage}
             onAppendVoiceTurn={handleAppendEloraVoiceTurn}
             onNavigate={handleNavigate}
+            onMarkScheduleComplete={(scheduleId) => handleToggleScheduleComplete(scheduleId, true)}
             isSending={eloraSending}
             errorMsg={eloraError}
           />
@@ -3583,6 +4044,7 @@ export default function App() {
             user={user}
             diaries={diaries}
             playlists={playlists}
+            schedules={personalSchedules}
             bookmarkedPostsCount={posts.filter((p) => p.isBookmarked).length}
             myPetsCount={pets.filter((p) => p.isMine || p.ownerId === user.uid).length}
             petshopOrdersCount={
@@ -3597,6 +4059,12 @@ export default function App() {
             onToggleTheme={() => setIsDark((prev) => !prev)}
             onNavigate={handleNavigate}
             onUpdateProfile={handleUpdateProfile}
+            onReplayBirthdaySplash={() => setShowBirthdaySplash(true)}
+            onAddSchedule={handleAddSchedule}
+            onToggleScheduleComplete={handleToggleScheduleComplete}
+            onToggleScheduleReminder={handleToggleScheduleReminder}
+            onDeleteSchedule={handleDeleteSchedule}
+            onAskEloraAboutSchedule={handleAskEloraAboutSchedule}
             onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
             onAddKaraokePlaylist={handleAddKaraokePlaylist}
             onTogglePlaylistVisibility={handleTogglePlaylistVisibility}
@@ -3646,6 +4114,8 @@ export default function App() {
             onCreateStaffAccount={handleCreateStaffAccount}
             onUpdateStaffAccount={handleUpdateStaffAccount}
             onDeleteStaffAccount={handleDeleteStaffAccount}
+            christmasSettings={christmasSettings}
+            onSaveChristmasSettings={handleSaveChristmasSettings}
           />
         )}
         </Suspense>
@@ -3653,6 +4123,32 @@ export default function App() {
 
       {showMobileBottomNav && (
         <BottomNav currentScreen={currentScreen} onNavigate={handleNavigate} />
+      )}
+
+      {eloraGuardianNotice && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[calc(100%-2rem)] rounded-2xl bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border border-light-error/40 shadow-xl px-4 py-3 flex items-start gap-3"
+        >
+          <span className="material-symbols-outlined text-title-lg shrink-0 mt-0.5" aria-hidden="true">
+            shield_lock
+          </span>
+          <div className="flex-1 min-w-0">
+            <p className="font-title text-label-lg">Penjaga Ruang Aman Elora</p>
+            <p className="font-body text-body-sm mt-0.5">{eloraGuardianNotice}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEloraGuardianNotice(null)}
+            aria-label="Tutup peringatan moderasi Elora"
+            className="p-1 rounded-full hover:bg-black/10 dark:hover:bg-white/10"
+          >
+            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              close
+            </span>
+          </button>
+        </div>
       )}
 
       {(authLoading || cloudHydrating) && (
@@ -3663,6 +4159,37 @@ export default function App() {
           sublabel="Memuat pembaruan terbaru untukmu"
         />
       )}
+
+      {showBirthdaySplash && user.birthDate && (
+        <EloraBirthdaySplash
+          displayName={user.displayName}
+          birthDate={user.birthDate}
+          onClose={() => setShowBirthdaySplash(false)}
+          onTalkToElora={() => {
+            setShowBirthdaySplash(false);
+            handleNavigate('elora');
+          }}
+        />
+      )}
+
+      {showScheduleReminderModal &&
+        !showBirthdaySplash &&
+        activeScheduleReminders.length > 0 && (
+          <EloraScheduleReminderBanner
+            displayName={user.displayName}
+            reminders={activeScheduleReminders}
+            onDismiss={() => setShowScheduleReminderModal(false)}
+            onMarkComplete={async (scheduleId) => {
+              await handleToggleScheduleComplete(scheduleId, true);
+              setShowScheduleReminderModal(false);
+            }}
+            onOpenCalendar={() => {
+              setShowScheduleReminderModal(false);
+              handleNavigate('profil');
+            }}
+            onTalkToElora={(rem) => handleAskEloraAboutSchedule(rem.schedule)}
+          />
+        )}
     </div>
   );
 }

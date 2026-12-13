@@ -25,6 +25,9 @@ import type {
   AdoptionRequest,
   AdoptionSettings,
   AvatarId,
+  ChristmasEffectStyle,
+  ChristmasIntensity,
+  ChristmasThemeSettings,
   CommunityPoll,
   CommunityPost,
   DiaryEntry,
@@ -35,6 +38,7 @@ import type {
   KaraokeRoom,
   ModerationReport,
   MoodCategoryId,
+  PersonalScheduleItem,
   PetCategory,
   PetListing,
   PetshopOrder,
@@ -48,6 +52,7 @@ import type {
   PodcastJoinRequestStatus,
   PodcastMessage,
   PostComment,
+  ScheduleCategory,
   UserProfile,
 } from '../types/lunea';
 
@@ -93,10 +98,22 @@ function isLocalSeedId(id: string): boolean {
 // 1. User Profile, Private Preferences & Admin User List
 // ---------------------------------------------------------------------------
 
+const BIRTH_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export function sanitizeBirthDate(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  return BIRTH_DATE_REGEX.test(trimmed) ? trimmed : '';
+}
+
+export function sanitizeEmail(raw?: string | null): string {
+  return (raw || '').trim().slice(0, 160);
+}
+
 export async function ensureUserProfileInFirestore(
   uid: string,
   email: string | null,
-  overrides?: Partial<Pick<UserProfile, 'username' | 'displayName' | 'bio' | 'avatarId'>>
+  overrides?: Partial<Pick<UserProfile, 'username' | 'displayName' | 'bio' | 'avatarId' | 'email' | 'birthDate'>>
 ): Promise<UserProfile> {
   if (!db || !auth?.currentUser || !isValidDocId(uid)) {
     throw new Error('User belum terautentikasi.');
@@ -116,13 +133,43 @@ export async function ensureUserProfileInFirestore(
     ]);
     let notifDaily = true;
     let notifCommunity = true;
+    let storedEmail = sanitizeEmail(email);
+    let storedBirthDate = '';
     if (privSnap && privSnap.exists()) {
       const priv = privSnap.data();
       notifDaily = priv.notificationsEnabled !== false;
       notifCommunity = priv.communityNotificationsEnabled !== false;
+      if (typeof priv.email === 'string' && priv.email.trim()) {
+        storedEmail = sanitizeEmail(priv.email);
+      }
+      if (typeof priv.birthDate === 'string') {
+        storedBirthDate = sanitizeBirthDate(priv.birthDate);
+      }
     }
 
+    const hasOverrideEmail = overrides?.email !== undefined;
+    const hasOverrideBirthDate = overrides?.birthDate !== undefined;
+    const nextEmail = hasOverrideEmail ? sanitizeEmail(overrides?.email) : storedEmail;
+    const nextBirthDate = hasOverrideBirthDate
+      ? sanitizeBirthDate(overrides?.birthDate)
+      : storedBirthDate;
+
     if (snap.exists()) {
+      if (hasOverrideEmail || hasOverrideBirthDate || !privSnap?.exists()) {
+        await setDoc(
+          privateRef,
+          {
+            uid,
+            email: nextEmail,
+            birthDate: nextBirthDate,
+            notificationsEnabled: notifDaily,
+            communityNotificationsEnabled: notifCommunity,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+
       const data = snap.data();
       if (overrides && (overrides.username || overrides.displayName || overrides.bio !== undefined || overrides.avatarId)) {
         const nextUsername = sanitizeUsername(overrides.username || String(data.username || 'dreamer'));
@@ -152,7 +199,8 @@ export async function ensureUserProfileInFirestore(
           followersCount: Number(data.followersCount ?? 428),
           followingCount: Number(data.followingCount ?? 392),
           role: isBootstrappedAdmin || data.role === 'admin' ? 'admin' : 'user',
-          email,
+          email: nextEmail || email,
+          birthDate: nextBirthDate,
           isCloudSynced: true,
           notifDaily,
           notifCommunity,
@@ -173,7 +221,8 @@ export async function ensureUserProfileInFirestore(
         followersCount: Number(data.followersCount ?? 428),
         followingCount: Number(data.followingCount ?? 392),
         role: isBootstrappedAdmin || data.role === 'admin' ? 'admin' : 'user',
-        email,
+        email: nextEmail || email,
+        birthDate: nextBirthDate,
         isCloudSynced: true,
         notifDaily,
         notifCommunity,
@@ -205,7 +254,8 @@ export async function ensureUserProfileInFirestore(
 
     await setDoc(privateRef, {
       uid,
-      email: (email || '').slice(0, 160),
+      email: nextEmail,
+      birthDate: nextBirthDate,
       notificationsEnabled: true,
       communityNotificationsEnabled: true,
       updatedAt: serverTimestamp(),
@@ -222,7 +272,8 @@ export async function ensureUserProfileInFirestore(
       followersCount: 428,
       followingCount: 392,
       role: isBootstrappedAdmin ? 'admin' : 'user',
-      email,
+      email: nextEmail || email,
+      birthDate: nextBirthDate,
       isCloudSynced: true,
       notifDaily: true,
       notifCommunity: true,
@@ -268,6 +319,36 @@ export async function updateUserProfileInFirestore(
   }
 }
 
+export async function updateUserPrivateInfoInFirestore(
+  uid: string,
+  updates: { email?: string | null; birthDate?: string }
+): Promise<void> {
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return;
+  const path = `users/${uid}/private/info`;
+  const privateRef = doc(db, 'users', uid, 'private', 'info');
+  try {
+    const existingSnap = await getDoc(privateRef).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (updates.email !== undefined) payload.email = sanitizeEmail(updates.email);
+      if (updates.birthDate !== undefined) payload.birthDate = sanitizeBirthDate(updates.birthDate);
+      await updateDoc(privateRef, payload);
+      return;
+    }
+
+    await setDoc(privateRef, {
+      uid,
+      email: sanitizeEmail(updates.email ?? auth.currentUser.email),
+      birthDate: sanitizeBirthDate(updates.birthDate),
+      notificationsEnabled: true,
+      communityNotificationsEnabled: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 export async function updateUserPresenceInFirestore(
   uid: string,
   isOnline: boolean,
@@ -293,18 +374,24 @@ export async function updateUserNotificationPrefsInFirestore(
 ): Promise<void> {
   if (!db || !auth?.currentUser || !isValidDocId(uid)) return;
   const path = `users/${uid}/private/info`;
+  const privateRef = doc(db, 'users', uid, 'private', 'info');
   try {
-    await setDoc(
-      doc(db, 'users', uid, 'private', 'info'),
-      {
-        uid,
-        email: (auth.currentUser.email || '').slice(0, 160),
+    const existingSnap = await getDoc(privateRef).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      await updateDoc(privateRef, {
         notificationsEnabled: Boolean(notificationsEnabled),
         communityNotificationsEnabled: Boolean(communityNotificationsEnabled),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+      return;
+    }
+    await setDoc(privateRef, {
+      uid,
+      email: sanitizeEmail(auth.currentUser.email),
+      notificationsEnabled: Boolean(notificationsEnabled),
+      communityNotificationsEnabled: Boolean(communityNotificationsEnabled),
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -388,6 +475,171 @@ export async function saveEloraMessageInFirestore(
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Personal Calendar Schedules (Private per User)
+// ---------------------------------------------------------------------------
+
+const SCHEDULE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SCHEDULE_TIME_RE = /^\d{2}:\d{2}$/;
+const VALID_SCHEDULE_CATEGORIES = new Set<ScheduleCategory>([
+  'aktivitas',
+  'kegiatan',
+  'hari_penting',
+  'kesehatan',
+]);
+
+function normalizeScheduleCategory(raw: unknown): ScheduleCategory {
+  if (typeof raw === 'string' && VALID_SCHEDULE_CATEGORIES.has(raw as ScheduleCategory)) {
+    return raw as ScheduleCategory;
+  }
+  return 'aktivitas';
+}
+
+function normalizeRemindDaysBefore(raw: unknown): 0 | 1 | 3 {
+  const num = Number(raw);
+  if (num === 0 || num === 1 || num === 3) return num;
+  return 1;
+}
+
+export async function loadPersonalSchedulesFromFirestore(
+  uid: string
+): Promise<PersonalScheduleItem[]> {
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return [];
+  const path = `users/${uid}/schedules`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'schedules'), orderBy('date', 'asc'), limit(80))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const rawDate = typeof data.date === 'string' && SCHEDULE_DATE_RE.test(data.date) ? data.date : '2026-01-01';
+      const rawTime = typeof data.time === 'string' && SCHEDULE_TIME_RE.test(data.time) ? data.time : '';
+      return {
+        id: d.id,
+        uid: String(data.uid || uid),
+        title: String(data.title || 'Jadwal Pribadi'),
+        date: rawDate,
+        time: rawTime || undefined,
+        category: normalizeScheduleCategory(data.category),
+        note: typeof data.note === 'string' && data.note ? data.note : undefined,
+        eloraRemind: data.eloraRemind !== false,
+        remindDaysBefore: normalizeRemindDaysBefore(data.remindDaysBefore),
+        isCompleted: Boolean(data.isCompleted),
+        createdAtMs: data.createdAt?.toMillis?.() || Date.now(),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createPersonalScheduleInFirestore(
+  uid: string,
+  input: Omit<PersonalScheduleItem, 'id' | 'uid' | 'createdAtMs'>
+): Promise<string> {
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) {
+    return `sched-local-${Date.now()}`;
+  }
+  const path = `users/${uid}/schedules`;
+  const cleanTitle = input.title.trim().slice(0, 120) || 'Jadwal Pribadi';
+  const cleanDate = SCHEDULE_DATE_RE.test(input.date) ? input.date : new Date().toISOString().slice(0, 10);
+  const cleanTime = input.time && SCHEDULE_TIME_RE.test(input.time.trim()) ? input.time.trim() : '';
+  const cleanNote = (input.note || '').trim().slice(0, 300);
+
+  try {
+    const ref = await addDoc(collection(db, 'users', uid, 'schedules'), {
+      uid,
+      title: cleanTitle,
+      date: cleanDate,
+      time: cleanTime,
+      category: normalizeScheduleCategory(input.category),
+      note: cleanNote,
+      eloraRemind: Boolean(input.eloraRemind),
+      remindDaysBefore: normalizeRemindDaysBefore(input.remindDaysBefore),
+      isCompleted: Boolean(input.isCompleted),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePersonalScheduleInFirestore(
+  uid: string,
+  scheduleId: string,
+  updates: Partial<
+    Pick<
+      PersonalScheduleItem,
+      'title' | 'date' | 'time' | 'category' | 'note' | 'eloraRemind' | 'remindDaysBefore' | 'isCompleted'
+    >
+  >
+): Promise<void> {
+  if (
+    !db ||
+    !auth?.currentUser ||
+    !isValidDocId(uid) ||
+    !isValidDocId(scheduleId) ||
+    scheduleId.startsWith('sched-local-')
+  ) {
+    return;
+  }
+  const path = `users/${uid}/schedules/${scheduleId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.title !== undefined) {
+      payload.title = updates.title.trim().slice(0, 120) || 'Jadwal Pribadi';
+    }
+    if (updates.date !== undefined && SCHEDULE_DATE_RE.test(updates.date)) {
+      payload.date = updates.date;
+    }
+    if (updates.time !== undefined) {
+      const t = updates.time.trim();
+      payload.time = SCHEDULE_TIME_RE.test(t) ? t : '';
+    }
+    if (updates.category !== undefined) {
+      payload.category = normalizeScheduleCategory(updates.category);
+    }
+    if (updates.note !== undefined) {
+      payload.note = updates.note.trim().slice(0, 300);
+    }
+    if (updates.eloraRemind !== undefined) {
+      payload.eloraRemind = Boolean(updates.eloraRemind);
+    }
+    if (updates.remindDaysBefore !== undefined) {
+      payload.remindDaysBefore = normalizeRemindDaysBefore(updates.remindDaysBefore);
+    }
+    if (updates.isCompleted !== undefined) {
+      payload.isCompleted = Boolean(updates.isCompleted);
+    }
+    await updateDoc(doc(db, 'users', uid, 'schedules', scheduleId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePersonalScheduleInFirestore(
+  uid: string,
+  scheduleId: string
+): Promise<void> {
+  if (
+    !db ||
+    !auth?.currentUser ||
+    !isValidDocId(uid) ||
+    !isValidDocId(scheduleId) ||
+    scheduleId.startsWith('sched-local-')
+  ) {
+    return;
+  }
+  const path = `users/${uid}/schedules/${scheduleId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'schedules', scheduleId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
@@ -579,6 +831,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
   playlists: KaraokePlaylist[];
   reports: ModerationReport[];
   settings: AdoptionSettings | null;
+  christmasSettings: ChristmasThemeSettings | null;
   petshopProducts: PetshopProduct[];
   petshopSettings: PetshopSettings | null;
   petshopOrders: PetshopOrder[];
@@ -594,6 +847,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       playlists: [],
       reports: [],
       settings: null,
+      christmasSettings: null,
       petshopProducts: [],
       petshopSettings: null,
       petshopOrders: [],
@@ -609,6 +863,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       podcastsSnap,
       playlists,
       settingsSnap,
+      christmasSnap,
       shopSnap,
       shopSettingsSnap,
       ordersSnap,
@@ -622,6 +877,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       getDocs(query(collection(db, 'podcasts'), orderBy('createdAt', 'desc'), limit(20))),
       loadKaraokePlaylistsFromFirestore(uid).catch(() => [] as KaraokePlaylist[]),
       getDoc(doc(db, 'appSettings', 'adoption')).catch(() => null),
+      getDoc(doc(db, 'appSettings', 'christmas')).catch(() => null),
       getDocs(
         query(collection(db, 'petshopProducts'), where('status', 'in', ['Tersedia', 'Habis']), limit(40))
       ).catch(() => null),
@@ -750,6 +1006,36 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       };
     }
 
+    let christmasSettings: ChristmasThemeSettings | null = null;
+    if (christmasSnap && christmasSnap.exists()) {
+      const cs = christmasSnap.data();
+      const rawStyle = String(cs.effectStyle || 'festive_complete');
+      const effectStyle: ChristmasEffectStyle =
+        rawStyle === 'snowfall' || rawStyle === 'twinkle_lights' || rawStyle === 'festive_complete'
+          ? rawStyle
+          : 'festive_complete';
+      const rawIntensity = String(cs.intensity || 'moderate');
+      const intensity: ChristmasIntensity =
+        rawIntensity === 'subtle' || rawIntensity === 'moderate' || rawIntensity === 'merry'
+          ? rawIntensity
+          : 'moderate';
+      christmasSettings = {
+        enabled: cs.enabled !== false,
+        effectStyle,
+        intensity,
+        showFestiveBanner: cs.showFestiveBanner !== false,
+        headlineText: String(cs.headlineText || 'Damai & Hangatnya Natal Bersama Lunea'),
+        subtextText: String(
+          cs.subtextText ||
+            'Semoga musim liburan ini membawa ketenangan, kehangatan, dan harapan baru untukmu.'
+        ),
+        showPineGarland: cs.showPineGarland !== false,
+        showSantaSleigh: cs.showSantaSleigh !== false,
+        startDate: typeof cs.startDate === 'string' ? cs.startDate : '',
+        endDate: typeof cs.endDate === 'string' ? cs.endDate : '',
+      };
+    }
+
     const petshopProducts: PetshopProduct[] = shopSnap
       ? shopSnap.docs.map((d) => {
           const data = d.data();
@@ -850,6 +1136,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       playlists,
       reports,
       settings,
+      christmasSettings,
       petshopProducts,
       petshopSettings,
       petshopOrders,
@@ -2200,6 +2487,57 @@ export async function saveAdoptionSettingsInFirestore(settings: AdoptionSettings
       payload.adminQrisImageDataUrl = settings.adminQrisImageDataUrl;
     }
     await setDoc(doc(db, 'appSettings', 'adoption'), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+const CHRISTMAS_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export async function saveChristmasSettingsInFirestore(
+  settings: ChristmasThemeSettings
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const path = 'appSettings/christmas';
+  try {
+    const cleanStart =
+      settings.startDate && CHRISTMAS_DATE_RE.test(settings.startDate.trim())
+        ? settings.startDate.trim()
+        : '';
+    const cleanEnd =
+      settings.endDate && CHRISTMAS_DATE_RE.test(settings.endDate.trim())
+        ? settings.endDate.trim()
+        : '';
+    const effectStyle: ChristmasEffectStyle =
+      settings.effectStyle === 'snowfall' ||
+      settings.effectStyle === 'twinkle_lights' ||
+      settings.effectStyle === 'festive_complete'
+        ? settings.effectStyle
+        : 'festive_complete';
+    const intensity: ChristmasIntensity =
+      settings.intensity === 'subtle' ||
+      settings.intensity === 'moderate' ||
+      settings.intensity === 'merry'
+        ? settings.intensity
+        : 'moderate';
+
+    const payload = {
+      enabled: Boolean(settings.enabled),
+      effectStyle,
+      intensity,
+      showFestiveBanner: Boolean(settings.showFestiveBanner),
+      headlineText:
+        settings.headlineText.trim().slice(0, 100) || 'Damai & Hangatnya Natal Bersama Lunea',
+      subtextText:
+        settings.subtextText.trim().slice(0, 220) ||
+        'Semoga musim liburan ini membawa ketenangan, kehangatan, dan harapan baru untukmu.',
+      showPineGarland: Boolean(settings.showPineGarland),
+      showSantaSleigh: Boolean(settings.showSantaSleigh),
+      startDate: cleanStart,
+      endDate: cleanEnd,
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'appSettings', 'christmas'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

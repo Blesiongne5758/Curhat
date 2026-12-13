@@ -5,12 +5,17 @@ import {
   updatePassword,
 } from 'firebase/auth';
 import { auth } from './firebase';
+import type { PersonalScheduleItem } from '../types/lunea';
 
 const LOCAL_ACCOUNTS_KEY = 'lunea_local_accounts_v1';
 
 interface LocalAccountRecord {
   username: string;
   passwordHash: string;
+  displayName?: string;
+  email?: string;
+  birthDate?: string;
+  schedules?: PersonalScheduleItem[];
   updatedAt: number;
 }
 
@@ -46,11 +51,78 @@ export async function saveLocalAccountPassword(username: string, password: strin
   const hash = await sha256Hex(password);
   const map = readLocalAccounts();
   map[key] = {
+    ...map[key],
     username: key,
     passwordHash: hash,
     updatedAt: Date.now(),
   };
   writeLocalAccounts(map);
+}
+
+export function saveLocalAccountProfileMeta(
+  username: string,
+  meta: { displayName?: string; email?: string | null; birthDate?: string }
+): void {
+  const key = username.trim().toLowerCase();
+  if (!key) return;
+  const map = readLocalAccounts();
+  const prev = map[key];
+  map[key] = {
+    username: key,
+    passwordHash: prev?.passwordHash || '',
+    displayName: meta.displayName !== undefined ? meta.displayName : prev?.displayName,
+    email: meta.email !== undefined ? meta.email || '' : prev?.email,
+    birthDate: meta.birthDate !== undefined ? meta.birthDate : prev?.birthDate,
+    schedules: prev?.schedules,
+    updatedAt: Date.now(),
+  };
+  writeLocalAccounts(map);
+}
+
+export function getLocalAccountProfileMeta(username: string): {
+  displayName?: string;
+  email?: string;
+  birthDate?: string;
+} | null {
+  const key = username.trim().toLowerCase();
+  if (!key) return null;
+  const map = readLocalAccounts();
+  const rec = map[key];
+  if (!rec) return null;
+  return {
+    displayName: rec.displayName,
+    email: rec.email,
+    birthDate: rec.birthDate,
+  };
+}
+
+export function saveLocalAccountSchedules(
+  username: string,
+  schedules: PersonalScheduleItem[]
+): void {
+  const key = username.trim().toLowerCase();
+  if (!key) return;
+  const map = readLocalAccounts();
+  const prev = map[key];
+  map[key] = {
+    username: key,
+    passwordHash: prev?.passwordHash || '',
+    displayName: prev?.displayName,
+    email: prev?.email,
+    birthDate: prev?.birthDate,
+    schedules: schedules.slice(0, 120),
+    updatedAt: Date.now(),
+  };
+  writeLocalAccounts(map);
+}
+
+export function getLocalAccountSchedules(username: string): PersonalScheduleItem[] | null {
+  const key = username.trim().toLowerCase();
+  if (!key) return null;
+  const map = readLocalAccounts();
+  const rec = map[key];
+  if (!rec || !Array.isArray(rec.schedules)) return null;
+  return rec.schedules;
 }
 
 export async function verifyLocalAccountPassword(username: string, password: string): Promise<boolean> {

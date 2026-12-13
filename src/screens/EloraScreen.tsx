@@ -3,6 +3,8 @@ import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { ResilientImage } from '../components/ResilientImage';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
 import { buildWsUrl, Pcm24kPlayer, startMic16kCapture } from '../lib/liveAudioClient';
+import { moderateEloraText } from '../lib/eloraModeration';
+import { formatScheduleCategoryLabel, type ActiveEloraReminder } from '../lib/indonesianCalendar';
 import {
   CalmingSoundscapeEngine,
   SOUNDSCAPE_PRESETS,
@@ -13,9 +15,11 @@ import type { EloraMessage, ScreenId, UserProfile } from '../types/lunea';
 interface EloraScreenProps {
   user: UserProfile;
   messages: EloraMessage[];
+  upcomingReminders?: ActiveEloraReminder[];
   onSendMessage: (text: string, mode: 'chat' | 'voice', mood?: string) => Promise<void>;
   onAppendVoiceTurn: (role: 'user' | 'model', text: string) => void;
   onNavigate: (screen: ScreenId) => void;
+  onMarkScheduleComplete?: (scheduleId: string) => Promise<void>;
   isSending: boolean;
   errorMsg: string | null;
 }
@@ -55,9 +59,11 @@ const TRANSLATE_LANGUAGES = [
 export function EloraScreen({
   user,
   messages,
+  upcomingReminders = [],
   onSendMessage,
   onAppendVoiceTurn,
   onNavigate,
+  onMarkScheduleComplete,
   isSending,
   errorMsg,
 }: EloraScreenProps) {
@@ -83,6 +89,11 @@ export function EloraScreen({
   const [liveInputTranscript, setLiveInputTranscript] = useState('');
   const [liveOutputTranscript, setLiveOutputTranscript] = useState('');
 
+  // Patient listening & turn-taking state
+  const [patientListeningMode, setPatientListeningMode] = useState(true);
+  const [storyDraftChunks, setStoryDraftChunks] = useState<string[]>([]);
+  const [moderationNotice, setModerationNotice] = useState<string | null>(null);
+
   // TTS message readout state
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
 
@@ -100,7 +111,7 @@ export function EloraScreen({
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isSending, liveInputTranscript, liveOutputTranscript]);
+  }, [messages.length, storyDraftChunks.length, isSending, liveInputTranscript, liveOutputTranscript]);
 
   // 4-7-8 Guided Breathing cadence timer
   useEffect(() => {
@@ -181,7 +192,9 @@ export function EloraScreen({
       sessionKind === 'live'
         ? `/ws/elora-live?voice=${encodeURIComponent(selectedVoice)}&userName=${encodeURIComponent(
             user.displayName
-          )}&mood=${encodeURIComponent(selectedMood)}`
+          )}&mood=${encodeURIComponent(selectedMood)}&listenMode=${
+            patientListeningMode ? 'patient' : 'normal'
+          }`
         : `/ws/translate-live?targetLang=${encodeURIComponent(targetLang)}&voice=${encodeURIComponent(
             selectedVoice
           )}`;
@@ -275,16 +288,63 @@ export function EloraScreen({
     setMode(nextMode);
   };
 
+  const shouldTriggerEloraReply = (text: string): boolean => {
+    const lower = text.toLowerCase();
+    // Triggers when user explicitly calls Elora / Elota, asks a question, or signals completion
+    if (/\b(elora|elota)\b/i.test(lower)) return true;
+    if (text.includes('?')) return true;
+    if (
+      /\b(selesai cerita|sudah selesai|tolong bantu|tolong jawab|menurutmu|apa yang harus|bagaimana cara|sarannya|solusinya)\b/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const handleFlushStoryToElora = async (extraChunk?: string) => {
+    if (isSending) return;
+    const chunks = extraChunk ? [...storyDraftChunks, extraChunk] : [...storyDraftChunks];
+    const combined = chunks.join('\n\n').trim();
+    if (!combined) return;
+    setStoryDraftChunks([]);
+    await onSendMessage(combined, 'chat', selectedMood);
+  };
+
   const handleSend = async () => {
     const trimmed = input.trim();
     if (!trimmed || isSending) return;
+
+    const mod = moderateEloraText(trimmed, 'elora_chat');
+    const cleanText = mod.allowed ? trimmed : mod.sanitizedText;
+    if (!mod.allowed) {
+      setModerationNotice(
+        'Elora telah memfilter kata kasar/cacian secara lembut. Kamu tetap aman untuk bercerita dengan kata-kata yang menenangkan.'
+      );
+    } else {
+      setModerationNotice(null);
+    }
+
     setInput('');
     if (mode === 'live' && isLiveActive && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ text: trimmed }));
-      onAppendVoiceTurn('user', trimmed);
+      wsRef.current.send(JSON.stringify({ text: cleanText }));
+      onAppendVoiceTurn('user', cleanText);
       return;
     }
-    await onSendMessage(trimmed, 'chat', selectedMood);
+
+    if (patientListeningMode && !shouldTriggerEloraReply(cleanText)) {
+      setStoryDraftChunks((prev) => [...prev, cleanText]);
+      return;
+    }
+
+    await handleFlushStoryToElora(cleanText);
+  };
+
+  const handleRequestLiveResponse = () => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ action: 'finishTurn' }));
+    }
   };
 
   const handleSpeakMessage = async (msg: EloraMessage) => {
@@ -368,7 +428,7 @@ export function EloraScreen({
                 Elora · Ruang Aman
               </h1>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Sahabat Pendengar & Penenang Hati
+                Pendengar Sabar & Konsultasi Psikiater Berbasis Jurnal
               </p>
             </div>
           </div>
@@ -529,9 +589,99 @@ export function EloraScreen({
               })}
             </div>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
-              Kamu tidak harus selalu kuat sendirian. Ceritakan apa saja di sini, atau ketuk Bicara Langsung untuk mengobrol lewat suara dengan Elora.
+              Kamu tidak harus selalu kuat sendirian. Elora siap mendengarkan ceritamu hingga tuntas, memanggil &ldquo;Elora&rdquo; / bertanya, dan membantumu dengan pendekatan psikiatri berbasis riset jurnal para ahli.
             </p>
+            <div className="flex flex-wrap items-center justify-between gap-gutter-xs pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+              <div className="flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-body-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                  hearing
+                </span>
+                <span className="font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">
+                  Mode Pendengar Sabar: {patientListeningMode ? 'Aktif (Tunggu Selesai / Panggil Elora)' : 'Jawab Langsung'}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isLiveActive || isSending}
+                onClick={() => setPatientListeningMode((prev) => !prev)}
+                className={`px-3 py-1 rounded-full font-label text-label-sm border transition-colors ${
+                  patientListeningMode
+                    ? 'bg-light-primary/15 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary border-light-primary/40'
+                    : 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface-variant border-light-outline-variant'
+                }`}
+              >
+                {patientListeningMode ? 'Ubah ke Jawab Langsung' : 'Aktifkan Pendengar Sabar'}
+              </button>
+            </div>
           </div>
+
+          {/* Active Schedule Reminders Strip synced from Profile Calendar */}
+          {upcomingReminders.length > 0 && mode === 'chat' && (
+            <section
+              aria-label="Pengingat Jadwal Pribadi dari Elora"
+              className="rounded-xl bg-light-secondary-container/45 dark:bg-dark-secondary-container/35 border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm"
+            >
+              <div className="flex items-center justify-between gap-gutter-sm">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="material-symbols-outlined text-title-md text-accent shrink-0" aria-hidden="true">
+                    event_upcoming
+                  </span>
+                  <h2 className="font-title text-label-lg text-light-on-surface dark:text-dark-on-surface truncate">
+                    Jadwal yang Diingatkan Elora ({upcomingReminders.length})
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('profil')}
+                  className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline shrink-0 min-h-[36px] px-2"
+                >
+                  Kalender Profil
+                </button>
+              </div>
+              <div className="flex flex-col divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant/60">
+                {upcomingReminders.slice(0, 2).map((rem) => (
+                  <div
+                    key={rem.schedule.id}
+                    className="py-2 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
+                        {rem.schedule.title}
+                      </p>
+                      <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {rem.timingLabel} · {formatScheduleCategoryLabel(rem.schedule.category)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onMarkScheduleComplete && (
+                        <button
+                          type="button"
+                          onClick={() => void onMarkScheduleComplete(rem.schedule.id)}
+                          className="min-h-[36px] px-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low"
+                        >
+                          Selesai
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() =>
+                          void onSendMessage(
+                            `Elora, aku punya jadwal "${rem.schedule.title}" (${rem.timingLabel}). Bantu aku mempersiapkannya dengan tenang ya.`,
+                            'chat',
+                            selectedMood
+                          )
+                        }
+                        className="min-h-[36px] px-3 rounded-lg bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 disabled:opacity-50"
+                      >
+                        Siapkan Bersama Elora
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Starter Comfort Prompts & Illustration when conversation is fresh */}
           {messages.length <= 1 && mode === 'chat' && (
@@ -577,6 +727,31 @@ export function EloraScreen({
                 }`}
               >
                 <p className="font-body text-body-md whitespace-pre-wrap">{msg.text}</p>
+
+                {msg.role === 'model' && msg.sources && msg.sources.length > 0 && (
+                  <div className="mt-1 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex flex-col gap-1">
+                    <span className="inline-flex items-center gap-1 font-label text-label-sm text-light-primary dark:text-dark-primary">
+                      <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                        menu_book
+                      </span>
+                      Referensi Riset & Jurnal Psikologi:
+                    </span>
+                    <div className="flex flex-col gap-1">
+                      {msg.sources.map((src) => (
+                        <a
+                          key={src.uri}
+                          href={src.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary underline truncate"
+                        >
+                          • {src.title}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-gutter-md">
                   <span
                     className={`font-body text-label-sm ${
@@ -602,6 +777,39 @@ export function EloraScreen({
                 </div>
               </div>
             ))}
+
+          {/* Buffered patient-listening story chunks waiting for user to finish */}
+          {mode === 'chat' && storyDraftChunks.length > 0 && (
+            <div className="flex flex-col gap-gutter-sm">
+              {storyDraftChunks.map((chunk, idx) => (
+                <div
+                  key={`draft-chunk-${idx}`}
+                  className="max-w-[85%] self-end rounded-xl px-gutter-lg py-gutter-md shadow-sm bg-light-primary/85 dark:bg-dark-primary/85 text-light-on-primary flex flex-col gap-1"
+                >
+                  <p className="font-body text-body-md whitespace-pre-wrap">{chunk}</p>
+                  <span className="font-label text-label-sm opacity-80">
+                    Bagian cerita {idx + 1} · Elora mendengarkan...
+                  </span>
+                </div>
+              ))}
+              <div className="self-start max-w-[90%] rounded-xl bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 border border-light-primary/30 px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm">
+                <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                  Elora menunggu ceritamu sampai selesai. Lanjutkan mengetik, panggil &ldquo;Elora&rdquo;, ajukan pertanyaan (?), atau ketuk tombol selesai:
+                </span>
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => void handleFlushStoryToElora()}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm shadow-sm hover:opacity-95"
+                >
+                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    psychology
+                  </span>
+                  Selesai Cerita · Minta Respon Elora
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Live in-progress captions during Live Voice or Live Translate */}
           {(liveInputTranscript || liveOutputTranscript) && (
@@ -633,6 +841,15 @@ export function EloraScreen({
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Elora sedang mendengarkan dengan lembut dan menyiapkan jawaban untukmu...
               </p>
+            </div>
+          )}
+
+          {moderationNotice && (
+            <div className="rounded-lg bg-light-secondary-container/70 dark:bg-dark-secondary-container/60 border border-light-primary/30 text-light-on-surface dark:text-dark-on-surface px-gutter-md py-gutter-sm flex items-center gap-2">
+              <span className="material-symbols-outlined text-body-md text-light-primary" aria-hidden="true">
+                shield
+              </span>
+              <p className="font-body text-body-sm">{moderationNotice}</p>
             </div>
           )}
 
@@ -796,11 +1013,26 @@ export function EloraScreen({
                   : isLiveActive
                   ? mode === 'translate'
                     ? 'Penerjemah suara aktif — berbicaralah dengan nyaman'
+                    : patientListeningMode
+                    ? 'Elora mendengarkan dengan sabar — ceritakan sampai tuntas, panggil "Elora", atau bertanya'
                     : 'Elora mendengarkan secara langsung — ceritakan apa saja'
                   : mode === 'translate'
                   ? 'Ketuk mikrofon untuk menerjemahkan ucapanmu secara real-time ke bahasa pilihan'
                   : 'Ketuk mikrofon untuk mengobrol dua arah secara langsung dengan Elora'}
               </p>
+
+              {isLiveActive && mode === 'live' && (
+                <button
+                  type="button"
+                  onClick={handleRequestLiveResponse}
+                  className="inline-flex items-center gap-1.5 px-gutter-md py-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-surface dark:text-dark-on-surface font-label text-label-md border border-light-primary/30 hover:bg-light-primary hover:text-light-on-primary transition-colors"
+                >
+                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    psychology
+                  </span>
+                  Sudah Selesai Cerita · Minta Respon Elora
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -820,6 +1052,8 @@ export function EloraScreen({
               placeholder={
                 mode === 'live' && isLiveActive
                   ? 'Atau ketik pesan tambahan ke sesi suara...'
+                  : patientListeningMode
+                  ? 'Ceritakan pelan-pelan... (akhiri dgn ?, panggil "Elora", atau ketuk Selesai Cerita)'
                   : 'Ceritakan apa yang ada di hatimu...'
               }
               className="flex-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"

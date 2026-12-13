@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { AdminChristmasSettingsPanel } from '../components/AdminChristmasSettingsPanel';
 import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { QrProductPrintModal } from '../components/QrProductPrintModal';
 import { ResilientImage } from '../components/ResilientImage';
@@ -17,6 +18,7 @@ import type {
   AdminUserEntry,
   AdoptionRequest,
   AdoptionSettings,
+  ChristmasThemeSettings,
   ModerationReport,
   PetCategory,
   PetListing,
@@ -115,6 +117,8 @@ interface AdminScreenProps {
     }
   ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteStaffAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
+  christmasSettings: ChristmasThemeSettings;
+  onSaveChristmasSettings: (settings: ChristmasThemeSettings) => Promise<void>;
 }
 
 const FEE_OPTIONS = ['Rp 0', 'Rp 10.000', 'Rp 25.000', 'Rp 50.000'];
@@ -171,8 +175,12 @@ export function AdminScreen({
   onUpdateStaffAccount,
   onDeleteStaffAccount,
   onSaveAdminQris,
+  christmasSettings,
+  onSaveChristmasSettings,
 }: AdminScreenProps) {
-  const [activeTab, setActiveTab] = useState<'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan'>('analytics');
+  const [activeTab, setActiveTab] = useState<
+    'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan' | 'natal'
+  >('analytics');
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
   const [waiveDowry, setWaiveDowry] = useState(adoptionSettings.waiveDowry);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -578,7 +586,7 @@ export function AdminScreen({
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         {/* Admin Tabs */}
-        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-4xl">
+        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-5xl">
           {([
             { id: 'analytics', label: 'Analytics' },
             { id: 'pets', label: 'Pets Adoption' },
@@ -586,6 +594,7 @@ export function AdminScreen({
             { id: 'mitra', label: 'Mitra & Staf' },
             { id: 'pengguna', label: 'Pengguna' },
             { id: 'laporan', label: 'Laporan' },
+            { id: 'natal', label: 'Tema Natal' },
           ] as const).map((tab) => {
             const selected = activeTab === tab.id;
             return (
@@ -1881,6 +1890,13 @@ export function AdminScreen({
               </article>
             ))}
           </section>
+        )}
+
+        {activeTab === 'natal' && (
+          <AdminChristmasSettingsPanel
+            settings={christmasSettings}
+            onSave={onSaveChristmasSettings}
+          />
         )}
       </main>
 

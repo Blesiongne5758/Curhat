@@ -44,6 +44,7 @@ export interface UserProfile {
   staffAccountId?: string;
   divisionName?: string;
   email?: string | null;
+  birthDate?: string;
   isCloudSynced?: boolean;
   notifDaily?: boolean;
   notifCommunity?: boolean;
@@ -344,11 +345,19 @@ export interface AppNotification {
   targetScreen?: ScreenId;
 }
 
+export interface EloraJournalSource {
+  title: string;
+  uri: string;
+}
+
 export interface EloraMessage {
   id: string;
   role: 'user' | 'model';
   text: string;
   timeLabel: string;
+  sources?: EloraJournalSource[];
+  clinicalFocus?: string;
+  isModerationNotice?: boolean;
 }
 
 export type PetshopProductCategory =
@@ -417,3 +426,36 @@ export interface SharedQrisConfig {
   adminAdoptionQrisDataUrl?: string;
   updatedAtMs?: number;
 }
+
+export type ScheduleCategory = 'aktivitas' | 'kegiatan' | 'hari_penting' | 'kesehatan';
+
+export interface PersonalScheduleItem {
+  id: string;
+  uid: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  time?: string; // HH:MM
+  category: ScheduleCategory;
+  note?: string;
+  eloraRemind: boolean;
+  remindDaysBefore: 0 | 1 | 3;
+  isCompleted: boolean;
+  createdAtMs?: number;
+}
+
+export type ChristmasEffectStyle = 'snowfall' | 'twinkle_lights' | 'festive_complete';
+export type ChristmasIntensity = 'subtle' | 'moderate' | 'merry';
+
+export interface ChristmasThemeSettings {
+  enabled: boolean;
+  effectStyle: ChristmasEffectStyle;
+  intensity: ChristmasIntensity;
+  showFestiveBanner: boolean;
+  headlineText: string;
+  subtextText: string;
+  showPineGarland: boolean;
+  showSantaSleigh: boolean;
+  startDate?: string;
+  endDate?: string;
+}
+

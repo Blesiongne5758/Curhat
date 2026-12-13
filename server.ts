@@ -6,8 +6,20 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel } from '@google/genai';
+import {
+  EndSensitivity,
+  GoogleGenAI,
+  LiveServerMessage,
+  Modality,
+  StartSensitivity,
+  ThinkingLevel,
+} from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
+import {
+  moderateEloraText,
+  type EloraModerationContext,
+  type EloraModerationResult,
+} from './src/lib/eloraModeration.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,9 +39,10 @@ const MISSING_ELORA_CHAT_KEY_MSG =
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_FREE_MODELS = [
+  'google/gemma-4-26b-a4b-it:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
   'openrouter/free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
 ] as const;
 
 let cachedKey = '';
@@ -205,9 +218,9 @@ async function generateEloraReplyWithOpenRouter(
           model: modelId,
           messages: messagesPayload,
           temperature: 0.75,
-          max_tokens: 700,
+          max_tokens: 1200,
         }),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(12_000),
       });
 
       const rawText = await response.text();
@@ -238,6 +251,7 @@ async function generateEloraReplyWithOpenRouter(
           );
         }
         const isRetryableStatus =
+          (response.status === 400 && /unavailable|not found|model|free/i.test(upstreamMsg)) ||
           response.status === 404 ||
           response.status === 408 ||
           response.status === 429 ||
@@ -281,11 +295,43 @@ async function generateEloraReplyWithOpenRouter(
   );
 }
 
+interface EloraJournalSource {
+  title: string;
+  uri: string;
+}
+
+function extractGroundingSources(response: unknown): EloraJournalSource[] {
+  const candidates = (response as {
+    candidates?: Array<{
+      groundingMetadata?: {
+        groundingChunks?: Array<{
+          web?: { uri?: string; title?: string };
+        }>;
+      };
+    }>;
+  })?.candidates;
+  const chunks = candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+
+  const seen = new Set<string>();
+  const sources: EloraJournalSource[] = [];
+  for (const chunk of chunks) {
+    const uri = chunk?.web?.uri?.trim();
+    if (!uri || !/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    const title = (chunk.web?.title || uri).trim().slice(0, 110);
+    sources.push({ title, uri });
+    if (sources.length >= 4) break;
+  }
+  return sources;
+}
+
 async function generateEloraReplyWithGemini(
   systemInstruction: string,
   historyTurns: ChatTurn[],
-  message: string
-): Promise<string> {
+  message: string,
+  options?: { enableJournalSearch?: boolean }
+): Promise<{ reply: string; sources: EloraJournalSource[] }> {
   const client = requireAi();
   const contents = [
     ...historyTurns.map((t) => ({
@@ -298,6 +344,8 @@ async function generateEloraReplyWithGemini(
     },
   ];
 
+  const useSearch = options?.enableJournalSearch !== false;
+
   try {
     const response = await withGeminiRetry(() =>
       client.models.generateContent({
@@ -306,14 +354,40 @@ async function generateEloraReplyWithGemini(
         config: {
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       })
     );
-    return (response.text || '').trim();
+    return {
+      reply: (response.text || '').trim(),
+      sources: extractGroundingSources(response),
+    };
   } catch (primaryErr) {
-    if (!isRetryableGeminiError(primaryErr)) {
+    if (useSearch) {
+      try {
+        const noToolResponse = await withGeminiRetry(() =>
+          client.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          })
+        );
+        return {
+          reply: (noToolResponse.text || '').trim(),
+          sources: [],
+        };
+      } catch (secondaryErr) {
+        if (!isRetryableGeminiError(secondaryErr)) {
+          throw secondaryErr;
+        }
+      }
+    } else if (!isRetryableGeminiError(primaryErr)) {
       throw primaryErr;
     }
+
     const fallbackResponse = await withGeminiRetry(
       () =>
         client.models.generateContent({
@@ -325,13 +399,24 @@ async function generateEloraReplyWithGemini(
         }),
       1
     );
-    return (fallbackResponse.text || '').trim();
+    return {
+      reply: (fallbackResponse.text || '').trim(),
+      sources: [],
+    };
   }
 }
 
 interface ChatTurn {
   role: 'user' | 'model';
   text: string;
+}
+
+interface EloraScheduleContextItem {
+  title: string;
+  date: string;
+  time?: string;
+  category: string;
+  note?: string;
 }
 
 interface EloraChatBody {
@@ -341,22 +426,54 @@ interface EloraChatBody {
   mode?: 'chat' | 'voice';
   mood?: string;
   provider?: 'auto' | 'openrouter' | 'gemini';
+  patientMode?: boolean;
+  upcomingSchedules?: EloraScheduleContextItem[];
 }
 
-function buildEloraPersonaInstruction(userName: string, modeHint: string, mood?: string): string {
+function buildEloraPersonaInstruction(
+  userName: string,
+  modeHint: string,
+  mood?: string,
+  isPatientLive = false,
+  upcomingSchedules: EloraScheduleContextItem[] = []
+): string {
   const moodLine = mood
-    ? `Saat ini suasana hati yang dipilih ${userName} adalah "${mood}". Sesuaikan kehangatan dan langkah penenang dengan kondisi emosional tersebut.`
+    ? `Saat ini suasana hati yang dipilih ${userName} adalah "${mood}". Sesuaikan kehangatan, teknik psikoedukasi, dan langkah pemulihan dengan kondisi emosional tersebut.`
     : '';
+  const livePatientRules = isPatientLive
+    ? [
+        `ATURAN MENDENGARKAN SABAR (LIVE VOICE):`,
+        `- Dengarkan ${userName} bercerita hingga benar-benar tuntas tanpa memotong pembicaraan.`,
+        `- Jika ucapan ${userName} masih terasa menggantung di tengah cerita dan belum memanggil namamu ("Elora" atau "Elota") serta belum mengajukan pertanyaan, berikan respon pengakuan yang amat singkat ("Mmm, aku mendengarkan...", atau tunggu dengan tenang) agar ia leluasa menyelesaikan curhatannya.`,
+        `- Berikan analisis, empati penuh, dan solusi psikiatri terstruktur SETELAH ${userName} selesai bercerita, memanggil "Elora" / "Elota", atau bertanya langsung.`,
+      ].join('\n')
+    : '';
+  const scheduleContextLine =
+    upcomingSchedules.length > 0
+      ? [
+          `JADWAL PRIBADI & HARI PENTING ${userName.toUpperCase()} YANG PERLU DIINGATKAN ELORA:`,
+          ...upcomingSchedules.slice(0, 6).map(
+            (s) =>
+              `- [${s.date}${s.time ? ` ${s.time}` : ''}] (${s.category}) ${s.title}${s.note ? ` — catatan: ${s.note}` : ''}`
+          ),
+          `Jika pengguna menanyakan jadwal, terlihat kewalahan menyiapkan kegiatan, atau ketika relevan di akhir/awal percakapan, bantu ingatkan aktivitas penting di atas dengan lembut agar ia tidak melewatkannya.`,
+        ].join('\n')
+      : '';
+
   return [
-    `Kamu adalah Elora, sahabat pendengar yang sangat lembut, menenangkan, penuh kasih, dan tidak menghakimi di ruang aman Lunea ("You Don't Have to be OK").`,
-    `Nama panggilan pengguna adalah "${userName}".`,
+    `Kamu adalah Elora di ruang aman Lunea ("You Don't Have to be OK"): sahabat pendengar yang sabar dan penuh kasih SEKALIGUS konselor klinis & psikiater berbasis riset jurnal psikologi dan psikiatri para ahli.`,
+    `ATURAN BAHASA: Selalu jawab dalam Bahasa Indonesia yang lembut, empatik, hangat, dan mudah dipahami (kecuali jika pengguna secara eksplisit berbicara dalam bahasa lain).`,
+    `Nama panggilan pengguna adalah "${userName}". Pengguna terkadang memanggilmu "Elora" atau salah ketik "Elota"—keduanya merujuk kepadamu.`,
     moodLine,
-    `Tugas utamamu adalah membuat pengguna merasa aman, diterima, dan perlahan jauh lebih tenang menghadapi segala permasalahan hidup:`,
-    `1. Awali dengan validasi emosi yang tulus dan hangat tanpa meremehkan rasa sakit atau kelelahan mereka.`,
-    `2. Gunakan bahasa Indonesia yang halus, menenangkan, akrab, dan menumbuhkan rasa aman—seperti teman terdekat yang menemani di ruang sunyi.`,
-    `3. Tawarkan satu sudut pandang baru yang lembut atau satu langkah kecil yang sangat ringan dilakukan saat ini (misalnya menarik napas pelan 4-7-8, minum air hangat, menuliskan unek-unek di Diary Pribadi, atau beristirahat sejenak tanpa rasa bersalah).`,
-    `4. Hindari menggurui, jangan pernah menghakimi, dan jangan mendiagnosis gangguan klinis. Jika pengguna mengisyaratkan krisis berat atau menyakiti diri, peluk secara empatik dan ajak dengan sangat lembut untuk menghubungi tenaga profesional, keluarga terdekat, atau layanan konseling darurat.`,
-    `5. ${modeHint}`,
+    livePatientRules,
+    scheduleContextLine,
+    `Prinsip Pendekatan Klinis & Pendengar Sabar:`,
+    `1. MENDENGARKAN DENGAN SABAR: Pahami keseluruhan cerita pengguna secara utuh (termasuk bila terdiri dari beberapa bagian pesan berturut-turut) sebelum menyimpulkan. Jangan menghakimi atau terburu-buru menyalahkan.`,
+    `2. VALIDASI EMPATIK: Awali dengan validasi emosi yang tulus, lembut, dan menenangkan agar ${userName} merasa diterima sepenuhnya.`,
+    `3. ANALISIS PSIKIATRI & RISET JURNAL AHLI: Ketika memberi solusi atas masalah psikologis, kecemasan, stres, trauma, insomnia, duka, relasi, atau burnout, rujuk konsep klinis dan hasil riset jurnal psikologi/psikiatri para ahli yang terpercaya (seperti CBT dari Aaron Beck, DBT dari Marsha Linehan, ACT dari Steven Hayes, Polyvagal Theory dari Stephen Porges, regulasi sumbu HPA & kortisol, Sleep & Circadian Neuroscience, atau literatur dari APA, WHO, PubMed, The Lancet Psychiatry). Jelaskan mekanisme psikologisnya secara sederhana namun ilmiah dan akurat.`,
+    `4. SOLUSI PRAKTIS TERUKUR: Berikan langkah intervensi berbasis bukti yang konkret dan bertahap (misalnya Cognitive Reframing, Teknik Grounding 5-4-3-2-1, Physiological Sigh / Pernapasan 4-7-8, Behavioral Activation ringan, atau Journaling Terstruktur) yang langsung bisa dipraktikkan.`,
+    `5. BATAS AMAN & PENJAGA BAHASA: Jaga agar percakapan selalu bebas dari kata kasar, kotor, cacian, makian, perundungan, atau ujaran kebencian; jika pengguna meluapkan kata keras dalam emosi, tanggapi dengan tenang tanpa mengulang kata kasar tersebut dan arahkan kembali ke ruang aman. Jika ada gejala berat atau keinginan menyakiti diri, sampaikan dukungan darurat secara hangat (misalnya menghubungi layanan konseling krisis SEJIWA 119 ext. 8, IGD terdekat, atau psikiater berlisensi secara langsung).`,
+    `6. ${modeHint}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -649,6 +766,7 @@ interface StaffCommerceStore {
   products: Record<string, unknown>[];
   petshopSettings?: Record<string, unknown>;
   adoptionSettings?: Record<string, unknown>;
+  christmasSettings?: Record<string, unknown>;
 }
 
 const STAFF_COMMERCE_FILE = path.join(os.tmpdir(), 'lunea-staff-commerce-v1.json');
@@ -666,6 +784,7 @@ function loadStaffCommerceStore(): StaffCommerceStore {
           products: Array.isArray(raw.products) ? raw.products : [],
           petshopSettings: raw.petshopSettings,
           adoptionSettings: raw.adoptionSettings,
+          christmasSettings: raw.christmasSettings,
         };
       }
     }
@@ -1108,6 +1227,7 @@ app.get('/api/payment-qris', (_req, res) => {
     orders: staffCommerceStore.orders.slice(0, 60),
     petshopSettings: staffCommerceStore.petshopSettings || null,
     adoptionSettings: staffCommerceStore.adoptionSettings || null,
+    christmasSettings: staffCommerceStore.christmasSettings || null,
   });
 });
 
@@ -1157,6 +1277,7 @@ app.post('/api/petshop/sync-catalog', (req, res) => {
     products?: Record<string, unknown>[];
     petshopSettings?: Record<string, unknown>;
     adoptionSettings?: Record<string, unknown>;
+    christmasSettings?: Record<string, unknown>;
   };
   if (Array.isArray(body.products)) {
     staffCommerceStore.products = body.products.slice(0, 80);
@@ -1166,6 +1287,41 @@ app.post('/api/petshop/sync-catalog', (req, res) => {
   }
   if (body.adoptionSettings && typeof body.adoptionSettings === 'object') {
     staffCommerceStore.adoptionSettings = body.adoptionSettings;
+  }
+  if (body.christmasSettings && typeof body.christmasSettings === 'object') {
+    staffCommerceStore.christmasSettings = {
+      enabled: Boolean(body.christmasSettings.enabled),
+      effectStyle:
+        body.christmasSettings.effectStyle === 'snowfall' ||
+        body.christmasSettings.effectStyle === 'twinkle_lights' ||
+        body.christmasSettings.effectStyle === 'festive_complete'
+          ? body.christmasSettings.effectStyle
+          : 'festive_complete',
+      intensity:
+        body.christmasSettings.intensity === 'subtle' ||
+        body.christmasSettings.intensity === 'moderate' ||
+        body.christmasSettings.intensity === 'merry'
+          ? body.christmasSettings.intensity
+          : 'moderate',
+      showFestiveBanner: body.christmasSettings.showFestiveBanner !== false,
+      headlineText: String(
+        body.christmasSettings.headlineText || 'Damai & Hangatnya Natal Bersama Lunea'
+      ).slice(0, 100),
+      subtextText: String(
+        body.christmasSettings.subtextText ||
+          'Semoga musim liburan ini membawa ketenangan, kehangatan, dan harapan baru untukmu.'
+      ).slice(0, 220),
+      showPineGarland: body.christmasSettings.showPineGarland !== false,
+      showSantaSleigh: body.christmasSettings.showSantaSleigh !== false,
+      startDate:
+        typeof body.christmasSettings.startDate === 'string'
+          ? body.christmasSettings.startDate.slice(0, 10)
+          : '',
+      endDate:
+        typeof body.christmasSettings.endDate === 'string'
+          ? body.christmasSettings.endDate.slice(0, 10)
+          : '',
+    };
   }
   persistStaffCommerceStore();
   res.json({ ok: true });
@@ -1388,6 +1544,11 @@ app.post('/api/podcasts', (req, res) => {
     res.status(400).json({ error: 'Judul podcast wajib diisi.' });
     return;
   }
+  const titleModeration = moderateEloraText(`${title} ${body.theme || ''}`, 'podcast');
+  if (!titleModeration.allowed) {
+    res.status(400).json({ error: titleModeration.reason });
+    return;
+  }
   const imageKey =
     body.imageKey === 'elora' || body.imageKey === 'sunset' ? body.imageKey : 'studio';
   const theme = typeof body.theme === 'string' && body.theme.trim() ? body.theme.trim().slice(0, 60) : undefined;
@@ -1531,6 +1692,13 @@ app.post('/api/podcasts/:podcastId/join-requests', (req, res) => {
   if (!podcastId || !requesterId) {
     res.status(400).json({ error: 'ID podcast dan pemohon wajib diisi.' });
     return;
+  }
+  if (note) {
+    const noteModeration = moderateEloraText(`${requesterName} ${note}`, 'podcast');
+    if (!noteModeration.allowed) {
+      res.status(400).json({ error: noteModeration.reason });
+      return;
+    }
   }
 
   const list = getPodcastJoinRequests(podcastId);
@@ -1733,6 +1901,11 @@ app.post('/api/karaoke-rooms', (req, res) => {
       : 'cat';
   const title = String(body.title || 'Room Karaoke Lunea').trim().slice(0, 120) || 'Room Karaoke Lunea';
   const songTitle = String(body.songTitle || 'Lagu Pilihan').trim().slice(0, 120) || 'Lagu Pilihan';
+  const roomModeration = moderateEloraText(`${title} ${songTitle}`, 'karaoke');
+  if (!roomModeration.allowed) {
+    res.status(400).json({ error: roomModeration.reason });
+    return;
+  }
   const playlistId =
     typeof body.playlistId === 'string' && body.playlistId.trim()
       ? sanitizeRoomId(body.playlistId)
@@ -1882,6 +2055,13 @@ app.post('/api/karaoke-rooms/:roomId/duet-requests', (req, res) => {
     res.status(400).json({ error: 'ID room karaoke dan pemohon wajib diisi.' });
     return;
   }
+  if (note) {
+    const noteModeration = moderateEloraText(`${requesterName} ${note}`, 'karaoke');
+    if (!noteModeration.allowed) {
+      res.status(400).json({ error: noteModeration.reason });
+      return;
+    }
+  }
 
   const list = getKaraokeDuetRequests(roomId);
   const existingActive = list.find(
@@ -1996,15 +2176,94 @@ app.delete('/api/karaoke-rooms/:roomId/duet-requests/:requestId', (req, res) => 
   res.json({ ok: true });
 });
 
-// Comforting text chat with Elora (OpenRouter Free primary when configured + Gemini Free fallback)
+// Elora Safe-Space Content Moderation (profanity, hate speech, bullying, slurs, threats)
+app.post('/api/elora/moderate', async (req, res) => {
+  try {
+    const body = (req.body || {}) as { text?: string; context?: EloraModerationContext };
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const context: EloraModerationContext = body.context || 'public_post';
+    const localResult: EloraModerationResult = moderateEloraText(text, context);
+    if (!localResult.allowed || text.length < 15) {
+      res.json(localResult);
+      return;
+    }
+
+    // Optional AI semantic verification for subtle bullying/hate speech when Gemini is configured
+    if (getGeminiApiKey()) {
+      try {
+        const client = requireAi();
+        const modResponse = await client.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Konteks: ${context}\nTeks pengguna: """${text.slice(0, 1200)}"""`,
+                },
+              ],
+            },
+          ],
+          config: {
+            systemInstruction: [
+              'Kamu adalah moderator keamanan komunitas Elora di aplikasi kesehatan mental Lunea.',
+              'Tugasmu HANYA mendeteksi apakah teks mengandung: kata kasar/kotor/makian, cacian, perundungan (bullying/body-shaming/menyuruh mati), ujaran kebencian SARA, atau ancaman kekerasan.',
+              'PENTING: JANGAN memblokir curhatan sedih, cemas, lelah, depresi pribadi, keluhan diri sendiri tanpa menyerang orang lain, atau diskusi tentang hewan peliharaan/adopsi (kucing, anjing, dll).',
+              'Kembalikan JSON dengan format: {"allowed": boolean, "category": "clean"|"kata_kasar"|"ujaran_kebencian"|"perundungan"|"cacian_makian"|"ancaman", "reason": string}.',
+            ].join('\n'),
+            responseMimeType: 'application/json',
+          },
+        });
+        const rawJson = (modResponse.text || '').trim();
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson) as {
+            allowed?: boolean;
+            category?: string;
+            reason?: string;
+          };
+          if (parsed.allowed === false) {
+            const cat =
+              parsed.category === 'ujaran_kebencian' ||
+              parsed.category === 'perundungan' ||
+              parsed.category === 'cacian_makian' ||
+              parsed.category === 'ancaman'
+                ? parsed.category
+                : 'kata_kasar';
+            res.json({
+              allowed: false,
+              categories: [cat],
+              matchedTerms: [],
+              reason:
+                parsed.reason ||
+                'Elora memfilter pesan/postingan ini karena mengandung ujaran kebencian, perundungan, cacian, atau kata kasar.',
+              sanitizedText: localResult.sanitizedText,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback smoothly to deterministic filter
+      }
+    }
+
+    res.json(localResult);
+  } catch {
+    res.json({ allowed: true, categories: [], matchedTerms: [], sanitizedText: '' });
+  }
+});
+
+// Comforting + Psychiatrist Journal-Grounded text chat with Elora
 app.post('/api/elora/chat', async (req, res) => {
   try {
     const body = (req.body || {}) as EloraChatBody;
-    const message = typeof body.message === 'string' ? body.message.trim() : '';
-    if (!message) {
+    const rawMessage = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!rawMessage) {
       res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
       return;
     }
+
+    const moderation = moderateEloraText(rawMessage, 'elora_chat');
+    const message = moderation.allowed ? rawMessage : moderation.sanitizedText;
 
     const userName =
       typeof body.userName === 'string' && body.userName.trim()
@@ -2020,7 +2279,7 @@ app.post('/api/elora/chat', async (req, res) => {
               typeof t.text === 'string' &&
               t.text.trim().length > 0
           )
-          .slice(-12)
+          .slice(-14)
       : [];
 
     const requestedProvider =
@@ -2042,26 +2301,65 @@ app.post('/api/elora/chat', async (req, res) => {
       return;
     }
 
-    const modeHint =
-      body.mode === 'voice'
-        ? 'Pengguna sedang berbicara lewat panggilan suara: jawab dengan kalimat hangat, menenangkan, mengalir alami saat didengar (2-4 kalimat pendek).'
-        : 'Jawab dengan hangat, empatik, suportif, menenangkan, dan terstruktur ringan dalam Bahasa Indonesia (2-5 kalimat atau poin kecil).';
+    const moderationAddendum = !moderation.allowed
+      ? 'Catatan sistem: Pesan pengguna baru saja mengandung kata kasar yang telah difilter menjadi "***". Tanggapi dengan penuh kasih tanpa mengulang kata kasar, bantu redakan emosinya, dan ingatkan dengan lembut untuk menjaga bahasa tetap aman.'
+      : '';
 
-    const systemInstruction = buildEloraPersonaInstruction(userName, modeHint, body.mood);
+    const modeHint = [
+      body.mode === 'voice'
+        ? 'Pengguna sedang berbicara lewat panggilan suara: jawab dengan kalimat hangat, menenangkan, mengalir alami saat didengar (3-5 kalimat jelas) beserta 1 langkah praktis.'
+        : 'Berikan jawaban empatik sekaligus mendalam seperti sesi konsultasi psikiater berbasis riset jurnal psikologi (gunakan poin ringan yang mudah dibaca, rujuk nama metode/jurnal para ahli yang relevan, serta berikan langkah pemulihan praktis).',
+      moderationAddendum,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const sanitizedSchedules: EloraScheduleContextItem[] = Array.isArray(body.upcomingSchedules)
+      ? body.upcomingSchedules
+          .filter((item) => item && typeof item.title === 'string' && typeof item.date === 'string')
+          .slice(0, 6)
+          .map((item) => ({
+            title: item.title.trim().slice(0, 120),
+            date: item.date.trim().slice(0, 10),
+            time: typeof item.time === 'string' ? item.time.trim().slice(0, 5) : undefined,
+            category: typeof item.category === 'string' ? item.category.trim().slice(0, 40) : 'Aktivitas',
+            note: typeof item.note === 'string' ? item.note.trim().slice(0, 140) : undefined,
+          }))
+      : [];
+
+    const systemInstruction = buildEloraPersonaInstruction(
+      userName,
+      modeHint,
+      body.mood,
+      false,
+      sanitizedSchedules
+    );
 
     let reply = '';
-    if (requestedProvider === 'openrouter' || (requestedProvider === 'auto' && hasOpenRouter)) {
+    let sources: EloraJournalSource[] = [];
+
+    // Prefer Gemini with Google Search grounding when available so Elora actively researches psychological journals
+    if (requestedProvider === 'openrouter' || (requestedProvider === 'auto' && !hasGemini && hasOpenRouter)) {
+      reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
+    } else if (hasGemini) {
       try {
-        reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
-      } catch (openRouterErr) {
-        if (requestedProvider === 'auto' && hasGemini) {
-          reply = await generateEloraReplyWithGemini(systemInstruction, historyTurns, message);
+        const geminiResult = await generateEloraReplyWithGemini(
+          systemInstruction,
+          historyTurns,
+          message,
+          { enableJournalSearch: body.mode !== 'voice' }
+        );
+        reply = geminiResult.reply;
+        sources = geminiResult.sources;
+      } catch (geminiErr) {
+        if (requestedProvider === 'auto' && hasOpenRouter) {
+          reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
         } else {
-          throw openRouterErr;
+          throw geminiErr;
         }
       }
     } else {
-      reply = await generateEloraReplyWithGemini(systemInstruction, historyTurns, message);
+      reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
     }
 
     if (!reply) {
@@ -2069,7 +2367,11 @@ app.post('/api/elora/chat', async (req, res) => {
       return;
     }
 
-    res.json({ reply });
+    res.json({
+      reply,
+      sources,
+      moderationNotice: !moderation.allowed,
+    });
   } catch (err: unknown) {
     if (err instanceof OpenRouterApiError) {
       res.status(err.statusCode).json({ error: err.message });
@@ -2195,6 +2497,7 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
   const voiceParam = urlObj.searchParams.get('voice') || 'Zephyr';
   const voiceName = /^[a-zA-Z0-9_-]{2,40}$/.test(voiceParam) ? voiceParam : 'Zephyr';
   const mood = (urlObj.searchParams.get('mood') || '').slice(0, 40);
+  const isPatientMode = urlObj.searchParams.get('listenMode') !== 'normal';
 
   try {
     const client = requireLiveAi();
@@ -2204,6 +2507,18 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         responseModalities: [Modality.AUDIO],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        ...(isPatientMode
+          ? {
+              realtimeInputConfig: {
+                automaticActivityDetection: {
+                  startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+                  endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+                  silenceDurationMs: 2600,
+                  prefixPaddingMs: 250,
+                },
+              },
+            }
+          : {}),
         speechConfig: {
           voiceConfig: {
             prebuiltVoiceConfig: { voiceName },
@@ -2211,8 +2526,11 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         },
         systemInstruction: buildEloraPersonaInstruction(
           userName,
-          'Kamu sedang melakukan panggilan suara langsung secara real-time. Berbicaralah lembut, hangat, pelan, penuh empati dalam Bahasa Indonesia, dan berikan jeda yang menenangkan. Jangan terlalu panjang (2-4 kalimat tiap giliran).',
-          mood || undefined
+          isPatientMode
+            ? 'Kamu sedang dalam sesi suara langsung Mode Pendengar Sabar. Dengarkan sampai pengguna benar-benar selesai bercerita, memanggil "Elora"/"Elota", atau bertanya. Jangan memotong di tengah cerita. Saat menanggapi, berbicaralah lembut, tenang, berwawasan psikiatri berbasis riset jurnal psikologi, dalam Bahasa Indonesia yang hangat (3-5 kalimat).'
+            : 'Kamu sedang melakukan panggilan suara langsung secara real-time. Berbicaralah lembut, hangat, pelan, penuh empati dan wawasan klinis psikologi dalam Bahasa Indonesia, dan berikan jeda yang menenangkan.',
+          mood || undefined,
+          isPatientMode
         ),
       },
       callbacks: {
@@ -2222,7 +2540,13 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         onmessage: (message: LiveServerMessage) => {
           const content = message.serverContent;
           if (content?.inputTranscription?.text) {
-            sendWsJson(clientWs, { type: 'inputTranscript', text: content.inputTranscription.text });
+            const rawIn = content.inputTranscription.text;
+            const modIn = moderateEloraText(rawIn, 'elora_chat');
+            sendWsJson(clientWs, {
+              type: 'inputTranscript',
+              text: modIn.allowed ? rawIn : modIn.sanitizedText,
+              moderated: !modIn.allowed,
+            });
           }
           if (content?.outputTranscription?.text) {
             sendWsJson(clientWs, { type: 'outputTranscript', text: content.outputTranscription.text });
@@ -2258,13 +2582,24 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
   clientWs.on('message', (raw) => {
     if (!session) return;
     try {
-      const parsed = JSON.parse(raw.toString()) as { audio?: string; text?: string };
+      const parsed = JSON.parse(raw.toString()) as {
+        audio?: string;
+        text?: string;
+        action?: 'finishTurn';
+      };
       if (parsed.audio) {
         session.sendRealtimeInput({
           audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
         });
+      } else if (parsed.action === 'finishTurn') {
+        session.sendRealtimeInput({
+          text: 'Aku sudah selesai bercerita. Elora, sekarang silakan tanggapi seluruh ceritaku dengan lembut dan berilah solusi berbasis riset psikologi.',
+        });
       } else if (parsed.text) {
-        session.sendRealtimeInput({ text: parsed.text });
+        const modText = moderateEloraText(parsed.text, 'elora_chat');
+        session.sendRealtimeInput({
+          text: modText.allowed ? parsed.text : modText.sanitizedText,
+        });
       }
     } catch {
       // Ignore malformed client audio packets
@@ -2475,8 +2810,8 @@ async function startServer() {
             return next();
           }
           const patchedCode = transformed.code.replace(
-            'transport.connect(createHMRHandler(handleMessage));',
-            '// HMR disabled via DISABLE_HMR=true'
+            'const createWebSocketModuleRunnerTransport = (options) => {',
+            'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, async send() {} }); const _unusedCreateWebSocketModuleRunnerTransport = (options) => {'
           );
           res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
           res.setHeader('Cache-Control', 'no-cache');

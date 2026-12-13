@@ -1,48 +1,134 @@
 import UIKit
+import WebKit
 import Capacitor
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
+    private var privacyOverlayView: UIView?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScreenCaptureChanged),
+            name: UIScreen.capturedDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScreenshotTaken),
+            name: UIApplication.userDidTakeScreenshotNotification,
+            object: nil
+        )
+        DispatchQueue.main.async {
+            self.hardenWebViews()
+            self.updateScreenCaptureShield()
+        }
         return true
     }
 
     func applicationWillResignActive(_ application: UIApplication) {
-        // Sent when the application is about to move from active to inactive state. This can occur for certain types of temporary interruptions (such as an incoming phone call or SMS message) or when the user quits the application and it begins the transition to the background state.
-        // Use this method to pause ongoing tasks, disable timers, and invalidate graphics rendering callbacks. Games should use this method to pause the game.
+        showPrivacyOverlay()
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        // Use this method to release shared resources, save user data, invalidate timers, and store enough application state information to restore your application to its current state in case it is terminated later.
-        // If your application supports background execution, this method is called instead of applicationWillTerminate: when the user quits.
+        showPrivacyOverlay()
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {
-        // Called as part of the transition from the background to the active state; here you can undo many of the changes made on entering the background.
+        updateScreenCaptureShield()
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        // Restart any tasks that were paused (or not yet started) while the application was inactive. If the application was previously in the background, optionally refresh the user interface.
+        hardenWebViews()
+        updateScreenCaptureShield()
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
-        // Called when the application is about to terminate. Save data if appropriate. See also applicationDidEnterBackground:.
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleScreenCaptureChanged() {
+        DispatchQueue.main.async {
+            self.updateScreenCaptureShield()
+        }
+    }
+
+    @objc private func handleScreenshotTaken() {
+        DispatchQueue.main.async {
+            self.showPrivacyOverlay()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self.updateScreenCaptureShield()
+            }
+        }
+    }
+
+    private func updateScreenCaptureShield() {
+        if UIScreen.main.isCaptured {
+            showPrivacyOverlay()
+        } else {
+            hidePrivacyOverlay()
+        }
+    }
+
+    private func showPrivacyOverlay() {
+        guard let win = self.window else { return }
+        if privacyOverlayView == nil {
+            let blurEffect = UIBlurEffect(style: .dark)
+            let blurView = UIVisualEffectView(effect: blurEffect)
+            blurView.frame = win.bounds
+            blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+
+            let label = UILabel()
+            label.text = "Privasi Layar Lunea Dilindungi"
+            label.textColor = .white
+            label.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+            label.textAlignment = .center
+            label.translatesAutoresizingMaskIntoConstraints = false
+            blurView.contentView.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: blurView.contentView.centerYAnchor),
+                label.leadingAnchor.constraint(greaterThanOrEqualTo: blurView.contentView.leadingAnchor, constant: 24),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: blurView.contentView.trailingAnchor, constant: -24)
+            ])
+
+            privacyOverlayView = blurView
+        }
+        if let overlay = privacyOverlayView, overlay.superview == nil {
+            overlay.frame = win.bounds
+            win.addSubview(overlay)
+        }
+    }
+
+    private func hidePrivacyOverlay() {
+        guard !UIScreen.main.isCaptured else { return }
+        privacyOverlayView?.removeFromSuperview()
+    }
+
+    private func hardenWebViews() {
+        guard let rootView = self.window?.rootViewController?.view else { return }
+        lockWebViewsRecursively(in: rootView)
+    }
+
+    private func lockWebViewsRecursively(in view: UIView) {
+        if let webView = view as? WKWebView {
+            webView.allowsLinkPreview = false
+            webView.scrollView.minimumZoomScale = 1.0
+            webView.scrollView.maximumZoomScale = 1.0
+            webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+        }
+        for subview in view.subviews {
+            lockWebViewsRecursively(in: subview)
+        }
     }
 
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        // Called when the app was launched with a url. Feel free to add additional processing here,
-        // but if you want the App API to support tracking app url opens, make sure to keep this call
         return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
     }
 
     func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
-        // Called when the app was launched with an activity, including Universal Links.
-        // Feel free to add additional processing here, but if you want the App API to support
-        // tracking app url opens, make sure to keep this call
         return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
     }
 

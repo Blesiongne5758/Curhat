@@ -58,6 +58,10 @@ export function ResilientImage({
       decoding="async"
       fetchPriority={fetchPriority}
       referrerPolicy="no-referrer"
+      draggable={false}
+      data-protected-media="true"
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
       onError={() => {
         if (!primaryFailed && fallbackSrc && fallbackSrc !== src) {
           setFailedStage({ src, usedFallback: false });
@@ -65,7 +69,7 @@ export function ResilientImage({
           setFailedStage({ src, usedFallback: true });
         }
       }}
-      className={className}
+      className={`select-none pointer-events-none ${className}`}
     />
   );
 }

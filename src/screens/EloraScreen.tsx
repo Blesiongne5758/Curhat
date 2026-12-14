@@ -41,9 +41,8 @@ const COMFORT_PROMPTS = [
 ];
 
 const ELORA_VOICES = [
-  { id: 'Zephyr', label: 'Zephyr · Lembut & Menenangkan' },
-  { id: 'Kore', label: 'Kore · Hangat & Jernih' },
-  { id: 'Puck', label: 'Puck · Ramah & Ringan' },
+  { id: 'Zephyr', label: 'Zephyr · Wanita Lembut, Riang & Bersahabat' },
+  { id: 'Kore', label: 'Kore · Wanita Hangat, Ceria & Penyemangat' },
 ];
 
 const TRANSLATE_LANGUAGES = [
@@ -428,7 +427,7 @@ export function EloraScreen({
                 Elora · Ruang Aman
               </h1>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Pendengar Sabar & Konsultasi Psikiater Berbasis Jurnal
+                Sahabat Wanita Lembut, Riang &amp; Solusi Psikiatri Berbasis Jurnal
               </p>
             </div>
           </div>

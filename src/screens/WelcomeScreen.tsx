@@ -57,11 +57,13 @@ export function WelcomeScreen({
         type="button"
         onClick={() => {
           setLoginMode('staff');
+          setUsername('');
+          setPassword('');
           setLocalError(null);
           setShowLoginModal(true);
         }}
-        aria-label="Login Mitra, Vendor, Marketing, dan Keuangan"
-        title="Login Mitra · Vendor · Marketing · Keuangan"
+        aria-label="Login Khusus Mitra dan Staf"
+        title="Khusus Mitra & Staf (Vendor · Marketing · Keuangan)"
         className="fixed md:absolute top-4 left-4 z-20 w-11 h-11 rounded-full inline-flex items-center justify-center bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
       >
         <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
@@ -109,6 +111,8 @@ export function WelcomeScreen({
             type="button"
             onClick={() => {
               setLoginMode('user');
+              setUsername('');
+              setPassword('');
               setLocalError(null);
               setShowLoginModal(true);
             }}
@@ -174,50 +178,26 @@ export function WelcomeScreen({
           aria-labelledby="login-modal-title"
         >
           <div className="w-full max-w-sm rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
-            <div className="flex items-center justify-between">
-              <h2 id="login-modal-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-                {loginMode === 'staff' ? 'Login Mitra & Staf Lunea' : 'Masuk ke Lunea'}
-              </h2>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 id="login-modal-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                  {loginMode === 'staff' ? 'Login Mitra & Staf Lunea' : 'Masuk Pengguna Lunea'}
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                  {loginMode === 'staff'
+                    ? 'Portal khusus Vendor Petshop, Marketing, dan Keuangan.'
+                    : 'Khusus akun pengguna Lunea.'}
+                </p>
+              </div>
               <button
                 type="button"
                 aria-label="Tutup"
                 onClick={() => setShowLoginModal(false)}
-                className="w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                className="w-9 h-9 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   close
                 </span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginMode('user');
-                  setLocalError(null);
-                }}
-                className={`min-h-[38px] rounded-lg font-label text-label-sm transition-colors ${
-                  loginMode === 'user'
-                    ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface shadow-xs'
-                    : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                }`}
-              >
-                Pengguna
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginMode('staff');
-                  setLocalError(null);
-                }}
-                className={`min-h-[38px] rounded-lg font-label text-label-sm transition-colors ${
-                  loginMode === 'staff'
-                    ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface shadow-xs'
-                    : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                }`}
-              >
-                Mitra / Staf
               </button>
             </div>
 

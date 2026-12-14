@@ -10,12 +10,25 @@ import {
   SOUNDSCAPE_PRESETS,
   type SoundscapePresetId,
 } from '../lib/soundscapeEngine';
+import type { EloraAppAction, EloraVoiceName } from '../types/eloraActions';
 import type { EloraMessage, ScreenId, UserProfile } from '../types/lunea';
 
 interface EloraScreenProps {
   user: UserProfile;
   messages: EloraMessage[];
   upcomingReminders?: ActiveEloraReminder[];
+  isDark?: boolean;
+  voiceName?: EloraVoiceName;
+  patientListeningMode?: boolean;
+  calmCommand?: {
+    id: number;
+    action: 'open_calm_tools' | 'play_soundscape' | 'stop_soundscape' | 'open_breathing';
+    soundscapePreset?: SoundscapePresetId;
+  } | null;
+  onChangeVoice?: (voice: EloraVoiceName) => void;
+  onChangePatientListeningMode?: (patientMode: boolean) => void;
+  onExecuteAppActions?: (actions: EloraAppAction[]) => void;
+  onStopExternalCompanion?: () => void;
   onSendMessage: (text: string, mode: 'chat' | 'voice', mood?: string) => Promise<void>;
   onAppendVoiceTurn: (role: 'user' | 'model', text: string) => void;
   onNavigate: (screen: ScreenId) => void;
@@ -59,6 +72,14 @@ export function EloraScreen({
   user,
   messages,
   upcomingReminders = [],
+  isDark = false,
+  voiceName,
+  patientListeningMode: controlledPatientMode,
+  calmCommand,
+  onChangeVoice,
+  onChangePatientListeningMode,
+  onExecuteAppActions,
+  onStopExternalCompanion,
   onSendMessage,
   onAppendVoiceTurn,
   onNavigate,
@@ -68,7 +89,12 @@ export function EloraScreen({
 }: EloraScreenProps) {
   const [mode, setMode] = useState<EloraTabMode>('chat');
   const [selectedMood, setSelectedMood] = useState<string>('Butuh Teman');
-  const [selectedVoice, setSelectedVoice] = useState<string>('Zephyr');
+  const [internalVoice, setInternalVoice] = useState<EloraVoiceName>('Zephyr');
+  const selectedVoice: EloraVoiceName = voiceName ?? internalVoice;
+  const setSelectedVoice = (v: EloraVoiceName) => {
+    setInternalVoice(v);
+    onChangeVoice?.(v);
+  };
   const [targetLang, setTargetLang] = useState<string>('en');
   const [input, setInput] = useState('');
 
@@ -89,7 +115,13 @@ export function EloraScreen({
   const [liveOutputTranscript, setLiveOutputTranscript] = useState('');
 
   // Patient listening & turn-taking state
-  const [patientListeningMode, setPatientListeningMode] = useState(true);
+  const [internalPatientMode, setInternalPatientMode] = useState(true);
+  const patientListeningMode = controlledPatientMode ?? internalPatientMode;
+  const setPatientListeningMode = (updater: boolean | ((prev: boolean) => boolean)) => {
+    const nextVal = typeof updater === 'function' ? updater(patientListeningMode) : updater;
+    setInternalPatientMode(nextVal);
+    onChangePatientListeningMode?.(nextVal);
+  };
   const [storyDraftChunks, setStoryDraftChunks] = useState<string[]>([]);
   const [moderationNotice, setModerationNotice] = useState<string | null>(null);
 
@@ -165,6 +197,19 @@ export function EloraScreen({
     setLiveOutputTranscript('');
   }, []);
 
+  // Respond to calming-tool requests triggered via Elora actions
+  useEffect(() => {
+    if (!calmCommand) return;
+    if (calmCommand.action === 'open_calm_tools') {
+      setShowCalmTools(true);
+    } else if (calmCommand.action === 'open_breathing') {
+      setShowCalmTools(true);
+      setIsBreathingActive(true);
+      setBreathStepIndex(0);
+      setBreathCountdown(4);
+    }
+  }, [calmCommand]);
+
   // Cleanup everything on unmount
   useEffect(() => {
     return () => {
@@ -175,6 +220,7 @@ export function EloraScreen({
   }, [stopLiveSession]);
 
   const startLiveSession = async (sessionKind: 'live' | 'translate') => {
+    onStopExternalCompanion?.();
     stopLiveSession();
     setLiveError(null);
     setIsLiveConnecting(true);
@@ -193,7 +239,9 @@ export function EloraScreen({
             user.displayName
           )}&mood=${encodeURIComponent(selectedMood)}&listenMode=${
             patientListeningMode ? 'patient' : 'normal'
-          }`
+          }&currentScreen=elora&isDark=${isDark ? '1' : '0'}&userRole=${encodeURIComponent(
+            user.role
+          )}${user.staffRole ? `&staffRole=${encodeURIComponent(user.staffRole)}` : ''}`
         : `/ws/translate-live?targetLang=${encodeURIComponent(targetLang)}&voice=${encodeURIComponent(
             selectedVoice
           )}`;
@@ -209,6 +257,7 @@ export function EloraScreen({
             data?: string;
             text?: string;
             message?: string;
+            action?: EloraAppAction;
           };
 
           if (msg.type === 'ready') {
@@ -216,6 +265,8 @@ export function EloraScreen({
             setIsLiveActive(true);
           } else if (msg.type === 'audio' && msg.data) {
             player.enqueueBase64Pcm(msg.data);
+          } else if (msg.type === 'appAction' && msg.action) {
+            onExecuteAppActions?.([msg.action]);
           } else if (msg.type === 'interrupted') {
             player.interrupt();
           } else if (msg.type === 'inputTranscript' && msg.text) {
@@ -918,7 +969,7 @@ export function EloraScreen({
                   <select
                     value={selectedVoice}
                     disabled={isLiveActive}
-                    onChange={(e) => setSelectedVoice(e.target.value)}
+                    onChange={(e) => setSelectedVoice(e.target.value as EloraVoiceName)}
                     className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-2 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none"
                   >
                     {ELORA_VOICES.map((v) => (

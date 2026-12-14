@@ -41,12 +41,33 @@ export function buildWsUrl(pathWithQuery: string): string {
   return `${proto}//${window.location.host}${pathWithQuery}`;
 }
 
+export interface Pcm24kPlayerCallbacks {
+  onSpeakingChange?: (speaking: boolean) => void;
+  onOutputLevel?: (level: number) => void;
+}
+
 export class Pcm24kPlayer {
   private ctx: AudioContext | null = null;
   private gainNode: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqData: Uint8Array<ArrayBuffer> | null = null;
   private nextStartTime = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
   private volume = 0.9;
+  private callbacks: Pcm24kPlayerCallbacks = {};
+  private isSpeaking = false;
+  private idleTimer: number | null = null;
+  private meterRaf: number | null = null;
+
+  constructor(callbacks?: Pcm24kPlayerCallbacks) {
+    if (callbacks) {
+      this.callbacks = callbacks;
+    }
+  }
+
+  public setCallbacks(callbacks: Pcm24kPlayerCallbacks) {
+    this.callbacks = callbacks;
+  }
 
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
@@ -56,13 +77,78 @@ export class Pcm24kPlayer {
       this.ctx = new AudioCtx({ sampleRate: 24000 });
       this.gainNode = this.ctx.createGain();
       this.gainNode.gain.value = this.volume;
-      this.gainNode.connect(this.ctx.destination);
+
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 64;
+      this.analyser.smoothingTimeConstant = 0.72;
+      this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+
+      this.gainNode.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
       this.nextStartTime = this.ctx.currentTime;
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  public unlock() {
+    this.ensureContext();
+  }
+
+  private startMeter() {
+    if (this.meterRaf !== null) return;
+    const tick = () => {
+      if (!this.isSpeaking || !this.analyser || !this.freqData) {
+        this.meterRaf = null;
+        return;
+      }
+      this.analyser.getByteFrequencyData(this.freqData);
+      let sum = 0;
+      for (let i = 0; i < this.freqData.length; i++) {
+        sum += this.freqData[i];
+      }
+      const avg = sum / (this.freqData.length * 255);
+      this.callbacks.onOutputLevel?.(Math.min(1, avg * 2.4));
+      this.meterRaf = window.requestAnimationFrame(tick);
+    };
+    this.meterRaf = window.requestAnimationFrame(tick);
+  }
+
+  private stopMeter() {
+    if (this.meterRaf !== null) {
+      window.cancelAnimationFrame(this.meterRaf);
+      this.meterRaf = null;
+    }
+    this.callbacks.onOutputLevel?.(0);
+  }
+
+  private markSpeakingStarted() {
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (!this.isSpeaking) {
+      this.isSpeaking = true;
+      this.callbacks.onSpeakingChange?.(true);
+    }
+    this.startMeter();
+  }
+
+  private scheduleSpeakingStopped() {
+    if (this.activeSources.size > 0) return;
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+    }
+    this.idleTimer = window.setTimeout(() => {
+      this.idleTimer = null;
+      if (this.activeSources.size === 0 && this.isSpeaking) {
+        this.isSpeaking = false;
+        this.stopMeter();
+        this.callbacks.onSpeakingChange?.(false);
+      }
+    }, 180);
   }
 
   public setVolume(vol: number) {
@@ -92,15 +178,24 @@ export class Pcm24kPlayer {
     this.nextStartTime = startAt + audioBuffer.duration;
 
     this.activeSources.add(source);
+    this.markSpeakingStarted();
     source.onended = () => {
       this.activeSources.delete(source);
+      if (this.activeSources.size === 0) {
+        this.scheduleSpeakingStopped();
+      }
     };
     source.start(startAt);
   }
 
   public interrupt() {
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     for (const src of this.activeSources) {
       try {
+        src.onended = null;
         src.stop();
       } catch {
         // Ignore already stopped source
@@ -109,6 +204,11 @@ export class Pcm24kPlayer {
     this.activeSources.clear();
     if (this.ctx) {
       this.nextStartTime = this.ctx.currentTime;
+    }
+    if (this.isSpeaking) {
+      this.isSpeaking = false;
+      this.stopMeter();
+      this.callbacks.onSpeakingChange?.(false);
     }
   }
 
@@ -119,6 +219,8 @@ export class Pcm24kPlayer {
     }
     this.ctx = null;
     this.gainNode = null;
+    this.analyser = null;
+    this.freqData = null;
   }
 }
 

@@ -8,6 +8,7 @@ import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
 import { isChristmasThemeActive } from '../lib/christmasHelper';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import type { EloraCompanionController } from '../types/eloraActions';
 import type {
   AppNotification,
   ChristmasThemeSettings,
@@ -19,6 +20,13 @@ import type {
   UserProfile,
 } from '../types/lunea';
 
+interface BerandaUpcomingSchedule {
+  title: string;
+  date: string;
+  time?: string;
+  category: string;
+}
+
 interface BerandaScreenProps {
   user: UserProfile;
   posts: CommunityPost[];
@@ -26,6 +34,7 @@ interface BerandaScreenProps {
   spotlightOffer: RandomSpotlightOffer | null;
   spotlightFeedback?: { status: 'accepted' | 'rejected'; message: string } | null;
   christmasSettings?: ChristmasThemeSettings;
+  companion: EloraCompanionController;
   onNavigate: (screen: ScreenId, options?: { tantanganTab?: 'tantangan' | 'polling' }) => void;
   onToggleLikePost: (postId: string) => void;
   onToggleBookmarkPost: (postId: string) => void;
@@ -74,6 +83,7 @@ export function BerandaScreen({
   spotlightOffer,
   spotlightFeedback,
   christmasSettings = INITIAL_CHRISTMAS_SETTINGS,
+  companion,
   onNavigate,
   onToggleLikePost,
   onToggleBookmarkPost,
@@ -109,6 +119,12 @@ export function BerandaScreen({
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string; subtitle?: string } | null>(null);
   const postImageInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Elora 3-second press-and-hold timer on Beranda photo frame (delegated to shared companion)
+  const [holdProgress, setHoldProgress] = useState(0);
+  const [homeChatInput, setHomeChatInput] = useState('');
+  const holdStartRef = useRef<number | null>(null);
+  const holdRafRef = useRef<number | null>(null);
+
   const isChristmasActive = useMemo(
     () => isChristmasThemeActive(christmasSettings),
     [christmasSettings]
@@ -117,6 +133,67 @@ export function BerandaScreen({
   useEffect(() => {
     setXmasBannerDismissed(false);
   }, [christmasSettings.enabled, christmasSettings.showFestiveBanner, christmasSettings.headlineText]);
+
+  useEffect(() => {
+    return () => {
+      if (holdRafRef.current !== null) {
+        window.cancelAnimationFrame(holdRafRef.current);
+      }
+    };
+  }, []);
+
+  const handleSendHomeChatText = () => {
+    const trimmed = homeChatInput.trim();
+    if (!trimmed) return;
+    setHomeChatInput('');
+    companion.sendText(trimmed);
+  };
+
+  const cancelEloraHold = () => {
+    if (holdRafRef.current !== null) {
+      window.cancelAnimationFrame(holdRafRef.current);
+      holdRafRef.current = null;
+    }
+    holdStartRef.current = null;
+    setHoldProgress(0);
+  };
+
+  const handleEloraPhotoPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopPropagation();
+    companion.primeAudioFromGesture();
+
+    if (companion.sessionState === 'active' || companion.sessionState === 'connecting') {
+      companion.stop();
+      return;
+    }
+
+    const start = performance.now();
+    holdStartRef.current = start;
+    setHoldProgress(0.02);
+
+    const HOLD_DURATION_MS = 3000;
+    const tick = (now: number) => {
+      if (holdStartRef.current === null) return;
+      const elapsed = now - holdStartRef.current;
+      const progress = Math.min(1, elapsed / HOLD_DURATION_MS);
+      setHoldProgress(progress);
+      if (progress >= 1) {
+        holdRafRef.current = null;
+        holdStartRef.current = null;
+        setHoldProgress(0);
+        try {
+          navigator.vibrate?.(45);
+        } catch {
+          // Ignore unsupported vibrate
+        }
+        companion.activateFromHome();
+        return;
+      }
+      holdRafRef.current = window.requestAnimationFrame(tick);
+    };
+    holdRafRef.current = window.requestAnimationFrame(tick);
+  };
 
   useEffect(() => {
     if (!previewImage) return;
@@ -258,42 +335,360 @@ export function BerandaScreen({
           {/* Left / Main Column */}
           <div className="lg:col-span-7 flex flex-col gap-gutter-lg">
             {/* Greeting Hero Banner */}
-            <button
-              type="button"
-              onClick={() => onNavigate('elora')}
-              className="w-full text-left rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm grid grid-cols-12 items-center gap-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-state-change"
+            <section
+              aria-label="Sapaan Elora"
+              className="w-full rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
             >
-              <div className="col-span-7 flex flex-col gap-gutter-xs">
-                <div className="flex items-center gap-gutter-xs">
-                  <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-                    Halo, Bestie Elora!
-                  </h2>
-                  <span
-                    className="material-symbols-outlined material-symbols-filled text-title-md text-accent"
-                    aria-hidden="true"
+              <div className="grid grid-cols-12 items-center gap-gutter-md">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('elora')}
+                  className="col-span-7 text-left flex flex-col gap-gutter-xs rounded-lg p-1 -m-1 hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container-high/50 transition-colors"
+                >
+                  <div className="flex items-center gap-gutter-xs">
+                    <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                      Halo, Bestie Elora!
+                    </h2>
+                    <span
+                      className="material-symbols-outlined material-symbols-filled text-title-md text-accent"
+                      aria-hidden="true"
+                    >
+                      favorite
+                    </span>
+                  </div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
+                    Apa yang sedang kamu rasakan hari ini?
+                  </p>
+                  <span className="mt-1 inline-flex items-center gap-1 font-label text-label-md text-light-primary dark:text-dark-primary">
+                    Mulai bercerita
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      arrow_forward
+                    </span>
+                  </span>
+                </button>
+
+                <div className="col-span-5 flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onPointerDown={handleEloraPhotoPointerDown}
+                    onPointerUp={cancelEloraHold}
+                    onPointerCancel={cancelEloraHold}
+                    onPointerLeave={cancelEloraHold}
+                    onContextMenu={(e) => e.preventDefault()}
+                    aria-label={
+                      companion.sessionState !== 'idle'
+                        ? 'Elora sedang aktif berbicara dan standby mendengar, ketuk untuk menonaktifkan'
+                        : 'Tekan dan tahan foto Elora selama 3 detik agar Elora aktif berbicara dan standby mendengar'
+                    }
+                    className={`relative w-full aspect-square max-h-40 rounded-xl p-[3px] touch-none select-none transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E] ${
+                      companion.isSpeaking
+                        ? 'lunea-elora-neon-green-frame'
+                        : companion.sessionState === 'active'
+                        ? 'lunea-elora-standby-aura bg-gradient-to-br from-[#22C55E]/75 via-[#10B981]/60 to-[#4ADE80]/75'
+                        : companion.sessionState === 'connecting'
+                        ? 'ring-2 ring-[#22C55E]/70 shadow-[0_0_16px_rgba(34,197,94,0.45)]'
+                        : holdProgress > 0
+                        ? 'scale-[0.98]'
+                        : 'hover:opacity-95'
+                    }`}
+                    style={
+                      companion.isSpeaking
+                        ? {
+                            boxShadow: `0 0 ${Math.round(16 + companion.voiceLevel * 28)}px rgba(0, 255, 136, ${(
+                              0.68 +
+                              companion.voiceLevel * 0.3
+                            ).toFixed(2)}), 0 0 ${Math.round(
+                              30 + companion.voiceLevel * 42
+                            )}px rgba(34, 197, 94, ${(0.42 + companion.voiceLevel * 0.4).toFixed(2)})`,
+                          }
+                        : undefined
+                    }
                   >
-                    favorite
+                    {/* Animated Neon Green Rotating Halo Rim when Elora is Speaking */}
+                    {companion.isSpeaking && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-xl overflow-hidden pointer-events-none"
+                      >
+                        <span className="lunea-elora-neon-green-rim absolute -inset-[45%] block" />
+                      </span>
+                    )}
+
+                    {/* 3-Second Hold Progress Fill Overlay */}
+                    {holdProgress > 0 && companion.sessionState === 'idle' && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-xl pointer-events-none"
+                        style={{
+                          background: `conic-gradient(#22C55E ${Math.round(
+                            holdProgress * 360
+                          )}deg, rgba(34, 197, 94, 0.16) 0deg)`,
+                        }}
+                      />
+                    )}
+
+                    <div className="relative z-10 w-full h-full rounded-[9px] overflow-hidden bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                      <ResilientImage
+                        src={LUNEA_IMAGES.eloraBanner}
+                        alt="Ilustrasi anime Elora dengan headphone mendengarkan dengan hangat"
+                        fallbackIcon="smart_toy"
+                        className="w-full h-full object-cover object-top"
+                      />
+
+                      {holdProgress > 0 && companion.sessionState === 'idle' && (
+                        <div className="absolute inset-0 bg-black/35 backdrop-blur-[1px] flex flex-col items-center justify-center text-white px-2 text-center">
+                          <span className="font-title text-title-md tabular-nums">
+                            {Math.max(1, Math.ceil((1 - holdProgress) * 3))} dtk
+                          </span>
+                          <span className="font-label text-[11px] leading-tight mt-0.5">
+                            Tahan agar Elora aktif
+                          </span>
+                        </div>
+                      )}
+
+                      {companion.sessionState === 'connecting' && (
+                        <div className="absolute inset-x-0 bottom-0 bg-black/55 backdrop-blur-xs py-1 px-2 text-center">
+                          <span className="font-label text-[11px] text-[#86EFAC]">
+                            Elora bersiap...
+                          </span>
+                        </div>
+                      )}
+
+                      {companion.sessionState === 'active' && companion.isSpeaking && (
+                        <div className="absolute inset-x-0 bottom-0 bg-black/60 backdrop-blur-xs py-1 px-2 flex items-center justify-center gap-1.5">
+                          <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                            <span
+                              className="w-1 bg-[#4ADE80] rounded-full transition-all duration-75"
+                              style={{ height: `${Math.round(5 + companion.voiceLevel * 7)}px` }}
+                            />
+                            <span
+                              className="w-1 bg-[#00FF88] rounded-full transition-all duration-75"
+                              style={{ height: `${Math.round(8 + companion.voiceLevel * 4)}px` }}
+                            />
+                            <span
+                              className="w-1 bg-[#4ADE80] rounded-full transition-all duration-75"
+                              style={{ height: `${Math.round(6 + companion.voiceLevel * 6)}px` }}
+                            />
+                          </span>
+                          <span className="font-label text-[11px] text-[#86EFAC] whitespace-nowrap">
+                            Elora Berbicara
+                          </span>
+                        </div>
+                      )}
+
+                      {companion.sessionState === 'active' && !companion.isSpeaking && (
+                        <div className="absolute inset-x-0 bottom-0 bg-black/55 backdrop-blur-xs py-1 px-2 flex items-center justify-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              companion.isMicMuted
+                                ? 'bg-amber-400'
+                                : 'bg-[#22C55E] animate-pulse'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="font-label text-[11px] text-[#86EFAC] whitespace-nowrap">
+                            {companion.isMicMuted ? 'Mic Dibisukan' : 'Standby · Mendengar'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </button>
+
+                  <span className="font-body text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant text-center leading-tight">
+                    {companion.sessionState !== 'idle'
+                      ? 'Ketuk foto untuk matikan'
+                      : 'Tahan foto 3 detik untuk ngobrol'}
                   </span>
                 </div>
-                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
-                  Apa yang sedang kamu rasakan hari ini?
-                </p>
-                <span className="mt-1 inline-flex items-center gap-1 font-label text-label-md text-light-primary dark:text-dark-primary">
-                  Mulai bercerita
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    arrow_forward
-                  </span>
-                </span>
               </div>
-              <div className="col-span-5">
-                <ResilientImage
-                  src={LUNEA_IMAGES.eloraBanner}
-                  alt="Ilustrasi anime Elora dengan headphone mendengarkan dengan hangat"
-                  fallbackIcon="smart_toy"
-                  className="w-full aspect-square max-h-40 object-cover object-top rounded-lg"
-                />
-              </div>
-            </button>
+
+              {(companion.sessionState !== 'idle' ||
+                companion.turns.length > 0 ||
+                companion.liveInputTranscript ||
+                companion.liveOutputTranscript ||
+                companion.voiceError ||
+                companion.activeSoundscape) && (
+                <div className="pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-2">
+                      {companion.sessionState === 'active' && (
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            companion.isSpeaking
+                              ? 'bg-[#00FF88] shadow-[0_0_8px_#00FF88]'
+                              : companion.isMicMuted
+                              ? 'bg-amber-500'
+                              : 'bg-[#22C55E] animate-pulse'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="font-label text-label-sm text-[#15803D] dark:text-[#4ADE80]">
+                        {companion.sessionState === 'connecting'
+                          ? 'Menghubungkan Elora di Beranda...'
+                          : companion.isSpeaking
+                          ? 'Elora aktif berbicara'
+                          : companion.sessionState === 'active'
+                          ? companion.isMicMuted
+                            ? 'Elora standby (Mic dibisukan)'
+                            : 'Elora aktif & standby — bisa pindah halaman, atur fitur & ngobrol'
+                          : companion.activeSoundscape
+                          ? 'Musik penenang Elora sedang diputar'
+                          : 'Obrolan terakhir dengan Elora'}
+                      </span>
+                    </div>
+
+                    {companion.sessionState === 'active' &&
+                      companion.micReady &&
+                      !companion.isMicMuted &&
+                      !companion.isSpeaking && (
+                        <div className="flex items-center gap-1.5" aria-label="Indikator suara mikrofon">
+                          <span className="font-label text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Suaramu
+                          </span>
+                          <div className="w-16 h-1.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
+                            <div
+                              className="h-full bg-[#22C55E] transition-all duration-75"
+                              style={{ width: `${Math.max(8, companion.micLevel)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                  </div>
+
+                  {companion.lastActionNotice && (
+                    <p className="font-label text-label-sm text-[#15803D] dark:text-[#4ADE80] bg-[#22C55E]/10 rounded-lg px-3 py-1.5">
+                      {companion.lastActionNotice}
+                    </p>
+                  )}
+
+                  {companion.voiceError && (
+                    <p className="font-body text-body-sm text-light-error dark:text-dark-error">
+                      {companion.voiceError}
+                    </p>
+                  )}
+
+                  {companion.micDeniedNotice && companion.sessionState === 'active' && (
+                    <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {companion.micDeniedNotice}
+                    </p>
+                  )}
+
+                  {(companion.turns.length > 0 ||
+                    companion.liveInputTranscript ||
+                    companion.liveOutputTranscript) && (
+                    <div className="max-h-36 overflow-y-auto flex flex-col gap-1.5 rounded-lg bg-light-surface-container-low/70 dark:bg-dark-surface-container-high/50 p-2.5">
+                      {companion.turns.slice(-4).map((turn) => (
+                        <p
+                          key={turn.id}
+                          className={`font-body text-body-sm text-pretty ${
+                            turn.role === 'user'
+                              ? 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                              : 'text-light-on-surface dark:text-dark-on-surface'
+                          }`}
+                        >
+                          <strong className="font-label text-label-sm mr-1">
+                            {turn.role === 'user' ? 'Kamu:' : 'Elora:'}
+                          </strong>
+                          {turn.text}
+                        </p>
+                      ))}
+                      {companion.liveInputTranscript && (
+                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant italic">
+                          <strong className="font-label text-label-sm not-italic mr-1">Kamu:</strong>
+                          {companion.liveInputTranscript}
+                        </p>
+                      )}
+                      {companion.liveOutputTranscript && (
+                        <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                          <strong className="font-label text-label-sm mr-1">Elora:</strong>
+                          {companion.liveOutputTranscript}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {companion.sessionState === 'active' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={homeChatInput}
+                        onChange={(e) => setHomeChatInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSendHomeChatText();
+                          }
+                        }}
+                        placeholder="Minta buka halaman, atur fitur, atau ngobrol..."
+                        aria-label="Kirim pesan atau perintah ke Elora di beranda"
+                        className="flex-1 min-h-[38px] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-3.5 py-1.5 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-[#22C55E] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSendHomeChatText}
+                        disabled={!homeChatInput.trim()}
+                        aria-label="Kirim ke Elora"
+                        className="min-h-[38px] px-3.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-45"
+                      >
+                        Kirim
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {companion.sessionState === 'active' && (
+                        <button
+                          type="button"
+                          onClick={companion.toggleMicMute}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+                        >
+                          <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                            {!companion.micReady || companion.isMicMuted ? 'mic_off' : 'mic'}
+                          </span>
+                          <span>
+                            {!companion.micReady
+                              ? 'Aktifkan Mic'
+                              : companion.isMicMuted
+                              ? 'Nyalakan Mic'
+                              : 'Bisukan Mic'}
+                          </span>
+                        </button>
+                      )}
+                      {companion.activeSoundscape && (
+                        <button
+                          type="button"
+                          onClick={companion.stopSoundscape}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container font-label text-label-sm text-light-on-secondary-container dark:text-dark-on-secondary-container"
+                        >
+                          <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                            music_off
+                          </span>
+                          <span>Hentikan Musik</span>
+                        </button>
+                      )}
+                      {companion.sessionState !== 'idle' && (
+                        <button
+                          type="button"
+                          onClick={companion.stop}
+                          className="min-h-[36px] px-3 py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm"
+                        >
+                          Matikan
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('elora')}
+                      className="min-h-[36px] px-3 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm"
+                    >
+                      Buka Ruang Elora
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
 
             {/* 9-Feature Icon Grid */}
             <section aria-label="Fitur Utama">

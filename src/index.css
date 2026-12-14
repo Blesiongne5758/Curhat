@@ -439,6 +439,65 @@
   transform-origin: center;
 }
 
+@keyframes lunea-elora-neon-green-glow {
+  0%, 100% {
+    box-shadow:
+      0 0 8px rgba(34, 197, 94, 0.72),
+      0 0 20px rgba(16, 185, 129, 0.55),
+      0 0 36px rgba(74, 222, 128, 0.35),
+      inset 0 0 10px rgba(74, 222, 128, 0.3);
+  }
+  50% {
+    box-shadow:
+      0 0 14px rgba(0, 255, 136, 0.95),
+      0 0 32px rgba(34, 197, 94, 0.8),
+      0 0 54px rgba(16, 185, 129, 0.55),
+      inset 0 0 16px rgba(134, 239, 172, 0.45);
+  }
+}
+
+@keyframes lunea-elora-neon-green-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.lunea-elora-neon-green-frame {
+  animation: lunea-elora-neon-green-glow 1.35s ease-in-out infinite;
+  will-change: box-shadow;
+}
+
+.lunea-elora-neon-green-rim {
+  background: conic-gradient(
+    from 0deg,
+    #00ff88,
+    #22c55e,
+    #86efac,
+    #10b981,
+    #4ade80,
+    #00ff88
+  );
+  animation: lunea-elora-neon-green-spin 2.4s linear infinite;
+  will-change: transform;
+}
+
+@keyframes lunea-elora-standby-breathe {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.35), 0 0 18px rgba(16, 185, 129, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 14px rgba(34, 197, 94, 0.58), 0 0 28px rgba(16, 185, 129, 0.36);
+  }
+}
+
+.lunea-elora-standby-aura {
+  animation: lunea-elora-standby-breathe 2.4s ease-in-out infinite;
+  will-change: box-shadow;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

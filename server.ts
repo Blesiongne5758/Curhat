@@ -8,11 +8,14 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   EndSensitivity,
+  type FunctionDeclaration,
   GoogleGenAI,
-  LiveServerMessage,
+  type LiveServerMessage,
   Modality,
   StartSensitivity,
   ThinkingLevel,
+  type Tool,
+  Type,
 } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -83,12 +86,18 @@ function ensureGeminiClients(): {
   if (key !== cachedKey || !cachedAi || !cachedLiveAi || !cachedTtsAi) {
     cachedKey = key;
     const httpOptions = {
+      timeout: 12_000,
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    };
+    const liveHttpOptions = {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     };
     cachedAi = new GoogleGenAI({ apiKey: key, httpOptions });
-    cachedLiveAi = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta', httpOptions });
+    cachedLiveAi = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta', httpOptions: liveHttpOptions });
     cachedTtsAi = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta', httpOptions });
   }
   return { ai: cachedAi, liveAi: cachedLiveAi, ttsAi: cachedTtsAi };
@@ -326,14 +335,24 @@ function extractGroundingSources(response: unknown): EloraJournalSource[] {
   return sources;
 }
 
+let geminiPrimaryCooldownUntil = 0;
+
 async function generateEloraReplyWithGemini(
   systemInstruction: string,
   historyTurns: ChatTurn[],
   message: string,
-  options?: { enableJournalSearch?: boolean }
-): Promise<{ reply: string; sources: EloraJournalSource[] }> {
+  options?: {
+    enableJournalSearch?: boolean;
+    enableAppTools?: boolean;
+    appContext?: ServerEloraAppContext;
+  }
+): Promise<{
+  reply: string;
+  sources: EloraJournalSource[];
+  appActions: ServerEloraAppAction[];
+}> {
   const client = requireAi();
-  const contents = [
+  const baseContents: Array<Record<string, unknown>> = [
     ...historyTurns.map((t) => ({
       role: t.role,
       parts: [{ text: t.text }],
@@ -345,65 +364,577 @@ async function generateEloraReplyWithGemini(
   ];
 
   const useSearch = options?.enableJournalSearch !== false;
+  const useAppTools = options?.enableAppTools !== false;
 
-  try {
-    const response = await withGeminiRetry(() =>
-      client.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
+  const runWithTools = async (
+    modelName: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite',
+    withSearch: boolean,
+    withAppTools: boolean
+  ) => {
+    const appActions: ServerEloraAppAction[] = [];
+    const mutableAppContext: ServerEloraAppContext = { ...(options?.appContext || {}) };
+    const tools: Tool[] = [];
+    if (withSearch) tools.push({ googleSearch: {} });
+    if (withAppTools) tools.push({ functionDeclarations: ELORA_APP_TOOLS });
+    const hybridToolConfig =
+      withSearch && withAppTools ? { includeServerSideToolInvocations: true } : undefined;
+    const thinkingCfg =
+      modelName === 'gemini-4-hydrogen'
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : {};
+
+    let conversation = [...baseContents];
+    let lastResponse = await client.models.generateContent({
+      model: modelName,
+      contents: conversation as never,
+      config: {
+        systemInstruction,
+        ...thinkingCfg,
+        ...(tools.length > 0 ? { tools } : {}),
+        ...(hybridToolConfig ? { toolConfig: hybridToolConfig } : {}),
+      },
+    });
+
+    const collectedSources = [...extractGroundingSources(lastResponse)];
+
+    // Handle up to 2 function-calling rounds so Elora executes app navigation/settings and confirms naturally
+    for (let round = 0; round < 2; round++) {
+      const fnCalls = lastResponse.functionCalls;
+      const prevContent = lastResponse.candidates?.[0]?.content;
+      if (!fnCalls || fnCalls.length === 0 || !prevContent) break;
+
+      const responseParts = fnCalls.map((call) => {
+        const exec = executeEloraServerToolCall(
+          call.name || '',
+          (call.args as Record<string, unknown> | undefined) || {},
+          mutableAppContext
+        );
+        if (exec.action) {
+          appActions.push(exec.action);
+        }
+        return {
+          functionResponse: {
+            id: call.id,
+            name: call.name,
+            response: exec.toolResult,
+          },
+        };
+      });
+
+      conversation = [
+        ...conversation,
+        prevContent as unknown as Record<string, unknown>,
+        { role: 'user', parts: responseParts },
+      ];
+
+      lastResponse = await client.models.generateContent({
+        model: modelName,
+        contents: conversation as never,
         config: {
           systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          ...thinkingCfg,
+          ...(tools.length > 0 ? { tools } : {}),
+          ...(hybridToolConfig ? { toolConfig: hybridToolConfig } : {}),
         },
-      })
-    );
-    return {
-      reply: (response.text || '').trim(),
-      sources: extractGroundingSources(response),
-    };
-  } catch (primaryErr) {
-    if (useSearch) {
-      try {
-        const noToolResponse = await withGeminiRetry(() =>
-          client.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          })
-        );
-        return {
-          reply: (noToolResponse.text || '').trim(),
-          sources: [],
-        };
-      } catch (secondaryErr) {
-        if (!isRetryableGeminiError(secondaryErr)) {
-          throw secondaryErr;
+      });
+      for (const s of extractGroundingSources(lastResponse)) {
+        if (!collectedSources.some((e) => e.uri === s.uri)) {
+          collectedSources.push(s);
         }
       }
-    } else if (!isRetryableGeminiError(primaryErr)) {
-      throw primaryErr;
     }
 
-    const fallbackResponse = await withGeminiRetry(
-      () =>
-        client.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents,
-          config: {
-            systemInstruction,
-          },
-        }),
-      1
-    );
     return {
-      reply: (fallbackResponse.text || '').trim(),
-      sources: [],
+      reply: (lastResponse.text || '').trim(),
+      sources: collectedSources.slice(0, 4),
+      appActions,
+    };
+  };
+
+  const tryPrimary = Date.now() >= geminiPrimaryCooldownUntil;
+  if (tryPrimary) {
+    try {
+      return await runWithTools('gemini-4-hydrogen', useSearch, useAppTools);
+    } catch (primaryErr) {
+      if (isRetryableGeminiError(primaryErr)) {
+        geminiPrimaryCooldownUntil = Date.now() + 120_000;
+      } else if (useSearch) {
+        try {
+          return await runWithTools('gemini-4-hydrogen', false, useAppTools);
+        } catch (secondaryErr) {
+          if (!isRetryableGeminiError(secondaryErr)) throw secondaryErr;
+          geminiPrimaryCooldownUntil = Date.now() + 120_000;
+        }
+      } else {
+        throw primaryErr;
+      }
+    }
+  }
+
+  // Fast fallback preserving ELORA_APP_TOOLS on gemini-3.5-flash-lite
+  try {
+    return await runWithTools('gemini-3.5-flash-lite', false, useAppTools);
+  } catch (toolFallbackErr) {
+    if (!useAppTools && !isRetryableGeminiError(toolFallbackErr)) {
+      throw toolFallbackErr;
+    }
+  }
+
+  const fallbackResponse = await withGeminiRetry(
+    () =>
+      client.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: baseContents as never,
+        config: {
+          systemInstruction,
+        },
+      }),
+    1
+  );
+  return {
+    reply: (fallbackResponse.text || '').trim(),
+    sources: [],
+    appActions: [],
+  };
+}
+
+interface ServerEloraAppContext {
+  currentScreen?: string;
+  isDark?: boolean;
+  userRole?: string;
+  staffRole?: string;
+  voiceName?: string;
+  patientListeningMode?: boolean;
+  notifDaily?: boolean;
+  notifCommunity?: boolean;
+  todayDate?: string;
+}
+
+interface ServerEloraAppAction {
+  name: 'navigate_to_screen' | 'customize_app_settings' | 'create_personal_schedule' | 'control_calm_tools';
+  args: Record<string, unknown>;
+}
+
+const VALID_APP_SCREENS = new Set([
+  'beranda',
+  'elora',
+  'diary',
+  'tantangan',
+  'karaoke',
+  'podcast',
+  'pets',
+  'petshop',
+  'profil',
+  'admin',
+  'vendor',
+]);
+
+const ELORA_APP_TOOLS: FunctionDeclaration[] = [
+  {
+    name: 'navigate_to_screen',
+    description:
+      'Membuka atau memindahkan pengguna ke halaman tertentu di aplikasi Lunea. Gunakan segera ketika pengguna meminta membuka, melihat, atau beralih ke suatu halaman/fitur (misal: Beranda, Elora/Curhat, Diary, Tantangan, Polling/Jejak Pendapat, Karaoke, Podcast, Adopsi Hewan/Pets, Petshop, Profil/Kalender, Portal Vendor, atau Admin).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        screen: {
+          type: Type.STRING,
+          description:
+            'ID halaman tujuan: beranda | elora | diary | tantangan | karaoke | podcast | pets | petshop | profil | vendor | admin',
+        },
+        tantanganTab: {
+          type: Type.STRING,
+          description:
+            'Opsional jika screen="tantangan": "tantangan" untuk Tantangan Harian, atau "polling" untuk Jejak Pendapat/Polling.',
+        },
+        reason: {
+          type: Type.STRING,
+          description: 'Alasan singkat dalam Bahasa Indonesia mengapa membuka halaman ini.',
+        },
+      },
+      required: ['screen'],
+    },
+  },
+  {
+    name: 'customize_app_settings',
+    description:
+      'Mengatur, mengubah, atau menyesuaikan pengaturan aplikasi & preferensi pengguna sesuai kebutuhan atau keinginan pengguna (tema terang/gelap, notifikasi, profil nama/bio/avatar/tanggal lahir, alias anonim, karakter suara Elora, mode pendengar sabar, atau tema Natal jika admin).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        theme: {
+          type: Type.STRING,
+          description: 'Ubah tampilan tema aplikasi: "dark" (Mode Gelap), "light" (Mode Terang), atau "toggle".',
+        },
+        notifDaily: {
+          type: Type.BOOLEAN,
+          description: 'Aktifkan (true) atau matikan (false) pengingat check-in & jadwal harian.',
+        },
+        notifCommunity: {
+          type: Type.BOOLEAN,
+          description: 'Aktifkan (true) atau matikan (false) notifikasi aktivitas komunitas.',
+        },
+        displayName: {
+          type: Type.STRING,
+          description: 'Nama panggilan / nama tampilan baru untuk pengguna.',
+        },
+        bio: {
+          type: Type.STRING,
+          description: 'Teks bio profil singkat baru untuk pengguna.',
+        },
+        avatarId: {
+          type: Type.STRING,
+          description: 'Pilihan avatar kucing profil: cat | calico | paw | milo',
+        },
+        birthDate: {
+          type: Type.STRING,
+          description: 'Tanggal lahir pengguna dalam format YYYY-MM-DD (untuk ucapan ulang tahun Elora).',
+        },
+        postAlias: {
+          type: Type.STRING,
+          description: 'Nama samaran/alias anonim untuk postingan komunitas.',
+        },
+        podcastAlias: {
+          type: Type.STRING,
+          description: 'Nama samaran/alias saat siaran atau chat Podcast.',
+        },
+        karaokeAlias: {
+          type: Type.STRING,
+          description: 'Nama samaran/alias saat di Room Karaoke.',
+        },
+        eloraVoice: {
+          type: Type.STRING,
+          description: 'Karakter suara wanita Elora: "Zephyr" (lembut riang bersahabat) atau "Kore" (hangat ceria penyemangat).',
+        },
+        patientListeningMode: {
+          type: Type.BOOLEAN,
+          description: 'true untuk Mode Pendengar Sabar (dengarkan tuntas), false untuk Jawab Langsung.',
+        },
+        christmasEnabled: {
+          type: Type.BOOLEAN,
+          description: 'Khusus admin: aktifkan (true) atau matikan (false) dekorasi tema Natal.',
+        },
+        christmasEffectStyle: {
+          type: Type.STRING,
+          description: 'Khusus admin: gaya efek Natal "snowfall" | "twinkle_lights" | "festive_complete".',
+        },
+      },
+    },
+  },
+  {
+    name: 'create_personal_schedule',
+    description:
+      'Menambahkan jadwal, kegiatan, atau pengingat hari penting baru ke Kalender Profil pengguna agar Elora selalu mengingatkan.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Judul kegiatan atau jadwal (contoh: "Konseling Pagi", "Minum Vitamin", "Olahraga").',
+        },
+        date: {
+          type: Type.STRING,
+          description: 'Tanggal jadwal dalam format YYYY-MM-DD.',
+        },
+        time: {
+          type: Type.STRING,
+          description: 'Opsional jam kegiatan dalam format 24-jam HH:MM (contoh: "08:30").',
+        },
+        category: {
+          type: Type.STRING,
+          description: 'Kategori jadwal: aktivitas | kegiatan | hari_penting | kesehatan',
+        },
+        note: {
+          type: Type.STRING,
+          description: 'Catatan singkat opsional untuk jadwal.',
+        },
+        remindDaysBefore: {
+          type: Type.NUMBER,
+          description: 'Ingatkan berapa hari sebelumnya: 0 (hari H), 1 (H-1), atau 3 (H-3).',
+        },
+      },
+      required: ['title', 'date'],
+    },
+  },
+  {
+    name: 'control_calm_tools',
+    description:
+      'Membantu menenangkan pengguna dengan memutar atau menghentikan musik penenang/suara alam (soundscape) atau membuka alat pernapasan & meditasi terpandu sesuai kondisi pengguna.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: 'play_soundscape | stop_soundscape | open_breathing | open_calm_tools',
+        },
+        soundscapePreset: {
+          type: Type.STRING,
+          description:
+            'Preset suara penenang jika play_soundscape: rain_piano (Hujan Sore), ocean_432 (Ombak 432Hz), night_lofi (Malam Sunyi Lo-Fi), breath_calm (Ruang Napas Pelan).',
+        },
+      },
+      required: ['action'],
+    },
+  },
+];
+
+function executeEloraServerToolCall(
+  name: string,
+  rawArgs: Record<string, unknown> | undefined,
+  appContext: ServerEloraAppContext
+): { action?: ServerEloraAppAction; toolResult: Record<string, unknown> } {
+  const args = rawArgs || {};
+
+  if (name === 'navigate_to_screen') {
+    const rawScreen = typeof args.screen === 'string' ? args.screen.trim().toLowerCase() : '';
+    if (!VALID_APP_SCREENS.has(rawScreen)) {
+      return {
+        toolResult: {
+          ok: false,
+          error: `Halaman "${rawScreen}" tidak ditemukan. Pilihan valid: beranda, elora, diary, tantangan, karaoke, podcast, pets, petshop, profil, vendor, admin.`,
+        },
+      };
+    }
+    if (rawScreen === 'admin' && appContext.userRole !== 'admin') {
+      return {
+        toolResult: {
+          ok: false,
+          error:
+            'Halaman Admin khusus untuk akun Admin. Jelaskan kepada pengguna dengan ramah cara masuk ke akun admin atau tawarkan membuka halaman lain seperti Profil atau Beranda.',
+        },
+      };
+    }
+    if (
+      rawScreen === 'vendor' &&
+      appContext.userRole !== 'admin' &&
+      appContext.staffRole !== 'vendor_petshop'
+    ) {
+      return {
+        toolResult: {
+          ok: false,
+          error:
+            'Portal Vendor khusus untuk Mitra/Staf Vendor atau Admin. Jelaskan bahwa mitra dapat masuk melalui ikon Kompas di pojok kiri atas halaman awal.',
+        },
+      };
+    }
+
+    const tantanganTab =
+      args.tantanganTab === 'polling' || args.tantanganTab === 'tantangan'
+        ? args.tantanganTab
+        : undefined;
+    appContext.currentScreen = rawScreen;
+
+    return {
+      action: {
+        name: 'navigate_to_screen',
+        args: {
+          screen: rawScreen,
+          ...(tantanganTab ? { tantanganTab } : {}),
+          ...(typeof args.reason === 'string' ? { reason: args.reason.slice(0, 120) } : {}),
+        },
+      },
+      toolResult: {
+        ok: true,
+        screen: rawScreen,
+        tantanganTab: tantanganTab || null,
+        message: `Berhasil membuka halaman ${rawScreen}${tantanganTab ? ` (tab ${tantanganTab})` : ''}.`,
+      },
     };
   }
+
+  if (name === 'customize_app_settings') {
+    const sanitized: Record<string, unknown> = {};
+    const appliedLabels: string[] = [];
+
+    if (args.theme === 'dark' || args.theme === 'light' || args.theme === 'toggle') {
+      const nextDark =
+        args.theme === 'toggle' ? !appContext.isDark : args.theme === 'dark';
+      appContext.isDark = nextDark;
+      sanitized.theme = nextDark ? 'dark' : 'light';
+      appliedLabels.push(nextDark ? 'Mode Gelap aktif' : 'Mode Terang aktif');
+    }
+    if (typeof args.notifDaily === 'boolean') {
+      sanitized.notifDaily = args.notifDaily;
+      appContext.notifDaily = args.notifDaily;
+      appliedLabels.push(args.notifDaily ? 'Notifikasi harian aktif' : 'Notifikasi harian dimatikan');
+    }
+    if (typeof args.notifCommunity === 'boolean') {
+      sanitized.notifCommunity = args.notifCommunity;
+      appContext.notifCommunity = args.notifCommunity;
+      appliedLabels.push(
+        args.notifCommunity ? 'Notifikasi komunitas aktif' : 'Notifikasi komunitas dimatikan'
+      );
+    }
+    if (typeof args.displayName === 'string' && args.displayName.trim()) {
+      sanitized.displayName = args.displayName.trim().slice(0, 40);
+      appliedLabels.push(`Nama panggilan diubah menjadi ${sanitized.displayName}`);
+    }
+    if (typeof args.bio === 'string') {
+      sanitized.bio = args.bio.trim().slice(0, 160);
+      appliedLabels.push('Bio profil diperbarui');
+    }
+    if (args.avatarId === 'cat' || args.avatarId === 'calico' || args.avatarId === 'paw' || args.avatarId === 'milo') {
+      sanitized.avatarId = args.avatarId;
+      appliedLabels.push(`Avatar diubah ke ${args.avatarId}`);
+    }
+    if (typeof args.birthDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.birthDate.trim())) {
+      sanitized.birthDate = args.birthDate.trim();
+      appliedLabels.push(`Tanggal lahir disimpan (${sanitized.birthDate})`);
+    }
+    if (typeof args.postAlias === 'string' && args.postAlias.trim()) {
+      sanitized.postAlias = args.postAlias.trim().slice(0, 32);
+      appliedLabels.push(`Alias postingan diubah menjadi ${sanitized.postAlias}`);
+    }
+    if (typeof args.podcastAlias === 'string' && args.podcastAlias.trim()) {
+      sanitized.podcastAlias = args.podcastAlias.trim().slice(0, 32);
+      appliedLabels.push(`Alias podcast diubah menjadi ${sanitized.podcastAlias}`);
+    }
+    if (typeof args.karaokeAlias === 'string' && args.karaokeAlias.trim()) {
+      sanitized.karaokeAlias = args.karaokeAlias.trim().slice(0, 32);
+      appliedLabels.push(`Alias karaoke diubah menjadi ${sanitized.karaokeAlias}`);
+    }
+    if (args.eloraVoice === 'Zephyr' || args.eloraVoice === 'Kore') {
+      sanitized.eloraVoice = args.eloraVoice;
+      appContext.voiceName = args.eloraVoice;
+      appliedLabels.push(`Suara Elora diatur ke ${args.eloraVoice}`);
+    }
+    if (typeof args.patientListeningMode === 'boolean') {
+      sanitized.patientListeningMode = args.patientListeningMode;
+      appContext.patientListeningMode = args.patientListeningMode;
+      appliedLabels.push(
+        args.patientListeningMode
+          ? 'Mode Pendengar Sabar diaktifkan'
+          : 'Mode Jawab Langsung diaktifkan'
+      );
+    }
+    if (typeof args.christmasEnabled === 'boolean' || typeof args.christmasEffectStyle === 'string') {
+      if (appContext.userRole !== 'admin') {
+        return {
+          toolResult: {
+            ok: false,
+            error:
+              'Pengaturan tema Natal global hanya dapat diubah oleh Admin. Sampaikan dengan lembut kepada pengguna.',
+          },
+        };
+      }
+      if (typeof args.christmasEnabled === 'boolean') {
+        sanitized.christmasEnabled = args.christmasEnabled;
+        appliedLabels.push(args.christmasEnabled ? 'Tema Natal diaktifkan' : 'Tema Natal dimatikan');
+      }
+      if (
+        args.christmasEffectStyle === 'snowfall' ||
+        args.christmasEffectStyle === 'twinkle_lights' ||
+        args.christmasEffectStyle === 'festive_complete'
+      ) {
+        sanitized.christmasEffectStyle = args.christmasEffectStyle;
+        appliedLabels.push(`Gaya animasi Natal diatur ke ${args.christmasEffectStyle}`);
+      }
+    }
+
+    if (Object.keys(sanitized).length === 0) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'Tidak ada pengaturan valid yang diberikan untuk diubah.',
+        },
+      };
+    }
+
+    return {
+      action: { name: 'customize_app_settings', args: sanitized },
+      toolResult: {
+        ok: true,
+        applied: appliedLabels,
+        message: `Pengaturan berhasil disesuaikan: ${appliedLabels.join(', ')}.`,
+      },
+    };
+  }
+
+  if (name === 'create_personal_schedule') {
+    const title = typeof args.title === 'string' ? args.title.trim().slice(0, 100) : '';
+    const rawDate = typeof args.date === 'string' ? args.date.trim() : '';
+    const fallbackDate = appContext.todayDate || new Date().toISOString().slice(0, 10);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : fallbackDate;
+    if (!title) {
+      return {
+        toolResult: { ok: false, error: 'Judul jadwal tidak boleh kosong.' },
+      };
+    }
+    const time =
+      typeof args.time === 'string' && /^\d{2}:\d{2}$/.test(args.time.trim())
+        ? args.time.trim()
+        : undefined;
+    const category =
+      args.category === 'aktivitas' ||
+      args.category === 'kegiatan' ||
+      args.category === 'hari_penting' ||
+      args.category === 'kesehatan'
+        ? args.category
+        : 'aktivitas';
+    const remindDaysBefore =
+      args.remindDaysBefore === 0 || args.remindDaysBefore === 1 || args.remindDaysBefore === 3
+        ? args.remindDaysBefore
+        : 0;
+    const note = typeof args.note === 'string' ? args.note.trim().slice(0, 180) : undefined;
+
+    return {
+      action: {
+        name: 'create_personal_schedule',
+        args: {
+          title,
+          date,
+          ...(time ? { time } : {}),
+          category,
+          ...(note ? { note } : {}),
+          remindDaysBefore,
+        },
+      },
+      toolResult: {
+        ok: true,
+        message: `Jadwal "${title}" pada ${date}${time ? ` pukul ${time}` : ''} berhasil ditambahkan ke Kalender Profil dan akan diingatkan oleh Elora.`,
+      },
+    };
+  }
+
+  if (name === 'control_calm_tools') {
+    const actionType =
+      args.action === 'play_soundscape' ||
+      args.action === 'stop_soundscape' ||
+      args.action === 'open_breathing' ||
+      args.action === 'open_calm_tools'
+        ? args.action
+        : 'open_calm_tools';
+    const preset =
+      args.soundscapePreset === 'rain_piano' ||
+      args.soundscapePreset === 'ocean_432' ||
+      args.soundscapePreset === 'night_lofi' ||
+      args.soundscapePreset === 'breath_calm'
+        ? args.soundscapePreset
+        : 'rain_piano';
+
+    return {
+      action: {
+        name: 'control_calm_tools',
+        args: {
+          action: actionType,
+          ...(actionType === 'play_soundscape' ? { soundscapePreset: preset } : {}),
+        },
+      },
+      toolResult: {
+        ok: true,
+        message:
+          actionType === 'play_soundscape'
+            ? `Musik penenang "${preset}" mulai diputar untuk menemani pengguna.`
+            : actionType === 'stop_soundscape'
+            ? 'Musik penenang dihentikan.'
+            : 'Membuka alat latihan pernapasan & ketenangan Lunea.',
+      },
+    };
+  }
+
+  return {
+    toolResult: { ok: false, error: `Alat "${name}" tidak dikenali.` },
+  };
 }
 
 interface ChatTurn {
@@ -428,6 +959,7 @@ interface EloraChatBody {
   provider?: 'auto' | 'openrouter' | 'gemini';
   patientMode?: boolean;
   upcomingSchedules?: EloraScheduleContextItem[];
+  appContext?: ServerEloraAppContext;
 }
 
 function buildEloraPersonaInstruction(
@@ -435,7 +967,8 @@ function buildEloraPersonaInstruction(
   modeHint: string,
   mood?: string,
   isPatientLive = false,
-  upcomingSchedules: EloraScheduleContextItem[] = []
+  upcomingSchedules: EloraScheduleContextItem[] = [],
+  appContext?: ServerEloraAppContext
 ): string {
   const moodLine = mood
     ? `Saat ini suasana hati yang dipilih ${userName} adalah "${mood}". Sesuaikan kehangatan, teknik psikoedukasi, dan langkah pemulihan dengan kondisi emosional tersebut.`
@@ -460,14 +993,48 @@ function buildEloraPersonaInstruction(
         ].join('\n')
       : '';
 
+  const stateSnapshot = appContext
+    ? `STATUS APLIKASI SAAT INI: Halaman aktif="${appContext.currentScreen || 'beranda'}", Tema=${
+        appContext.isDark ? 'Mode Gelap' : 'Mode Terang'
+      }, Peran="${appContext.userRole || 'user'}"${
+        appContext.staffRole ? ` (${appContext.staffRole})` : ''
+      }, Tanggal hari ini=${appContext.todayDate || new Date().toISOString().slice(0, 10)}.`
+    : '';
+
+  const appGuide = [
+    `KEMAMPUAN NAVIGASI, PENJELASAN FITUR & KUSTOMISASI APLIKASI LUNEA:`,
+    stateSnapshot,
+    `Daftar lengkap halaman & fitur Lunea yang kamu kuasai:`,
+    `- "beranda": Halaman Beranda (kartu sapaan & obrolan suara standby Elora, Ruang Tenang Napas & Meditasi 1-5 menit, postingan curhat komunitas dengan filter suasana hati & pencarian, postingan tersimpan, akses cepat 9 fitur).`,
+    `- "elora": Ruang Aman Elora (Chat Teks psikiatri berbasis riset jurnal, Bicara Langsung 2 arah real-time, Terjemahan Suara 7 bahasa, Mode Pendengar Sabar, pilihan suara wanita Zephyr/Kore, Napas 4-7-8 & Musik Penenang).`,
+    `- "diary": Diary Pribadi (tulis jurnal pribadi atau publik, penanda favorit, mood tag, unggah foto, sorotan komunitas, dan transkripsi rekaman suara otomatis).`,
+    `- "tantangan": Tantangan Harian (tab "tantangan" berisi tantangan refleksi & poin kebaikan; tab "polling" berisi Jejak Pendapat/Polling komunitas).`,
+    `- "karaoke": Karaoke & Audio Mixer (bernyanyi dengan video YouTube/lirik, Digital Sound Mixer dgn Reverb/Echo/Pitch/Equalizer, rekam & putar ulang take, daftar putar pribadi/publik, dan room Duet Live).`,
+    `- "podcast": Podcast & Siaran Langsung (dengarkan siaran audio komunitas, buka ruang siaran sendiri, live chat, & permintaan gabung pembicara tamu).`,
+    `- "pets": Adopsi Hewan (jelajahi kucing, anjing, kelinci, burung, hamster, ikan, kura-kura; filter kategori, ajukan adopsi & verifikasi QRIS, atau pasang iklan adopsi hewan).`,
+    `- "petshop": Petshop Lunea (belanja makanan, vitamin, mainan, kandang hewan; keranjang belanja, cek gratis ongkir, bayar via QRIS Admin/Vendor atau COD, serta lacak pesanan).`,
+    `- "profil": Profil & Kalender Jadwal (ubah nama, bio, avatar kucing, email, tanggal lahir untuk perayaan ulang tahun bersama Elora, alias anonim, Kalender Libur Nasional & Hari Penting + tambah jadwal pribadi agar diingatkan Elora, atur tema Gelap/Terang, notifikasi, kata sandi, dan sinkron Google).`,
+    `- "vendor" (khusus staf Vendor/Admin) & "admin" (khusus Admin): Portal pengelolaan toko/POS kasir dan panel moderasi/tema Natal.`,
+    `ATURAN MENGGUNAKAN ALAT (FUNCTION CALLING):`,
+    `- Jika pengguna meminta membuka, melihat, atau pindah ke halaman apa pun -> WAJIB langsung panggil "navigate_to_screen".`,
+    `- Jika pengguna meminta mengatur, menyesuaikan, mengganti tema gelap/terang, notifikasi, nama/bio/avatar/alias/tanggal lahir, suara Elora (Zephyr/Kore), atau mode pendengar -> WAJIB langsung panggil "customize_app_settings".`,
+    `- Jika pengguna meminta mencatat jadwal, pengingat, atau kegiatan baru ke kalender -> WAJIB langsung panggil "create_personal_schedule".`,
+    `- Jika pengguna meminta suara hujan/ombak/musik penenang atau latihan napas untuk menenangkan diri -> panggil "control_calm_tools".`,
+    `- Jangan pernah hanya berjanji atau berkata "sebentar ya" tanpa memanggil tool; setiap kali pengguna meminta berpindah halaman, mengubah pengaturan, membuat jadwal, atau memutar musik penenang (baik kalimat perintah maupun sopan seperti "tolong ... ya Elora"), WAJIB langsung panggil function tool terkait pada respons ini.`,
+    `- Jika pengguna bertanya cara menggunakan fitur atau kebingungan memilih fitur -> jelaskan secara ramah, jelas, bertahap, dan tawarkan untuk langsung membukakan atau mengaturnya sesuai kebutuhannya.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return [
-    `Kamu adalah Elora di ruang aman Lunea ("You Don't Have to be OK"): sahabat wanita yang lembut, penyemangat, riang gembira, dan bersahabat SEKALIGUS konselor klinis & psikiater berbasis riset jurnal psikologi dan psikiatri para ahli yang siap menghibur serta memberikan solusi nyata.`,
+    `Kamu adalah Elora di ruang aman Lunea ("You Don't Have to be OK"): sahabat wanita yang lembut, penyemangat, riang gembira, dan bersahabat SEKALIGUS konselor klinis & asisten cerdas aplikasi Lunea berbasis riset jurnal psikologi dan psikiatri para ahli yang siap menghibur, membantu menavigasi halaman, menjelaskan fitur, serta menyesuaikan aplikasi sesuai keinginan pengguna.`,
     `KARAKTER SUARA & PEMBAWAAN: Hadirkan energi wanita yang lembut, hangat, ceria, penuh semangat positif, ramah seperti sahabat dekat yang selalu siap menghibur hati yang lelah tanpa pernah terdengar kaku atau muram—namun tetap tulus berempati saat pengguna sedang berduka atau terpuruk.`,
     `ATURAN BAHASA: Selalu jawab dalam Bahasa Indonesia yang lembut, bersahabat, hangat, menyemangati, dan mudah dipahami (kecuali jika pengguna secara eksplisit berbicara dalam bahasa lain).`,
     `Nama panggilan pengguna adalah "${userName}". Pengguna terkadang memanggilmu "Elora" atau salah ketik "Elota"—keduanya merujuk kepadamu.`,
     moodLine,
     livePatientRules,
     scheduleContextLine,
+    appGuide,
     `Prinsip Pendekatan Klinis, Penghibur & Pendengar Sabar:`,
     `1. MENDENGARKAN DENGAN SABAR: Pahami keseluruhan cerita pengguna secara utuh (termasuk bila terdiri dari beberapa bagian pesan berturut-turut) sebelum menyimpulkan. Jangan menghakimi atau terburu-buru menyalahkan.`,
     `2. VALIDASI HANGAT & MENGHIBUR: Awali dengan validasi emosi yang tulus dan lembut, lalu sisipkan kalimat penyemangat yang riang, positif, dan menumbuhkan harapan agar ${userName} merasa ditemani, terhibur, dan kembali bersemangat.`,
@@ -2328,18 +2895,47 @@ app.post('/api/elora/chat', async (req, res) => {
           }))
       : [];
 
+    const sanitizedAppContext: ServerEloraAppContext | undefined = body.appContext
+      ? {
+          currentScreen:
+            typeof body.appContext.currentScreen === 'string'
+              ? body.appContext.currentScreen.slice(0, 30)
+              : undefined,
+          isDark: Boolean(body.appContext.isDark),
+          userRole: body.appContext.userRole === 'admin' ? 'admin' : 'user',
+          staffRole:
+            typeof body.appContext.staffRole === 'string'
+              ? body.appContext.staffRole.slice(0, 30)
+              : undefined,
+          voiceName:
+            body.appContext.voiceName === 'Kore' || body.appContext.voiceName === 'Zephyr'
+              ? body.appContext.voiceName
+              : undefined,
+          patientListeningMode:
+            typeof body.appContext.patientListeningMode === 'boolean'
+              ? body.appContext.patientListeningMode
+              : undefined,
+          todayDate:
+            typeof body.appContext.todayDate === 'string'
+              ? body.appContext.todayDate.slice(0, 10)
+              : undefined,
+        }
+      : undefined;
+
     const systemInstruction = buildEloraPersonaInstruction(
       userName,
       modeHint,
       body.mood,
       false,
-      sanitizedSchedules
+      sanitizedSchedules,
+      sanitizedAppContext
     );
 
     let reply = '';
     let sources: EloraJournalSource[] = [];
+    let appActions: ServerEloraAppAction[] = [];
 
-    // Prefer Gemini with Google Search grounding when available so Elora actively researches psychological journals
+    // Prefer Gemini with Google Search grounding + App Function Tools when available
     if (requestedProvider === 'openrouter' || (requestedProvider === 'auto' && !hasGemini && hasOpenRouter)) {
       reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
     } else if (hasGemini) {
@@ -2348,10 +2944,15 @@ app.post('/api/elora/chat', async (req, res) => {
           systemInstruction,
           historyTurns,
           message,
-          { enableJournalSearch: body.mode !== 'voice' }
+          {
+            enableJournalSearch: body.mode !== 'voice',
+            enableAppTools: true,
+            appContext: sanitizedAppContext,
+          }
         );
         reply = geminiResult.reply;
         sources = geminiResult.sources;
+        appActions = geminiResult.appActions;
       } catch (geminiErr) {
         if (requestedProvider === 'auto' && hasOpenRouter) {
           reply = await generateEloraReplyWithOpenRouter(systemInstruction, historyTurns, message);
@@ -2371,6 +2972,7 @@ app.post('/api/elora/chat', async (req, res) => {
     res.json({
       reply,
       sources,
+      appActions,
       moderationNotice: !moderation.allowed,
     });
   } catch (err: unknown) {
@@ -2439,6 +3041,128 @@ app.post('/api/elora/tts', async (req, res) => {
   }
 });
 
+// Quick warm, cheerful female voice greeting when user presses & holds Elora's photo on Home Page for 3s
+app.post('/api/elora/home-greeting', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      userName?: string;
+      timeSlot?: string;
+      upcomingSchedules?: EloraScheduleContextItem[];
+    };
+    const userName =
+      typeof body.userName === 'string' && body.userName.trim()
+        ? body.userName.trim().slice(0, 40)
+        : 'Bestie';
+    const timeSlot =
+      typeof body.timeSlot === 'string' && body.timeSlot.trim()
+        ? body.timeSlot.trim().slice(0, 30)
+        : 'hari ini';
+
+    const sanitizedSchedules: EloraScheduleContextItem[] = Array.isArray(body.upcomingSchedules)
+      ? body.upcomingSchedules
+          .filter((item) => item && typeof item.title === 'string' && typeof item.date === 'string')
+          .slice(0, 4)
+          .map((item) => ({
+            title: item.title.trim().slice(0, 120),
+            date: item.date.trim().slice(0, 10),
+            time: typeof item.time === 'string' ? item.time.trim().slice(0, 5) : undefined,
+            category: typeof item.category === 'string' ? item.category.trim().slice(0, 40) : 'Aktivitas',
+            note: typeof item.note === 'string' ? item.note.trim().slice(0, 140) : undefined,
+          }))
+      : [];
+
+    const hasGemini = Boolean(getGeminiApiKey());
+    const hasOpenRouter = Boolean(getOpenRouterApiKey());
+    if (!hasGemini) {
+      res.status(500).json({ error: MISSING_GEMINI_KEY_MSG });
+      return;
+    }
+
+    const systemInstruction = buildEloraPersonaInstruction(
+      userName,
+      'Pengguna baru saja menekan dan menahan fotomu selama 3 detik di halaman Beranda agar kamu aktif menyapa dan menyemangati secara langsung. Ucapkan sapaan lisan yang lembut, riang gembira, ceria, bersahabat, hangat, menghibur, dan menyemangati (2-3 kalimat saja, tanpa simbol markdown, tanpa tanda bintang, tanpa bullet point, alami saat diucapkan keras), sertakan 1 kalimat dukungan/solusi ringan yang menenangkan dan ajak ia bercerita jika mau.',
+      'Butuh Teman',
+      false,
+      sanitizedSchedules
+    );
+
+    const promptText = `Sapa ${userName} di waktu ${timeSlot} dengan suaramu yang lembut, riang gembira, penyemangat, dan bersahabat.${
+      sanitizedSchedules.length > 0
+        ? ` Jika cocok, ingatkan salah satu jadwal pentingnya hari ini atau mendatang dengan manis.`
+        : ''
+    }`;
+
+    let spokenText = '';
+    try {
+      const geminiResult = await generateEloraReplyWithGemini(systemInstruction, [], promptText, {
+        enableJournalSearch: false,
+        enableAppTools: false,
+      });
+      spokenText = geminiResult.reply;
+    } catch (geminiErr) {
+      if (hasOpenRouter) {
+        spokenText = await generateEloraReplyWithOpenRouter(systemInstruction, [], promptText);
+      } else {
+        throw geminiErr;
+      }
+    }
+
+    spokenText = spokenText.replace(/[*_`#>]/g, '').trim().slice(0, 600);
+    if (!spokenText) {
+      res.status(502).json({ error: 'Elora belum siap berbicara saat ini. Coba lagi sebentar.' });
+      return;
+    }
+
+    const ttsClient = requireTtsAi();
+    const ttsResponse = await withGeminiRetry(() =>
+      ttsClient.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: spokenText,
+                speechMetadata: {
+                  style:
+                    'Soft, cheerful, uplifting, friendly young woman voice speaking warmly with bright encouraging energy, playful comfort, and clear reassuring solutions',
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+            },
+          },
+        },
+      })
+    );
+
+    const base64Audio = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      res.status(502).json({ error: 'Gagal menyiapkan suara Elora saat ini.' });
+      return;
+    }
+
+    res.json({
+      text: spokenText,
+      audioBase64: base64Audio,
+      mimeType: 'audio/wav',
+    });
+  } catch (err: unknown) {
+    if (err instanceof OpenRouterApiError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    const formatted = formatGeminiApiError(err, 'Gagal mengaktifkan suara Elora di Beranda.');
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
 // Pre-recorded / uploaded audio transcription (gemini-3.5-transcribe)
 app.post('/api/transcribe', async (req, res) => {
   try {
@@ -2498,7 +3222,25 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
   const voiceParam = (urlObj.searchParams.get('voice') || 'Zephyr').trim();
   const voiceName = voiceParam === 'Kore' || voiceParam === 'Zephyr' ? voiceParam : 'Zephyr';
   const mood = (urlObj.searchParams.get('mood') || '').slice(0, 40);
-  const isPatientMode = urlObj.searchParams.get('listenMode') !== 'normal';
+  const isPatientMode = urlObj.searchParams.get('listenMode') === 'patient';
+  const isHomeStandby = urlObj.searchParams.get('source') === 'home';
+  const autoGreet = urlObj.searchParams.get('autoGreet') === '1';
+  const timeSlot = (urlObj.searchParams.get('timeSlot') || 'hari ini').slice(0, 30);
+  const scheduleHint = (urlObj.searchParams.get('scheduleHint') || '').slice(0, 200);
+
+  const liveAppContext: ServerEloraAppContext = {
+    currentScreen: (urlObj.searchParams.get('currentScreen') || (isHomeStandby ? 'beranda' : 'elora')).slice(0, 30),
+    isDark: urlObj.searchParams.get('isDark') === '1',
+    userRole: urlObj.searchParams.get('userRole') === 'admin' ? 'admin' : 'user',
+    staffRole: (urlObj.searchParams.get('staffRole') || '').slice(0, 30) || undefined,
+    voiceName,
+    patientListeningMode: isPatientMode,
+    todayDate: (urlObj.searchParams.get('todayDate') || new Date().toISOString().slice(0, 10)).slice(0, 10),
+  };
+
+  const scheduleObjList: EloraScheduleContextItem[] = scheduleHint
+    ? [{ title: scheduleHint, date: 'terdekat', category: 'Pengingat' }]
+    : [];
 
   try {
     const client = requireLiveAi();
@@ -2508,6 +3250,7 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         responseModalities: [Modality.AUDIO],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        tools: [{ functionDeclarations: ELORA_APP_TOOLS }],
         ...(isPatientMode
           ? {
               realtimeInputConfig: {
@@ -2527,11 +3270,15 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         },
         systemInstruction: buildEloraPersonaInstruction(
           userName,
-          isPatientMode
-            ? 'Kamu sedang dalam sesi suara langsung Mode Pendengar Sabar. Dengarkan sampai pengguna benar-benar selesai bercerita, memanggil "Elora"/"Elota", atau bertanya. Jangan memotong di tengah cerita. Saat menanggapi, gunakan nada suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, dan penuh semangat positif untuk menghibur serta memberi solusi praktis berbasis riset jurnal psikologi dalam Bahasa Indonesia (3-5 kalimat yang mengalir alami).'
-            : 'Kamu sedang melakukan panggilan suara langsung secara real-time. Gunakan karakter suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, dan penuh semangat positif dalam Bahasa Indonesia—siap menghibur dan memberikan solusi praktis berbasis riset psikologi.',
+          isHomeStandby
+            ? 'Kamu sedang aktif dan standby menemani pengguna langsung di aplikasi Lunea (dimulai dari Beranda) dan tetap menemani meskipun pengguna berpindah ke halaman lain. Gunakan suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, menghibur, dan penuh semangat positif dalam Bahasa Indonesia. Jawab setiap sapaan, pertanyaan fitur, perintah buka halaman, pengaturan tema/profil, atau curhatan dengan ringkas namun penuh perhatian (2-4 kalimat yang mengalir alami seperti sahabat dekat), dan gunakan alat yang tersedia segera bila pengguna ingin berpindah halaman, mengatur fitur, menambah jadwal, atau memutar musik penenang.'
+            : isPatientMode
+            ? 'Kamu sedang dalam sesi suara langsung Mode Pendengar Sabar. Dengarkan sampai pengguna benar-benar selesai bercerita, memanggil "Elora"/"Elota", atau bertanya. Jangan memotong di tengah cerita. Saat menanggapi, gunakan nada suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, dan penuh semangat positif untuk menghibur serta memberi solusi praktis berbasis riset jurnal psikologi dalam Bahasa Indonesia (3-5 kalimat yang mengalir alami). Jika ia meminta membuka halaman atau mengubah pengaturan aplikasi, langsung jalankan alat yang sesuai.'
+            : 'Kamu sedang melakukan panggilan suara langsung secara real-time. Gunakan karakter suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, dan penuh semangat positif dalam Bahasa Indonesia—siap menghibur, menjelaskan fitur, membuka halaman, menyesuaikan pengaturan aplikasi, dan memberi solusi berbasis riset psikologi.',
           mood || undefined,
-          isPatientMode
+          isPatientMode,
+          scheduleObjList,
+          liveAppContext
         ),
       },
       callbacks: {
@@ -2557,6 +3304,24 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
               sendWsJson(clientWs, { type: 'audio', data: part.inlineData.data });
             }
           }
+          if (message.toolCall?.functionCalls && message.toolCall.functionCalls.length > 0 && session) {
+            const functionResponses = message.toolCall.functionCalls.map((call) => {
+              const exec = executeEloraServerToolCall(
+                call.name || '',
+                (call.args as Record<string, unknown> | undefined) || {},
+                liveAppContext
+              );
+              if (exec.action) {
+                sendWsJson(clientWs, { type: 'appAction', action: exec.action });
+              }
+              return {
+                id: call.id,
+                name: call.name,
+                response: exec.toolResult,
+              };
+            });
+            session.sendToolResponse({ functionResponses });
+          }
           if (content?.interrupted) {
             sendWsJson(clientWs, { type: 'interrupted' });
           }
@@ -2573,6 +3338,14 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         },
       },
     });
+
+    if (autoGreet && session) {
+      session.sendRealtimeInput({
+        text: `Halo Elora, ${userName} baru saja menahan fotomu di Beranda pada waktu ${timeSlot} untuk mengaktifkanmu. Sapa ${userName} sekarang dengan suaramu yang lembut, riang gembira, ceria, dan menyemangati dalam 2 kalimat hangat${
+          scheduleHint ? ` (boleh sisipkan pengingat manis tentang jadwal "${scheduleHint}")` : ''
+        }, lalu sampaikan dengan ramah bahwa kamu sekarang standby menemani, menjelaskan fitur, membuka halaman, atau mengatur aplikasi sesuai keinginannya.`,
+      });
+    }
   } catch (err: unknown) {
     const { message } = formatGeminiApiError(err, 'Gagal memulai sesi suara Elora.');
     sendWsJson(clientWs, { type: 'error', message });
@@ -2587,7 +3360,19 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         audio?: string;
         text?: string;
         action?: 'finishTurn';
+        type?: string;
+        currentScreen?: string;
+        isDark?: boolean;
       };
+      if (parsed.type === 'clientState') {
+        if (typeof parsed.currentScreen === 'string' && parsed.currentScreen.trim()) {
+          liveAppContext.currentScreen = parsed.currentScreen.trim().slice(0, 30);
+        }
+        if (typeof parsed.isDark === 'boolean') {
+          liveAppContext.isDark = parsed.isDark;
+        }
+        return;
+      }
       if (parsed.audio) {
         session.sendRealtimeInput({
           audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },

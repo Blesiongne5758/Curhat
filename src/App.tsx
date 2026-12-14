@@ -9,6 +9,7 @@ import { BottomNav } from './components/BottomNav';
 import { ChristmasHomeOverlay } from './components/ChristmasHomeDecorations';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { EloraBirthdaySplash } from './components/EloraBirthdaySplash';
+import { EloraFloatingCompanion } from './components/EloraFloatingCompanion';
 import { EloraScheduleReminderBanner } from './components/EloraScheduleReminderBanner';
 import { NeonHeartLoader } from './components/NeonHeartLoader';
 import {
@@ -129,7 +130,20 @@ import {
   moderateTextViaServer,
   type EloraModerationContext,
 } from './lib/eloraModeration';
+import { buildWsUrl, Pcm24kPlayer, startMic16kCapture } from './lib/liveAudioClient';
+import {
+  CalmingSoundscapeEngine,
+  SOUNDSCAPE_PRESETS,
+  type SoundscapePresetId,
+} from './lib/soundscapeEngine';
 import { pickRandomSpotlightOffer } from './lib/spotlightGenerator';
+import type {
+  EloraAppAction,
+  EloraAppContextPayload,
+  EloraCompanionController,
+  EloraHomeChatTurn,
+  EloraVoiceName,
+} from './types/eloraActions';
 import { WelcomeScreen } from './screens/WelcomeScreen';
 
 const AdminScreen = lazy(() =>
@@ -447,6 +461,38 @@ export default function App() {
   );
   const [scheduleTickNow, setScheduleTickNow] = useState<Date>(() => new Date());
   const [showScheduleReminderModal, setShowScheduleReminderModal] = useState(false);
+
+  const [eloraVoiceName, setEloraVoiceName] = useState<EloraVoiceName>('Zephyr');
+  const [eloraPatientMode, setEloraPatientMode] = useState(true);
+  const [eloraCalmCommand, setEloraCalmCommand] = useState<{
+    id: number;
+    action: 'open_calm_tools' | 'play_soundscape' | 'stop_soundscape' | 'open_breathing';
+    soundscapePreset?: SoundscapePresetId;
+  } | null>(null);
+
+  const [companionSessionState, setCompanionSessionState] = useState<'idle' | 'connecting' | 'active'>('idle');
+  const [companionSpeaking, setCompanionSpeaking] = useState(false);
+  const [companionVoiceLevel, setCompanionVoiceLevel] = useState(0);
+  const [companionMicReady, setCompanionMicReady] = useState(false);
+  const [companionMicDeniedNotice, setCompanionMicDeniedNotice] = useState<string | null>(null);
+  const [companionMicMuted, setCompanionMicMuted] = useState(false);
+  const [companionMicLevel, setCompanionMicLevel] = useState(0);
+  const [companionLiveIn, setCompanionLiveIn] = useState('');
+  const [companionLiveOut, setCompanionLiveOut] = useState('');
+  const [companionTurns, setCompanionTurns] = useState<EloraHomeChatTurn[]>([]);
+  const [companionVoiceError, setCompanionVoiceError] = useState<string | null>(null);
+  const [companionActionNotice, setCompanionActionNotice] = useState<string | null>(null);
+  const [companionSoundscape, setCompanionSoundscape] = useState<SoundscapePresetId | null>(null);
+
+  const companionWsRef = useRef<WebSocket | null>(null);
+  const companionStopMicRef = useRef<(() => void) | null>(null);
+  const companionPlayerRef = useRef<Pcm24kPlayer | null>(null);
+  const companionSoundscapeRef = useRef<CalmingSoundscapeEngine | null>(null);
+  const companionMicMutedRef = useRef(false);
+  const companionLiveInBufRef = useRef('');
+  const companionLiveOutBufRef = useRef('');
+  const companionActionTimerRef = useRef<number | null>(null);
+  const executeEloraAppActionsRef = useRef<(actions: EloraAppAction[]) => void>(() => {});
 
   const visitorIdRef = useRef<string>(getOrCreateVisitorId());
   const staffSessionTokenRef = useRef<string | null>(null);
@@ -1725,6 +1771,17 @@ export default function App() {
     }
 
     try {
+      const appContextPayload: EloraAppContextPayload = {
+        currentScreen,
+        isDark,
+        userRole: user.role,
+        staffRole: user.staffRole,
+        voiceName: eloraVoiceName,
+        patientListeningMode: eloraPatientMode,
+        notifDaily: user.notifDaily,
+        notifCommunity: user.notifCommunity,
+        todayDate: toLocalIsoDate(new Date()),
+      };
       const response = await fetch('/api/elora/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1735,11 +1792,13 @@ export default function App() {
           mode,
           mood,
           upcomingSchedules: formatUpcomingSchedulesSummaryForElora(personalSchedules),
+          appContext: appContextPayload,
         }),
       });
       const payload = (await response.json()) as {
         reply?: string;
         sources?: EloraMessage['sources'];
+        appActions?: EloraAppAction[];
         moderationNotice?: boolean;
         error?: string;
       };
@@ -1747,6 +1806,10 @@ export default function App() {
         throw new Error(
           payload.error || 'Elora sedang beristirahat sejenak. Coba beberapa saat lagi.'
         );
+      }
+
+      if (Array.isArray(payload.appActions) && payload.appActions.length > 0) {
+        executeEloraAppActionsRef.current(payload.appActions);
       }
 
       const replyTime = nowTimeLabel();
@@ -3342,7 +3405,477 @@ export default function App() {
     );
   };
 
+  const showCompanionNotice = useCallback((text: string) => {
+    setCompanionActionNotice(text);
+    if (companionActionTimerRef.current !== null) {
+      window.clearTimeout(companionActionTimerRef.current);
+    }
+    companionActionTimerRef.current = window.setTimeout(() => {
+      setCompanionActionNotice(null);
+      companionActionTimerRef.current = null;
+    }, 5200);
+  }, []);
+
+  const stopCompanionSoundscape = useCallback(() => {
+    companionSoundscapeRef.current?.stop();
+    setCompanionSoundscape(null);
+  }, []);
+
+  const stopCompanionSession = useCallback(
+    (stopSoundscapeAlso = false) => {
+      companionStopMicRef.current?.();
+      companionStopMicRef.current = null;
+      if (companionWsRef.current) {
+        try {
+          companionWsRef.current.close();
+        } catch {
+          // Ignore close errors
+        }
+        companionWsRef.current = null;
+      }
+      companionPlayerRef.current?.dispose();
+      companionPlayerRef.current = null;
+
+      if (stopSoundscapeAlso) {
+        companionSoundscapeRef.current?.stop();
+        setCompanionSoundscape(null);
+      }
+
+      setCompanionSessionState('idle');
+      setCompanionSpeaking(false);
+      setCompanionVoiceLevel(0);
+      setCompanionMicReady(false);
+      setCompanionMicDeniedNotice(null);
+      setCompanionMicMuted(false);
+      companionMicMutedRef.current = false;
+      setCompanionMicLevel(0);
+
+      const flushed: EloraHomeChatTurn[] = [];
+      const inText = companionLiveInBufRef.current.trim();
+      if (inText) {
+        handleAppendEloraVoiceTurn('user', inText);
+        flushed.push({ id: `home-u-${Date.now()}`, role: 'user', text: inText });
+        companionLiveInBufRef.current = '';
+      }
+      const outText = companionLiveOutBufRef.current.trim();
+      if (outText) {
+        handleAppendEloraVoiceTurn('model', outText);
+        flushed.push({ id: `home-m-${Date.now() + 1}`, role: 'model', text: outText });
+        companionLiveOutBufRef.current = '';
+      }
+      if (flushed.length > 0) {
+        setCompanionTurns((prev) => [...prev, ...flushed].slice(-8));
+      }
+      setCompanionLiveIn('');
+      setCompanionLiveOut('');
+    },
+    [handleAppendEloraVoiceTurn]
+  );
+
+  const executeEloraAppActions = (actions: EloraAppAction[]) => {
+    if (!Array.isArray(actions) || actions.length === 0) return;
+
+    const SCREEN_NAMES: Record<ScreenId, string> = {
+      welcome: 'Beranda Masuk',
+      register: 'Pendaftaran',
+      beranda: 'Beranda',
+      elora: 'Ruang Elora',
+      diary: 'Diary Tenang',
+      tantangan: 'Tantangan & Polling',
+      karaoke: 'Karaoke',
+      podcast: 'Podcast',
+      pets: 'Adopsi Hewan',
+      petshop: 'Petshop',
+      profil: 'Profil & Kalender',
+      vendor: 'Dashboard Vendor',
+      admin: 'Dashboard Admin',
+    };
+
+    for (const action of actions) {
+      if (action.name === 'navigate_to_screen') {
+        const target = action.args.screen;
+        if (target === 'admin' && user.role !== 'admin') continue;
+        if (target === 'vendor' && user.role !== 'admin' && user.staffRole !== 'vendor_petshop') continue;
+        handleNavigate(
+          target,
+          action.args.tantanganTab ? { tantanganTab: action.args.tantanganTab } : undefined
+        );
+        const tabLabel =
+          target === 'tantangan' && action.args.tantanganTab === 'polling'
+            ? ' (Jejak Pendapat)'
+            : '';
+        showCompanionNotice(`Elora membuka ${SCREEN_NAMES[target] || target}${tabLabel}`);
+      } else if (action.name === 'customize_app_settings') {
+        const args = action.args;
+        const notes: string[] = [];
+
+        if (args.theme === 'dark' || args.theme === 'light' || args.theme === 'toggle') {
+          const nextDark = args.theme === 'toggle' ? !isDark : args.theme === 'dark';
+          setIsDark(nextDark);
+          notes.push(nextDark ? 'Mode Gelap' : 'Mode Terang');
+        }
+        if (typeof args.notifDaily === 'boolean' || typeof args.notifCommunity === 'boolean') {
+          void handleUpdateNotificationPrefs(
+            typeof args.notifDaily === 'boolean' ? args.notifDaily : Boolean(user.notifDaily ?? true),
+            typeof args.notifCommunity === 'boolean' ? args.notifCommunity : Boolean(user.notifCommunity ?? true)
+          );
+          notes.push('Notifikasi');
+        }
+        if (
+          args.displayName !== undefined ||
+          args.bio !== undefined ||
+          args.avatarId !== undefined ||
+          args.birthDate !== undefined
+        ) {
+          void handleUpdateProfile({
+            displayName: args.displayName ?? user.displayName,
+            bio: args.bio ?? user.bio,
+            avatarId: args.avatarId ?? user.avatarId,
+            birthDate: args.birthDate ?? user.birthDate,
+          });
+          notes.push('Profil');
+        }
+        if (
+          args.postAlias !== undefined ||
+          args.podcastAlias !== undefined ||
+          args.karaokeAlias !== undefined
+        ) {
+          void handleUpdateAliases({
+            postAlias: args.postAlias ?? user.postAlias ?? 'Jiwa Hangat',
+            podcastAlias: args.podcastAlias ?? user.podcastAlias ?? 'Pendengar Tenang',
+            karaokeAlias: args.karaokeAlias ?? user.karaokeAlias ?? 'Suara Senja',
+          });
+          notes.push('Nama Alias');
+        }
+        if (args.eloraVoice === 'Zephyr' || args.eloraVoice === 'Kore') {
+          setEloraVoiceName(args.eloraVoice);
+          notes.push(`Suara ${args.eloraVoice}`);
+        }
+        if (typeof args.patientListeningMode === 'boolean') {
+          setEloraPatientMode(args.patientListeningMode);
+          notes.push(args.patientListeningMode ? 'Pendengar Sabar' : 'Jawab Langsung');
+        }
+        if (
+          (typeof args.christmasEnabled === 'boolean' || args.christmasEffectStyle) &&
+          user.role === 'admin'
+        ) {
+          void handleSaveChristmasSettings({
+            ...christmasSettings,
+            ...(typeof args.christmasEnabled === 'boolean'
+              ? { enabled: args.christmasEnabled }
+              : {}),
+            ...(args.christmasEffectStyle
+              ? { effectStyle: args.christmasEffectStyle }
+              : {}),
+          });
+          notes.push('Tema Natal');
+        }
+        if (notes.length > 0) {
+          showCompanionNotice(`Elora mengatur: ${notes.join(', ')}`);
+        }
+      } else if (action.name === 'create_personal_schedule') {
+        void handleAddSchedule({
+          title: action.args.title,
+          date: action.args.date,
+          time: action.args.time,
+          category: action.args.category || 'aktivitas',
+          note: action.args.note,
+          eloraRemind: true,
+          remindDaysBefore: action.args.remindDaysBefore ?? 0,
+          isCompleted: false,
+        });
+        showCompanionNotice(`Jadwal "${action.args.title}" disimpan (${action.args.date})`);
+      } else if (action.name === 'control_calm_tools') {
+        const calmAction = action.args.action;
+        if (calmAction === 'play_soundscape') {
+          const preset = action.args.soundscapePreset || 'rain_piano';
+          if (!companionSoundscapeRef.current) {
+            companionSoundscapeRef.current = new CalmingSoundscapeEngine();
+          }
+          companionSoundscapeRef.current.start(preset);
+          setCompanionSoundscape(preset);
+          const presetTitle = SOUNDSCAPE_PRESETS.find((p) => p.id === preset)?.title || preset;
+          showCompanionNotice(`Memutar musik penenang: ${presetTitle}`);
+        } else if (calmAction === 'stop_soundscape') {
+          stopCompanionSoundscape();
+          showCompanionNotice('Musik penenang dihentikan');
+        } else {
+          if (currentScreen !== 'elora') {
+            handleNavigate('elora');
+          }
+          setEloraCalmCommand({
+            id: Date.now(),
+            action: calmAction,
+            soundscapePreset: action.args.soundscapePreset,
+          });
+          showCompanionNotice(
+            calmAction === 'open_breathing'
+              ? 'Membuka latihan napas tenang 4-7-8'
+              : 'Membuka alat ketenangan Elora'
+          );
+        }
+      }
+    }
+  };
+  executeEloraAppActionsRef.current = executeEloraAppActions;
+
+  useEffect(() => {
+    if (companionWsRef.current?.readyState === WebSocket.OPEN) {
+      companionWsRef.current.send(
+        JSON.stringify({
+          type: 'clientState',
+          currentScreen,
+          isDark,
+        })
+      );
+    }
+  }, [currentScreen, isDark]);
+
+  useEffect(() => {
+    return () => {
+      if (companionActionTimerRef.current !== null) {
+        window.clearTimeout(companionActionTimerRef.current);
+      }
+      stopCompanionSession(true);
+    };
+  }, [stopCompanionSession]);
+
+  const primeCompanionAudioFromGesture = useCallback(() => {
+    if (!companionPlayerRef.current) {
+      companionPlayerRef.current = new Pcm24kPlayer({
+        onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
+        onOutputLevel: (lvl) => setCompanionVoiceLevel(lvl),
+      });
+    }
+    companionPlayerRef.current.setVolume(0.95);
+    companionPlayerRef.current.unlock();
+  }, []);
+
+  const activateCompanionFromHome = useCallback(() => {
+    stopCompanionSession(false);
+    setCompanionVoiceError(null);
+    setCompanionMicDeniedNotice(null);
+    setCompanionSessionState('connecting');
+    companionLiveInBufRef.current = '';
+    companionLiveOutBufRef.current = '';
+    setCompanionLiveIn('');
+    setCompanionLiveOut('');
+
+    const player =
+      companionPlayerRef.current ||
+      new Pcm24kPlayer({
+        onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
+        onOutputLevel: (lvl) => setCompanionVoiceLevel(lvl),
+      });
+    player.setCallbacks({
+      onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
+      onOutputLevel: (lvl) => setCompanionVoiceLevel(lvl),
+    });
+    player.setVolume(0.95);
+    player.unlock();
+    companionPlayerRef.current = player;
+
+    const hour = new Date().getHours();
+    const timeSlot =
+      hour < 11
+        ? 'pagi yang cerah'
+        : hour < 15
+        ? 'siang hari'
+        : hour < 18
+        ? 'sore yang hangat'
+        : 'malam yang tenang';
+    const nextSched = activeScheduleReminders[0]?.schedule;
+    const scheduleHint = nextSched
+      ? `${nextSched.title} (${nextSched.date}${nextSched.time ? ` ${nextSched.time}` : ''})`
+      : '';
+
+    const todayStr = toLocalIsoDate(new Date());
+    const query = `/ws/elora-live?voice=${encodeURIComponent(
+      eloraVoiceName
+    )}&userName=${encodeURIComponent(
+      user.displayName
+    )}&source=home&autoGreet=1&listenMode=${
+      eloraPatientMode ? 'patient' : 'normal'
+    }&timeSlot=${encodeURIComponent(timeSlot)}&scheduleHint=${encodeURIComponent(
+      scheduleHint
+    )}&currentScreen=${encodeURIComponent(currentScreen)}&isDark=${
+      isDark ? '1' : '0'
+    }&userRole=${encodeURIComponent(user.role)}${
+      user.staffRole ? `&staffRole=${encodeURIComponent(user.staffRole)}` : ''
+    }&todayDate=${encodeURIComponent(todayStr)}`;
+
+    try {
+      const ws = new WebSocket(buildWsUrl(query));
+      companionWsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as {
+            type?: string;
+            data?: string;
+            text?: string;
+            message?: string;
+            action?: EloraAppAction;
+          };
+
+          if (msg.type === 'ready') {
+            setCompanionSessionState('active');
+          } else if (msg.type === 'audio' && msg.data) {
+            player.enqueueBase64Pcm(msg.data);
+          } else if (msg.type === 'appAction' && msg.action) {
+            executeEloraAppActionsRef.current([msg.action]);
+          } else if (msg.type === 'interrupted') {
+            player.interrupt();
+          } else if (msg.type === 'inputTranscript' && msg.text) {
+            companionLiveInBufRef.current += msg.text;
+            setCompanionLiveIn(companionLiveInBufRef.current);
+          } else if (msg.type === 'outputTranscript' && msg.text) {
+            companionLiveOutBufRef.current += msg.text;
+            setCompanionLiveOut(companionLiveOutBufRef.current);
+          } else if (msg.type === 'turnComplete') {
+            const addedTurns: EloraHomeChatTurn[] = [];
+            const u = companionLiveInBufRef.current.trim();
+            if (u) {
+              handleAppendEloraVoiceTurn('user', u);
+              addedTurns.push({ id: `home-u-${Date.now()}`, role: 'user', text: u });
+              companionLiveInBufRef.current = '';
+              setCompanionLiveIn('');
+            }
+            const m = companionLiveOutBufRef.current.trim();
+            if (m) {
+              handleAppendEloraVoiceTurn('model', m);
+              addedTurns.push({ id: `home-m-${Date.now() + 1}`, role: 'model', text: m });
+              companionLiveOutBufRef.current = '';
+              setCompanionLiveOut('');
+            }
+            if (addedTurns.length > 0) {
+              setCompanionTurns((prev) => [...prev, ...addedTurns].slice(-8));
+            }
+          } else if (msg.type === 'error' && msg.message) {
+            setCompanionVoiceError(msg.message);
+            stopCompanionSession(false);
+          } else if (msg.type === 'closed') {
+            stopCompanionSession(false);
+          }
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+
+      ws.onerror = () => {
+        setCompanionVoiceError('Gagal terhubung ke suara Elora. Periksa koneksi internetmu.');
+        stopCompanionSession(false);
+      };
+
+      ws.onopen = async () => {
+        try {
+          const stopCapture = await startMic16kCapture(
+            (base64Audio) => {
+              if (!companionMicMutedRef.current && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ audio: base64Audio }));
+              }
+            },
+            (lvl) => {
+              setCompanionMicLevel(companionMicMutedRef.current ? 0 : lvl);
+            }
+          );
+          companionStopMicRef.current = stopCapture;
+          setCompanionMicReady(true);
+        } catch {
+          setCompanionMicReady(false);
+          setCompanionMicDeniedNotice(
+            'Mikrofon belum diizinkan — Elora tetap standby dan bisa kamu ajak ngobrol lewat teks di bawah foto.'
+          );
+        }
+      };
+    } catch (err) {
+      setCompanionVoiceError(err instanceof Error ? err.message : 'Gagal menyalakan suara Elora.');
+      stopCompanionSession(false);
+    }
+  }, [
+    activeScheduleReminders,
+    currentScreen,
+    eloraPatientMode,
+    eloraVoiceName,
+    handleAppendEloraVoiceTurn,
+    isDark,
+    stopCompanionSession,
+    user.displayName,
+    user.role,
+    user.staffRole,
+  ]);
+
+  const toggleCompanionMicMute = useCallback(() => {
+    setCompanionMicMuted((prev) => {
+      const next = !prev;
+      companionMicMutedRef.current = next;
+      if (next) setCompanionMicLevel(0);
+      return next;
+    });
+  }, []);
+
+  const sendCompanionText = useCallback(
+    (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed || companionWsRef.current?.readyState !== WebSocket.OPEN) return;
+      const mod = moderateEloraText(trimmed, 'elora_chat');
+      const safeText = mod.allowed ? trimmed : mod.sanitizedText;
+      companionWsRef.current.send(JSON.stringify({ text: safeText }));
+      setCompanionTurns((prev) =>
+        [...prev, { id: `home-txt-${Date.now()}`, role: 'user' as const, text: safeText }].slice(-8)
+      );
+      handleAppendEloraVoiceTurn('user', safeText);
+    },
+    [handleAppendEloraVoiceTurn]
+  );
+
+  const eloraCompanionController: EloraCompanionController = useMemo(
+    () => ({
+      sessionState: companionSessionState,
+      isSpeaking: companionSpeaking,
+      voiceLevel: companionVoiceLevel,
+      micReady: companionMicReady,
+      micDeniedNotice: companionMicDeniedNotice,
+      isMicMuted: companionMicMuted,
+      micLevel: companionMicLevel,
+      liveInputTranscript: companionLiveIn,
+      liveOutputTranscript: companionLiveOut,
+      turns: companionTurns,
+      voiceError: companionVoiceError,
+      lastActionNotice: companionActionNotice,
+      activeSoundscape: companionSoundscape,
+      primeAudioFromGesture: primeCompanionAudioFromGesture,
+      activateFromHome: activateCompanionFromHome,
+      stop: () => stopCompanionSession(false),
+      toggleMicMute: toggleCompanionMicMute,
+      sendText: sendCompanionText,
+      stopSoundscape: stopCompanionSoundscape,
+    }),
+    [
+      activateCompanionFromHome,
+      companionActionNotice,
+      companionLiveIn,
+      companionLiveOut,
+      companionMicDeniedNotice,
+      companionMicLevel,
+      companionMicMuted,
+      companionMicReady,
+      companionSessionState,
+      companionSoundscape,
+      companionSpeaking,
+      companionTurns,
+      companionVoiceError,
+      companionVoiceLevel,
+      primeCompanionAudioFromGesture,
+      sendCompanionText,
+      stopCompanionSession,
+      stopCompanionSoundscape,
+      toggleCompanionMicMute,
+    ]
+  );
+
   const handleLogout = async () => {
+    stopCompanionSession(true);
     try {
       if (auth?.currentUser) {
         await updateUserPresenceInFirestore(auth?.currentUser.uid, false, 'welcome');
@@ -3875,6 +4408,7 @@ export default function App() {
             spotlightOffer={spotlightOffer}
             spotlightFeedback={spotlightFeedback}
             christmasSettings={christmasSettings}
+            companion={eloraCompanionController}
             onNavigate={handleNavigate}
             onToggleLikePost={handleToggleLikePost}
             onToggleBookmarkPost={handleToggleBookmarkPost}
@@ -3898,6 +4432,14 @@ export default function App() {
             user={user}
             messages={eloraMessages}
             upcomingReminders={activeScheduleReminders}
+            isDark={isDark}
+            voiceName={eloraVoiceName}
+            patientListeningMode={eloraPatientMode}
+            calmCommand={eloraCalmCommand}
+            onChangeVoice={setEloraVoiceName}
+            onChangePatientListeningMode={setEloraPatientMode}
+            onExecuteAppActions={executeEloraAppActions}
+            onStopExternalCompanion={() => stopCompanionSession(false)}
             onSendMessage={handleSendEloraMessage}
             onAppendVoiceTurn={handleAppendEloraVoiceTurn}
             onNavigate={handleNavigate}
@@ -4120,6 +4662,13 @@ export default function App() {
         )}
         </Suspense>
       </div>
+
+      {!isAuthScreen && currentScreen !== 'beranda' && (
+        <EloraFloatingCompanion
+          companion={eloraCompanionController}
+          onOpenEloraRoom={() => handleNavigate('elora')}
+        />
+      )}
 
       {showMobileBottomNav && (
         <BottomNav currentScreen={currentScreen} onNavigate={handleNavigate} />

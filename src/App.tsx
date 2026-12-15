@@ -11,6 +11,10 @@ import { DesktopSidebar } from './components/DesktopSidebar';
 import { EloraBirthdaySplash } from './components/EloraBirthdaySplash';
 import { EloraFloatingCompanion } from './components/EloraFloatingCompanion';
 import { EloraScheduleReminderBanner } from './components/EloraScheduleReminderBanner';
+import {
+  GlobalDeviceSettingsModal,
+  type GlobalSettingsModalSection,
+} from './components/GlobalDeviceSettingsModal';
 import { NeonHeartLoader } from './components/NeonHeartLoader';
 import {
   ADMIN_USER_LIST,
@@ -142,11 +146,20 @@ import {
   SOUNDSCAPE_PRESETS,
   type SoundscapePresetId,
 } from './lib/soundscapeEngine';
+import {
+  loadGlobalDeviceSettings,
+  saveGlobalDeviceSettings,
+  type BluetoothDeviceConnection,
+  type GlobalDeviceSettings,
+} from './lib/deviceSettings';
 import { pickRandomSpotlightOffer } from './lib/spotlightGenerator';
+import { useWakeLock } from './lib/useWakeLock';
+import type { EloraMapCommandPayload } from './screens/PetaScreen';
 import type {
   EloraAppAction,
   EloraAppContextPayload,
   EloraCompanionController,
+  EloraFeatureCommandId,
   EloraHomeChatTurn,
   EloraRichContextSnapshot,
   EloraVoiceName,
@@ -203,6 +216,7 @@ import type {
   CommunityPoll,
   CommunityPost,
   DiaryEntry,
+  DiaryEntryType,
   EloraMessage,
   FavoriteLocationPost,
   KaraokeDuetRequest,
@@ -489,6 +503,25 @@ export default function App() {
     action: 'open_calm_tools' | 'play_soundscape' | 'stop_soundscape' | 'open_breathing';
     soundscapePreset?: SoundscapePresetId;
   } | null>(null);
+  const [globalDeviceSettings, setGlobalDeviceSettings] = useState<GlobalDeviceSettings>(() =>
+    loadGlobalDeviceSettings()
+  );
+  const [showGlobalSettingsModal, setShowGlobalSettingsModal] = useState(false);
+  const [globalSettingsSection, setGlobalSettingsSection] =
+    useState<GlobalSettingsModalSection>('all');
+  const [bluetoothConnection, setBluetoothConnection] = useState<BluetoothDeviceConnection | null>(
+    null
+  );
+  const bluetoothRawDeviceRef = useRef<{
+    gatt?: { connected?: boolean; disconnect?: () => void };
+    addEventListener?: (event: string, listener: () => void) => void;
+  } | null>(null);
+  const [eloraMapCommand, setEloraMapCommand] = useState<EloraMapCommandPayload | null>(null);
+  const [eloraFeatureCommand, setEloraFeatureCommand] = useState<{
+    id: number;
+    feature: EloraFeatureCommandId;
+    subTab?: string;
+  } | null>(null);
 
   const [companionSessionState, setCompanionSessionState] = useState<'idle' | 'connecting' | 'active'>('idle');
   const [companionSpeaking, setCompanionSpeaking] = useState(false);
@@ -514,6 +547,64 @@ export default function App() {
   const companionActionTimerRef = useRef<number | null>(null);
   const executeEloraAppActionsRef = useRef<(actions: EloraAppAction[]) => void>(() => {});
   const eloraRichContextRef = useRef<EloraRichContextSnapshot | undefined>(undefined);
+
+  const updateGlobalDeviceSettings = useCallback((patch: Partial<GlobalDeviceSettings>) => {
+    setGlobalDeviceSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveGlobalDeviceSettings(next);
+      return next;
+    });
+  }, []);
+
+  const openGlobalSettingsModal = useCallback((section: GlobalSettingsModalSection = 'all') => {
+    setGlobalSettingsSection(section);
+    setShowGlobalSettingsModal(true);
+  }, []);
+
+  const handleBluetoothConnected = useCallback(
+    (conn: BluetoothDeviceConnection, rawDevice: unknown) => {
+      const typed = rawDevice as {
+        gatt?: { connected?: boolean; disconnect?: () => void };
+        addEventListener?: (event: string, listener: () => void) => void;
+      } | null;
+      bluetoothRawDeviceRef.current = typed;
+      setBluetoothConnection(conn);
+      updateGlobalDeviceSettings({
+        bluetoothDeviceName: conn.name,
+        bluetoothDeviceId: conn.id,
+      });
+      if (typed?.addEventListener) {
+        typed.addEventListener('gattserverdisconnected', () => {
+          setBluetoothConnection((prev) =>
+            prev ? { ...prev, connected: false } : null
+          );
+        });
+      }
+    },
+    [updateGlobalDeviceSettings]
+  );
+
+  const handleBluetoothDisconnected = useCallback(() => {
+    try {
+      bluetoothRawDeviceRef.current?.gatt?.disconnect?.();
+    } catch {
+      // Ignore disconnect errors
+    }
+    bluetoothRawDeviceRef.current = null;
+    setBluetoothConnection(null);
+    updateGlobalDeviceSettings({
+      bluetoothDeviceName: '',
+      bluetoothDeviceId: '',
+    });
+  }, [updateGlobalDeviceSettings]);
+
+  // Keep screen active globally when enabled, or whenever Elora standby/voice companion is active or speaking
+  useWakeLock(
+    globalDeviceSettings.globalWakeLock ||
+      companionSessionState !== 'idle' ||
+      companionSpeaking ||
+      currentScreen === 'elora'
+  );
 
   const eloraRichContext: EloraRichContextSnapshot = useMemo(() => {
     const recentDiaries = diaries
@@ -1939,6 +2030,7 @@ export default function App() {
 
     try {
       const appContextPayload: EloraAppContextPayload = {
+        userId: user.uid,
         currentScreen,
         isDark,
         userRole: user.role,
@@ -1947,6 +2039,11 @@ export default function App() {
         patientListeningMode: eloraPatientMode,
         notifDaily: user.notifDaily,
         notifCommunity: user.notifCommunity,
+        globalWakeLock: globalDeviceSettings.globalWakeLock,
+        preferredTravelMode: globalDeviceSettings.preferredTravelMode,
+        bluetoothDeviceName: bluetoothConnection?.connected
+          ? bluetoothConnection.name
+          : globalDeviceSettings.bluetoothDeviceName || null,
         todayDate: toLocalIsoDate(new Date()),
         richContext: eloraRichContext,
       };
@@ -2033,6 +2130,7 @@ export default function App() {
   const handleCreateDiary = async (data: {
     title: string;
     content: string;
+    entryType?: DiaryEntryType;
     visibility: 'pribadi' | 'publik';
     mood?: MoodCategoryId;
     imageDataUrl?: string;
@@ -2044,6 +2142,7 @@ export default function App() {
     ) {
       return;
     }
+    const entryType: DiaryEntryType = data.entryType === 'ide' ? 'ide' : 'curhat';
     const dateLabel = new Date().toLocaleDateString('id-ID', {
       day: 'numeric',
       month: 'short',
@@ -2051,7 +2150,7 @@ export default function App() {
     });
     const imageKey: DiaryEntry['imageKey'] =
       data.imageDataUrl ? 'none' : data.visibility === 'publik' ? 'lake' : 'sunset';
-    const allowRandom = data.allowRandomSpotlight !== false;
+    const allowRandom = entryType === 'ide' ? false : data.allowRandomSpotlight !== false;
     const randomStatus = allowRandom ? 'pending' : 'rejected';
 
     let id = `diary-local-${Date.now()}`;
@@ -2062,6 +2161,7 @@ export default function App() {
           authorName: user.displayName,
           title: data.title,
           content: data.content,
+          entryType,
           visibility: data.visibility,
           isFavorite: false,
           mood: data.mood,
@@ -2082,6 +2182,7 @@ export default function App() {
       authorName: user.displayName,
       title: data.title,
       content: data.content,
+      entryType,
       visibility: data.visibility,
       isFavorite: false,
       mood: data.mood,
@@ -2100,6 +2201,7 @@ export default function App() {
     data: {
       title: string;
       content: string;
+      entryType?: DiaryEntryType;
       visibility: 'pribadi' | 'publik';
       mood?: MoodCategoryId;
       imageDataUrl?: string;
@@ -2125,6 +2227,7 @@ export default function App() {
               ...d,
               title: data.title,
               content: data.content,
+              entryType: data.entryType ?? d.entryType,
               visibility: data.visibility,
               mood: data.mood ?? d.mood,
               imageDataUrl: data.imageDataUrl !== undefined ? data.imageDataUrl || undefined : d.imageDataUrl,
@@ -3663,8 +3766,6 @@ export default function App() {
     for (const action of actions) {
       if (action.name === 'navigate_to_screen') {
         const target = action.args.screen;
-        if (target === 'admin' && user.role !== 'admin') continue;
-        if (target === 'vendor' && user.role !== 'admin' && user.staffRole !== 'vendor_petshop') continue;
         handleNavigate(
           target,
           action.args.tantanganTab ? { tantanganTab: action.args.tantanganTab } : undefined
@@ -3724,6 +3825,27 @@ export default function App() {
           setEloraPatientMode(args.patientListeningMode);
           notes.push(args.patientListeningMode ? 'Pendengar Sabar' : 'Jawab Langsung');
         }
+        if (typeof args.globalWakeLock === 'boolean') {
+          updateGlobalDeviceSettings({ globalWakeLock: args.globalWakeLock });
+          notes.push(args.globalWakeLock ? 'Layar Tetap Aktif' : 'Layar Normal');
+        }
+        if (
+          args.preferredTravelMode === 'car' ||
+          args.preferredTravelMode === 'motorcycle' ||
+          args.preferredTravelMode === 'bike' ||
+          args.preferredTravelMode === 'foot'
+        ) {
+          updateGlobalDeviceSettings({ preferredTravelMode: args.preferredTravelMode });
+          notes.push(
+            args.preferredTravelMode === 'motorcycle'
+              ? 'Navigasi Motor'
+              : args.preferredTravelMode === 'bike'
+              ? 'Navigasi Sepeda'
+              : args.preferredTravelMode === 'foot'
+              ? 'Navigasi Jalan Kaki'
+              : 'Navigasi Mobil'
+          );
+        }
         if (
           (typeof args.christmasEnabled === 'boolean' || args.christmasEffectStyle) &&
           user.role === 'admin'
@@ -3754,6 +3876,22 @@ export default function App() {
           isCompleted: false,
         });
         showCompanionNotice(`Jadwal "${action.args.title}" disimpan (${action.args.date})`);
+      } else if (action.name === 'create_diary_entry') {
+        const entryType: DiaryEntryType = action.args.entryType === 'ide' ? 'ide' : 'curhat';
+        const visibility = action.args.visibility === 'publik' ? 'publik' : 'pribadi';
+        void handleCreateDiary({
+          title: action.args.title,
+          content: action.args.content,
+          entryType,
+          visibility,
+          mood: action.args.mood || (entryType === 'ide' ? 'harapan' : 'tenang'),
+          allowRandomSpotlight: entryType === 'curhat' && visibility === 'publik',
+        });
+        showCompanionNotice(
+          entryType === 'ide'
+            ? `Elora mencatat ide ke Jurnal Ide: "${action.args.title}"`
+            : `Elora mencatat curhatanmu ke Diary: "${action.args.title}"`
+        );
       } else if (action.name === 'control_calm_tools') {
         const calmAction = action.args.action;
         if (calmAction === 'play_soundscape') {
@@ -3783,6 +3921,135 @@ export default function App() {
               : 'Membuka alat ketenangan Elora'
           );
         }
+      } else if (action.name === 'trigger_app_feature') {
+        const feature = action.args.feature;
+        const cmdId = Date.now() + Math.floor(Math.random() * 1000);
+        if (feature === 'open_global_settings') {
+          openGlobalSettingsModal('all');
+          showCompanionNotice('Elora membuka Pengaturan Global Perangkat');
+        } else if (feature === 'open_bluetooth_settings') {
+          openGlobalSettingsModal('bluetooth');
+          showCompanionNotice('Elora membuka Pengaturan Bluetooth Perangkat');
+        } else if (feature === 'toggle_wake_lock') {
+          const nextWake =
+            typeof action.args.enable === 'boolean'
+              ? action.args.enable
+              : !globalDeviceSettings.globalWakeLock;
+          updateGlobalDeviceSettings({ globalWakeLock: nextWake });
+          showCompanionNotice(
+            nextWake
+              ? 'Layar tetap aktif (Wake Lock) diaktifkan oleh Elora'
+              : 'Layar tetap aktif global dimatikan'
+          );
+        } else if (
+          feature === 'open_diary_ide' ||
+          feature === 'open_diary_tab' ||
+          feature === 'open_diary_new'
+        ) {
+          if (currentScreen !== 'diary') handleNavigate('diary');
+          setEloraFeatureCommand({ id: cmdId, feature, subTab: action.args.subTab });
+          showCompanionNotice(
+            feature === 'open_diary_ide'
+              ? 'Elora membuka tab Jurnal Ide'
+              : feature === 'open_diary_new'
+              ? 'Elora membuka form catatan Diary & Ide'
+              : 'Elora membuka tab Diary'
+          );
+        } else if (
+          feature === 'open_profile_calendar' ||
+          feature === 'open_profile_music' ||
+          feature === 'open_profile_account' ||
+          feature === 'open_profile_notifications'
+        ) {
+          if (currentScreen !== 'profil') handleNavigate('profil');
+          setEloraFeatureCommand({ id: cmdId, feature, subTab: action.args.subTab });
+          showCompanionNotice(`Elora membuka fitur Profil: ${action.args.label || feature}`);
+        } else if (
+          feature === 'activate_gps' ||
+          feature === 'activate_compass' ||
+          feature === 'open_favorite_composer'
+        ) {
+          if (currentScreen !== 'peta') handleNavigate('peta');
+          setEloraFeatureCommand({ id: cmdId, feature, subTab: action.args.subTab });
+          showCompanionNotice(
+            feature === 'activate_gps'
+              ? 'Elora mengaktifkan GPS pada Peta'
+              : feature === 'activate_compass'
+              ? 'Elora mengaktifkan sensor kompas navigasi'
+              : 'Elora membuka form posting lokasi favorit'
+          );
+        } else if (feature === 'open_admin_map_settings') {
+          if (currentScreen !== 'admin') handleNavigate('admin');
+          setEloraFeatureCommand({ id: cmdId, feature, subTab: action.args.subTab });
+          showCompanionNotice('Elora membuka Pengaturan Peta di Admin');
+        } else if (feature === 'open_beranda_post') {
+          if (currentScreen !== 'beranda') handleNavigate('beranda');
+          setEloraFeatureCommand({ id: cmdId, feature, subTab: action.args.subTab });
+          showCompanionNotice('Elora membuka form posting curhat komunitas');
+        }
+      } else if (action.name === 'map_navigate_or_save') {
+        const args = action.args;
+        if (args.travelMode) {
+          updateGlobalDeviceSettings({ preferredTravelMode: args.travelMode });
+        }
+        if (args.saveForOthers !== false) {
+          const locInput = {
+            authorId: user.uid,
+            authorName: user.displayName,
+            title: args.title,
+            category: args.category || 'Rute Favorit',
+            description: args.description || `Ditambahkan bersama Elora (${args.title}).`,
+            address: args.address,
+            lat: args.lat,
+            lng: args.lng,
+          };
+          const alreadyInState = favoriteLocations.some(
+            (item) =>
+              (args.id && item.id === args.id) ||
+              (Math.abs(item.lat - args.lat) < 0.00015 &&
+                Math.abs(item.lng - args.lng) < 0.00015 &&
+                item.title.toLowerCase() === args.title.toLowerCase())
+          );
+          if (!alreadyInState) {
+            const targetId = args.id || `fav-loc-elora-${Date.now()}`;
+            const newItem: FavoriteLocationPost = {
+              ...locInput,
+              id: targetId,
+              likesCount: 0,
+              isLiked: false,
+              isMine: true,
+              createdAtLabel: 'Baru saja',
+            };
+            setFavoriteLocations((prev) => [newItem, ...prev]);
+            if (auth?.currentUser) {
+              void createFavoriteLocationInFirestore(locInput);
+            }
+            if (!args.id) {
+              void fetch('/api/map/favorites', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(newItem),
+              }).catch(() => {});
+            }
+          }
+        }
+        handleNavigate('peta');
+        setEloraMapCommand({
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          title: args.title,
+          address: args.address,
+          lat: args.lat,
+          lng: args.lng,
+          travelMode: args.travelMode || globalDeviceSettings.preferredTravelMode,
+          startNavigation: Boolean(args.startNavigation),
+        });
+        showCompanionNotice(
+          args.startNavigation
+            ? `Elora memulai navigasi ke ${args.title}`
+            : `Elora menambahkan titik "${args.title}" ke Peta${
+                args.saveForOthers !== false ? ' & menyimpannya untuk pengguna lain' : ''
+              }`
+        );
       }
     }
   };
@@ -3859,10 +4126,15 @@ export default function App() {
       : '';
 
     const todayStr = toLocalIsoDate(new Date());
+    const activeBtName = bluetoothConnection?.connected
+      ? bluetoothConnection.name
+      : globalDeviceSettings.bluetoothDeviceName;
     const query = `/ws/elora-live?voice=${encodeURIComponent(
       eloraVoiceName
     )}&userName=${encodeURIComponent(
       user.displayName
+    )}&userId=${encodeURIComponent(
+      user.uid
     )}&source=home&autoGreet=1&listenMode=${
       eloraPatientMode ? 'patient' : 'normal'
     }&timeSlot=${encodeURIComponent(timeSlot)}&scheduleHint=${encodeURIComponent(
@@ -3871,7 +4143,9 @@ export default function App() {
       isDark ? '1' : '0'
     }&userRole=${encodeURIComponent(user.role)}${
       user.staffRole ? `&staffRole=${encodeURIComponent(user.staffRole)}` : ''
-    }&todayDate=${encodeURIComponent(todayStr)}`;
+    }&globalWakeLock=${globalDeviceSettings.globalWakeLock ? '1' : '0'}&travelMode=${encodeURIComponent(
+      globalDeviceSettings.preferredTravelMode
+    )}${activeBtName ? `&btName=${encodeURIComponent(activeBtName)}` : ''}&todayDate=${encodeURIComponent(todayStr)}`;
 
     try {
       const ws = new WebSocket(buildWsUrl(query));
@@ -4708,6 +4982,8 @@ export default function App() {
             onMarkNotificationsRead={() =>
               setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
             }
+            onOpenGlobalSettings={openGlobalSettingsModal}
+            eloraFeatureCommand={eloraFeatureCommand}
           />
         )}
 
@@ -4729,6 +5005,13 @@ export default function App() {
             onAppendVoiceTurn={handleAppendEloraVoiceTurn}
             onNavigate={handleNavigate}
             onMarkScheduleComplete={(scheduleId) => handleToggleScheduleComplete(scheduleId, true)}
+            globalWakeLock={globalDeviceSettings.globalWakeLock}
+            preferredTravelMode={globalDeviceSettings.preferredTravelMode}
+            bluetoothDeviceName={
+              bluetoothConnection?.connected
+                ? bluetoothConnection.name
+                : globalDeviceSettings.bluetoothDeviceName || null
+            }
             isSending={eloraSending}
             errorMsg={eloraError}
           />
@@ -4737,6 +5020,7 @@ export default function App() {
         {currentScreen === 'diary' && (
           <DiaryScreen
             userUid={user.uid}
+            userName={user.displayName}
             diaries={diaries}
             spotlightOffer={spotlightOffer}
             spotlightFeedback={spotlightFeedback}
@@ -4749,6 +5033,7 @@ export default function App() {
             onRejectSpotlight={handleRejectSpotlightOffer}
             onRerollSpotlight={() => handleRerollSpotlightOffer('diary')}
             onRespondEntrySpotlight={handleRespondEntrySpotlight}
+            eloraFeatureCommand={eloraFeatureCommand}
           />
         )}
 
@@ -4904,6 +5189,8 @@ export default function App() {
             onChangePassword={handleChangePassword}
             onGoogleSync={handleGoogleLogin}
             onLogout={handleLogout}
+            onOpenGlobalSettings={openGlobalSettingsModal}
+            eloraFeatureCommand={eloraFeatureCommand}
           />
         )}
 
@@ -4914,6 +5201,12 @@ export default function App() {
             isGuestMode={isGuestMapScreen}
             mapSettings={mapSettings}
             favoriteLocations={favoriteLocations}
+            travelMode={globalDeviceSettings.preferredTravelMode}
+            onChangeTravelMode={(mode) => updateGlobalDeviceSettings({ preferredTravelMode: mode })}
+            autoGpsOnMount={globalDeviceSettings.autoGpsOnMap}
+            onOpenGlobalSettings={openGlobalSettingsModal}
+            eloraMapCommand={eloraMapCommand}
+            eloraFeatureCommand={eloraFeatureCommand}
             onBack={() => handleNavigate(isSignedInLocally ? 'beranda' : 'welcome')}
             onOpenAdminMapSettings={
               user.role === 'admin' ? () => handleNavigate('admin') : undefined
@@ -4965,12 +5258,13 @@ export default function App() {
             favoriteLocations={favoriteLocations}
             onSaveMapSettings={handleSaveMapSettings}
             onDeleteFavoriteLocation={handleDeleteFavoriteLocation}
+            eloraFeatureCommand={eloraFeatureCommand}
           />
         )}
         </Suspense>
       </div>
 
-      {!isAuthScreen && !isGuestMapScreen && currentScreen !== 'beranda' && currentScreen !== 'peta' && (
+      {!isAuthScreen && !isGuestMapScreen && currentScreen !== 'beranda' && (
         <EloraFloatingCompanion
           companion={eloraCompanionController}
           onOpenEloraRoom={() => handleNavigate('elora')}
@@ -5046,6 +5340,28 @@ export default function App() {
             onTalkToElora={(rem) => handleAskEloraAboutSchedule(rem.schedule)}
           />
         )}
+
+      <GlobalDeviceSettingsModal
+        open={showGlobalSettingsModal}
+        initialSection={globalSettingsSection}
+        settings={globalDeviceSettings}
+        onUpdateSettings={updateGlobalDeviceSettings}
+        theme={isDark ? 'dark' : 'light'}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        eloraVoiceName={eloraVoiceName}
+        onChangeEloraVoiceName={setEloraVoiceName}
+        eloraPatientListening={eloraPatientMode}
+        onToggleEloraPatientListening={() => setEloraPatientMode((prev) => !prev)}
+        notificationsEnabled={Boolean(user.notifDaily ?? true)}
+        onToggleNotifications={() => {
+          const next = !(user.notifDaily ?? true);
+          void handleUpdateNotificationPrefs(next, next);
+        }}
+        bluetoothConnection={bluetoothConnection}
+        onBluetoothConnected={handleBluetoothConnected}
+        onBluetoothDisconnected={handleBluetoothDisconnected}
+        onClose={() => setShowGlobalSettingsModal(false)}
+      />
     </div>
   );
 }

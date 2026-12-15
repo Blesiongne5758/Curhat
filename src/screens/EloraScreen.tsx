@@ -10,6 +10,7 @@ import {
   SOUNDSCAPE_PRESETS,
   type SoundscapePresetId,
 } from '../lib/soundscapeEngine';
+import { useWakeLock } from '../lib/useWakeLock';
 import type {
   EloraAppAction,
   EloraRichContextSnapshot,
@@ -38,6 +39,9 @@ interface EloraScreenProps {
   onAppendVoiceTurn: (role: 'user' | 'model', text: string) => void;
   onNavigate: (screen: ScreenId) => void;
   onMarkScheduleComplete?: (scheduleId: string) => Promise<void>;
+  globalWakeLock?: boolean;
+  preferredTravelMode?: string;
+  bluetoothDeviceName?: string | null;
   isSending: boolean;
   errorMsg: string | null;
 }
@@ -90,9 +94,13 @@ export function EloraScreen({
   onAppendVoiceTurn,
   onNavigate,
   onMarkScheduleComplete,
+  globalWakeLock,
+  preferredTravelMode,
+  bluetoothDeviceName,
   isSending,
   errorMsg,
 }: EloraScreenProps) {
+  useWakeLock(true);
   const richContextRef = useRef(richContext);
   richContextRef.current = richContext;
   const [mode, setMode] = useState<EloraTabMode>('chat');
@@ -245,11 +253,15 @@ export function EloraScreen({
       sessionKind === 'live'
         ? `/ws/elora-live?voice=${encodeURIComponent(selectedVoice)}&userName=${encodeURIComponent(
             user.displayName
-          )}&mood=${encodeURIComponent(selectedMood)}&listenMode=${
-            patientListeningMode ? 'patient' : 'normal'
-          }&currentScreen=elora&isDark=${isDark ? '1' : '0'}&userRole=${encodeURIComponent(
-            user.role
-          )}${user.staffRole ? `&staffRole=${encodeURIComponent(user.staffRole)}` : ''}`
+          )}&userId=${encodeURIComponent(user.uid)}&mood=${encodeURIComponent(
+            selectedMood
+          )}&listenMode=${patientListeningMode ? 'patient' : 'normal'}&currentScreen=elora&isDark=${
+            isDark ? '1' : '0'
+          }&userRole=${encodeURIComponent(user.role)}${
+            user.staffRole ? `&staffRole=${encodeURIComponent(user.staffRole)}` : ''
+          }&globalWakeLock=${globalWakeLock ? '1' : '0'}${
+            preferredTravelMode ? `&travelMode=${encodeURIComponent(preferredTravelMode)}` : ''
+          }${bluetoothDeviceName ? `&btName=${encodeURIComponent(bluetoothDeviceName)}` : ''}`
         : `/ws/translate-live?targetLang=${encodeURIComponent(targetLang)}&voice=${encodeURIComponent(
             selectedVoice
           )}`;

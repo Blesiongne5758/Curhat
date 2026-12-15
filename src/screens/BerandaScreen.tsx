@@ -8,7 +8,7 @@ import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
 import { isChristmasThemeActive } from '../lib/christmasHelper';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
-import type { EloraCompanionController } from '../types/eloraActions';
+import type { EloraCompanionController, EloraFeatureCommandId } from '../types/eloraActions';
 import type {
   AppNotification,
   ChristmasThemeSettings,
@@ -56,6 +56,12 @@ interface BerandaScreenProps {
     target?: RandomSpotlightTarget
   ) => Promise<void>;
   onMarkNotificationsRead: () => void;
+  onOpenGlobalSettings?: (section?: 'all' | 'bluetooth' | 'gps') => void;
+  eloraFeatureCommand?: {
+    id: number;
+    feature: EloraFeatureCommandId;
+    subTab?: string;
+  } | null;
 }
 
 const FEATURE_TILES: {
@@ -97,6 +103,8 @@ export function BerandaScreen({
   onRerollSpotlight,
   onRespondEntrySpotlight,
   onMarkNotificationsRead,
+  onOpenGlobalSettings,
+  eloraFeatureCommand,
 }: BerandaScreenProps) {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [xmasBannerDismissed, setXmasBannerDismissed] = useState(false);
@@ -124,6 +132,15 @@ export function BerandaScreen({
   const [homeChatInput, setHomeChatInput] = useState('');
   const holdStartRef = useRef<number | null>(null);
   const holdRafRef = useRef<number | null>(null);
+  const lastFeatureCmdIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!eloraFeatureCommand || eloraFeatureCommand.id === lastFeatureCmdIdRef.current) return;
+    lastFeatureCmdIdRef.current = eloraFeatureCommand.id;
+    if (eloraFeatureCommand.feature === 'open_beranda_post') {
+      setShowNewPostModal(true);
+    }
+  }, [eloraFeatureCommand]);
 
   const isChristmasActive = useMemo(
     () => isChristmasThemeActive(christmasSettings),
@@ -299,6 +316,20 @@ export function BerandaScreen({
             </span>
             <span className="whitespace-nowrap">Curhat</span>
           </button>
+
+          {onOpenGlobalSettings && (
+            <button
+              type="button"
+              aria-label="Pengaturan Global & Bluetooth"
+              title="Pengaturan Global, GPS & Bluetooth"
+              onClick={() => onOpenGlobalSettings('all')}
+              className="w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center hover:bg-light-surface-container-low transition-colors duration-state-change"
+            >
+              <span className="material-symbols-outlined text-title-lg text-light-on-surface dark:text-dark-on-surface" aria-hidden="true">
+                tune
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

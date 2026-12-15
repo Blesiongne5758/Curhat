@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getKaraokeImage, LUNEA_IMAGES } from '../data/luneaAssets';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { LuneaBrand } from '../components/LuneaBrand';
@@ -12,6 +12,7 @@ import { ProfileCalendarSection } from '../components/ProfileCalendarSection';
 import { ResilientImage } from '../components/ResilientImage';
 import { formatBirthDateIndo, isBirthdayCelebrationActive } from '../lib/birthdayHelper';
 import { getYouTubeThumbnailUrl, parseYouTubeLink } from '../lib/youtube';
+import type { EloraFeatureCommandId } from '../types/eloraActions';
 import type {
   AvatarId,
   DiaryEntry,
@@ -65,6 +66,12 @@ interface ProfilScreenProps {
   ) => Promise<{ ok: boolean; message: string }>;
   onGoogleSync: () => Promise<void>;
   onLogout: () => Promise<void>;
+  onOpenGlobalSettings?: (section?: 'all' | 'bluetooth' | 'gps') => void;
+  eloraFeatureCommand?: {
+    id: number;
+    feature: EloraFeatureCommandId;
+    subTab?: string;
+  } | null;
 }
 
 type ProfileSheet = 'edit' | 'music' | 'history' | 'account' | 'notifications' | 'faq' | 'about' | null;
@@ -103,8 +110,12 @@ export function ProfilScreen({
   onChangePassword,
   onGoogleSync,
   onLogout,
+  onOpenGlobalSettings,
+  eloraFeatureCommand,
 }: ProfilScreenProps) {
   const [activeSheet, setActiveSheet] = useState<ProfileSheet>(null);
+  const lastFeatureCmdIdRef = useRef<number | null>(null);
+  const calendarSectionRef = useRef<HTMLDivElement | null>(null);
   const [editName, setEditName] = useState(user.displayName);
   const [editBio, setEditBio] = useState(user.bio);
   const [editEmail, setEditEmail] = useState(user.email || '');
@@ -168,6 +179,29 @@ export function ProfilScreen({
     setPwFeedback(null);
     setActiveSheet('account');
   };
+
+  useEffect(() => {
+    if (!eloraFeatureCommand || eloraFeatureCommand.id === lastFeatureCmdIdRef.current) return;
+    lastFeatureCmdIdRef.current = eloraFeatureCommand.id;
+    if (eloraFeatureCommand.feature === 'open_profile_account') {
+      setPodcastAliasInput(user.podcastAlias || '');
+      setKaraokeAliasInput(user.karaokeAlias || '');
+      setPostAliasInput(user.postAlias || '');
+      setAliasFeedback(null);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwFeedback(null);
+      setActiveSheet('account');
+    } else if (eloraFeatureCommand.feature === 'open_profile_music') {
+      setActiveSheet('music');
+    } else if (eloraFeatureCommand.feature === 'open_profile_notifications') {
+      setActiveSheet('notifications');
+    } else if (eloraFeatureCommand.feature === 'open_profile_calendar') {
+      setActiveSheet(null);
+      calendarSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [eloraFeatureCommand, user.karaokeAlias, user.podcastAlias, user.postAlias]);
 
   const handleSaveAliases = async () => {
     setAliasSaving(true);
@@ -279,8 +313,8 @@ export function ProfilScreen({
         </button>
         <button
           type="button"
-          aria-label="Pengaturan"
-          onClick={openAccountSettings}
+          aria-label="Pengaturan Global Perangkat"
+          onClick={() => (onOpenGlobalSettings ? onOpenGlobalSettings('all') : openAccountSettings())}
           className="w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center text-light-primary dark:text-dark-primary"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
@@ -357,15 +391,17 @@ export function ProfilScreen({
         </section>
 
         {/* Kalender Hari Libur Nasional, Hari Besar & Jadwal Pribadi */}
-        <ProfileCalendarSection
-          schedules={schedules}
-          birthDate={user.birthDate}
-          onAddSchedule={onAddSchedule}
-          onToggleScheduleComplete={onToggleScheduleComplete}
-          onToggleScheduleReminder={onToggleScheduleReminder}
-          onDeleteSchedule={onDeleteSchedule}
-          onAskEloraAboutSchedule={onAskEloraAboutSchedule}
-        />
+        <div ref={calendarSectionRef}>
+          <ProfileCalendarSection
+            schedules={schedules}
+            birthDate={user.birthDate}
+            onAddSchedule={onAddSchedule}
+            onToggleScheduleComplete={onToggleScheduleComplete}
+            onToggleScheduleReminder={onToggleScheduleReminder}
+            onDeleteSchedule={onDeleteSchedule}
+            onAskEloraAboutSchedule={onAskEloraAboutSchedule}
+          />
+        </div>
 
         {/* Profile Menu List */}
         <section
@@ -392,6 +428,46 @@ export function ProfilScreen({
               </span>
             </button>
           ))}
+
+          {onOpenGlobalSettings && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenGlobalSettings('all')}
+                className="w-full flex items-center justify-between px-gutter-lg py-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors min-h-[56px]"
+              >
+                <div className="flex items-center gap-gutter-md">
+                  <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                    tune
+                  </span>
+                  <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                    Pengaturan Global, GPS &amp; Layar
+                  </span>
+                </div>
+                <span className="material-symbols-outlined text-title-lg text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">
+                  chevron_right
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenGlobalSettings('bluetooth')}
+                className="w-full flex items-center justify-between px-gutter-lg py-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors min-h-[56px]"
+              >
+                <div className="flex items-center gap-gutter-md">
+                  <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary" aria-hidden="true">
+                    bluetooth
+                  </span>
+                  <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                    Perangkat Bluetooth
+                  </span>
+                </div>
+                <span className="material-symbols-outlined text-title-lg text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">
+                  chevron_right
+                </span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"

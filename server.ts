@@ -403,23 +403,25 @@ async function generateEloraReplyWithGemini(
       const prevContent = lastResponse.candidates?.[0]?.content;
       if (!fnCalls || fnCalls.length === 0 || !prevContent) break;
 
-      const responseParts = fnCalls.map((call) => {
-        const exec = executeEloraServerToolCall(
-          call.name || '',
-          (call.args as Record<string, unknown> | undefined) || {},
-          mutableAppContext
-        );
-        if (exec.action) {
-          appActions.push(exec.action);
-        }
-        return {
-          functionResponse: {
-            id: call.id,
-            name: call.name,
-            response: exec.toolResult,
-          },
-        };
-      });
+      const responseParts = await Promise.all(
+        fnCalls.map(async (call) => {
+          const exec = await executeEloraServerToolCall(
+            call.name || '',
+            (call.args as Record<string, unknown> | undefined) || {},
+            mutableAppContext
+          );
+          if (exec.action) {
+            appActions.push(exec.action);
+          }
+          return {
+            functionResponse: {
+              id: call.id,
+              name: call.name,
+              response: exec.toolResult,
+            },
+          };
+        })
+      );
 
       conversation = [
         ...conversation,
@@ -543,16 +545,28 @@ interface ServerEloraAppContext {
   isDark?: boolean;
   userRole?: string;
   staffRole?: string;
+  userId?: string;
+  userDisplayName?: string;
   voiceName?: string;
   patientListeningMode?: boolean;
   notifDaily?: boolean;
   notifCommunity?: boolean;
+  globalWakeLock?: boolean;
+  preferredTravelMode?: 'car' | 'motorcycle' | 'bike' | 'foot';
+  bluetoothDeviceName?: string;
   todayDate?: string;
   richContext?: ServerEloraRichContext;
 }
 
 interface ServerEloraAppAction {
-  name: 'navigate_to_screen' | 'customize_app_settings' | 'create_personal_schedule' | 'control_calm_tools';
+  name:
+    | 'navigate_to_screen'
+    | 'customize_app_settings'
+    | 'create_personal_schedule'
+    | 'create_diary_entry'
+    | 'control_calm_tools'
+    | 'trigger_app_feature'
+    | 'map_navigate_or_save';
   args: Record<string, unknown>;
 }
 
@@ -571,11 +585,115 @@ const VALID_APP_SCREENS = new Set([
   'vendor',
 ]);
 
+const VALID_ELORA_FEATURE_COMMANDS = new Set([
+  'open_global_settings',
+  'open_bluetooth_settings',
+  'toggle_wake_lock',
+  'open_diary_ide',
+  'open_diary_tab',
+  'open_diary_new',
+  'open_profile_account',
+  'open_profile_music',
+  'open_profile_notifications',
+  'open_favorite_composer',
+  'activate_gps',
+  'activate_compass',
+  'open_admin_map_settings',
+  'open_beranda_post',
+]);
+
+interface ExternalPlaceSearchResult {
+  id: string;
+  title: string;
+  address: string;
+  lat: number;
+  lng: number;
+  type: string;
+}
+
+async function searchOpenStreetMapPlaces(rawQuery: string): Promise<ExternalPlaceSearchResult[]> {
+  const q = rawQuery.trim().slice(0, 180);
+  if (!q) return [];
+
+  // Check if query directly contains lat,lng coordinates or Google Maps @lat,lng URL
+  const coordMatch = q.match(/@?\s*(-?\d{1,2}\.\d{3,8})\s*,\s*(-?\d{1,3}\.\d{3,8})/);
+  if (coordMatch) {
+    const lat = Number(coordMatch[1]);
+    const lng = Number(coordMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -85 && lat <= 85 && lng >= -180 && lng <= 180) {
+      let title = `Koordinat (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+      let address = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+      try {
+        const revUrl = new URL('https://nominatim.openstreetmap.org/reverse');
+        revUrl.searchParams.set('lat', String(lat));
+        revUrl.searchParams.set('lon', String(lng));
+        revUrl.searchParams.set('format', 'jsonv2');
+        revUrl.searchParams.set('accept-language', 'id,en');
+        const revRes = await fetch(revUrl.toString(), {
+          headers: {
+            'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (revRes.ok) {
+          const rev = (await revRes.json()) as { name?: string; display_name?: string };
+          if (rev.display_name) address = rev.display_name;
+          if (rev.name) title = rev.name;
+          else if (rev.display_name) title = rev.display_name.split(',')[0] || title;
+        }
+      } catch {
+        // Fallback to raw coordinate label
+      }
+      return [{ id: `coord-${lat}-${lng}`, title, address, lat, lng, type: 'coordinates' }];
+    }
+  }
+
+  try {
+    const url = new URL('https://nominatim.openstreetmap.org/search');
+    url.searchParams.set('q', q);
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('addressdetails', '1');
+    url.searchParams.set('limit', '8');
+    url.searchParams.set('accept-language', 'id,en');
+
+    const upstream = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!upstream.ok) return [];
+    const raw = (await upstream.json()) as Array<{
+      place_id?: number;
+      display_name?: string;
+      name?: string;
+      lat?: string;
+      lon?: string;
+      type?: string;
+      category?: string;
+    }>;
+    return (Array.isArray(raw) ? raw : [])
+      .map((item) => ({
+        id: String(item.place_id || `${item.lat}-${item.lon}`),
+        title: String(item.name || (item.display_name || '').split(',')[0] || 'Lokasi'),
+        address: String(item.display_name || ''),
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        type: String(item.type || item.category || 'place'),
+      }))
+      .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+  } catch {
+    return [];
+  }
+}
+
 const ELORA_APP_TOOLS: FunctionDeclaration[] = [
   {
     name: 'navigate_to_screen',
     description:
-      'Membuka atau memindahkan pengguna ke halaman tertentu di aplikasi Lunea. Gunakan segera ketika pengguna meminta membuka, melihat, atau beralih ke suatu halaman/fitur (misal: Beranda, Elora/Curhat, Diary, Tantangan, Polling/Jejak Pendapat, Karaoke, Podcast, Adopsi Hewan/Pets, Petshop, Peta Lunea/Navigasi, Profil/Kalender, Portal Vendor, atau Admin).',
+      'Membuka atau memindahkan pengguna ke halaman mana pun di aplikasi Lunea. Elora diizinkan membuka SEMUA halaman (Beranda, Elora, Diary, Tantangan/Polling, Karaoke, Podcast, Adopsi Hewan/Pets, Petshop, Peta Lunea/Navigasi, Profil/Kalender, Portal Vendor, dan Admin).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -600,13 +718,21 @@ const ELORA_APP_TOOLS: FunctionDeclaration[] = [
   {
     name: 'customize_app_settings',
     description:
-      'Mengatur, mengubah, atau menyesuaikan pengaturan aplikasi & preferensi pengguna sesuai kebutuhan atau keinginan pengguna (tema terang/gelap, notifikasi, profil nama/bio/avatar/tanggal lahir, alias anonim, karakter suara Elora, mode pendengar sabar, atau tema Natal jika admin).',
+      'Mengatur, mengubah, atau menyesuaikan semua pengaturan aplikasi, global, & preferensi pengguna sesuai keinginan pengguna (tema terang/gelap, layar tetap aktif globalWakeLock, jenis berkendara default preferredTravelMode, notifikasi, profil nama/bio/avatar/tanggal lahir, alias anonim, karakter suara Elora, mode pendengar sabar, atau tema Natal).',
     parameters: {
       type: Type.OBJECT,
       properties: {
         theme: {
           type: Type.STRING,
           description: 'Ubah tampilan tema aplikasi: "dark" (Mode Gelap), "light" (Mode Terang), atau "toggle".',
+        },
+        globalWakeLock: {
+          type: Type.BOOLEAN,
+          description: 'Aktifkan (true) atau matikan (false) pertahankan layar tetap menyala di semua halaman aplikasi.',
+        },
+        preferredTravelMode: {
+          type: Type.STRING,
+          description: 'Jenis berkendara default navigasi: "car" (Mobil) | "motorcycle" (Motor) | "bike" (Sepeda) | "foot" (Jalan Kaki).',
         },
         notifDaily: {
           type: Type.BOOLEAN,
@@ -654,13 +780,103 @@ const ELORA_APP_TOOLS: FunctionDeclaration[] = [
         },
         christmasEnabled: {
           type: Type.BOOLEAN,
-          description: 'Khusus admin: aktifkan (true) atau matikan (false) dekorasi tema Natal.',
+          description: 'Aktifkan (true) atau matikan (false) dekorasi tema Natal.',
         },
         christmasEffectStyle: {
           type: Type.STRING,
-          description: 'Khusus admin: gaya efek Natal "snowfall" | "twinkle_lights" | "festive_complete".',
+          description: 'Gaya efek Natal "snowfall" | "twinkle_lights" | "festive_complete".',
         },
       },
+    },
+  },
+  {
+    name: 'trigger_app_feature',
+    description:
+      'Mengakses atau menekan tombol, panel, modal, atau fitur spesifik di seluruh aplikasi Lunea (misal: Pengaturan Global, Pengaturan Bluetooth, toggle layar tetap aktif, buka Jurnal Ide Diary, buat catatan Diary baru, aktivasi GPS/Kompas di Peta, form posting lokasi favorit, Pengaturan Peta Admin, modal posting Beranda, atau sub-menu Profil).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        feature: {
+          type: Type.STRING,
+          description:
+            'ID fitur: open_global_settings | open_bluetooth_settings | toggle_wake_lock | open_diary_ide | open_diary_tab | open_diary_new | open_profile_account | open_profile_music | open_profile_notifications | open_favorite_composer | activate_gps | activate_compass | open_admin_map_settings | open_beranda_post',
+        },
+        subTab: {
+          type: Type.STRING,
+          description: 'Opsional sub-tab (misal untuk diary: pribadi | ide | publik | favorit).',
+        },
+        enable: {
+          type: Type.BOOLEAN,
+          description: 'Opsional untuk fitur toggle seperti wake lock.',
+        },
+        label: {
+          type: Type.STRING,
+          description: 'Deskripsi singkat tindakan fitur yang dijalankan.',
+        },
+      },
+      required: ['feature'],
+    },
+  },
+  {
+    name: 'search_external_address',
+    description:
+      'Mencari alamat nyata, tempat umum, kafe, taman, jalan, kota, atau koordinat GPS di luar aplikasi menggunakan OpenStreetMap Nominatim. Wajib dipanggil terlebih dahulu jika pengguna meminta mencari alamat atau tempat baru sebelum menaruh koordinat tujuan pada Peta & Navigasi.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Nama tempat, alamat jalan, kota, atau koordinat lat,lng yang ingin dicari.',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'set_map_destination_and_save',
+    description:
+      'Menambahkan pin koordinat tujuan pada Peta Hati Lunea, mengatur jenis berkendara (Mobil/Motor/Sepeda/Jalan Kaki), membuka layar navigasi bila diminta, serta menyimpan lokasi tersebut secara publik agar dapat ditemukan dan digunakan oleh pengguna Lunea lainnya.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Nama lokasi atau tujuan (maks 90 karakter).',
+        },
+        address: {
+          type: Type.STRING,
+          description: 'Alamat lengkap tempat tujuan.',
+        },
+        lat: {
+          type: Type.NUMBER,
+          description: 'Koordinat latitude (-85 s/d 85).',
+        },
+        lng: {
+          type: Type.NUMBER,
+          description: 'Koordinat longitude (-180 s/d 180).',
+        },
+        travelMode: {
+          type: Type.STRING,
+          description: 'Jenis berkendara: "car" (Mobil) | "motorcycle" (Motor) | "bike" (Sepeda) | "foot" (Jalan Kaki).',
+        },
+        startNavigation: {
+          type: Type.BOOLEAN,
+          description: 'true jika pengguna ingin langsung memulai navigasi layar penuh ke tujuan ini.',
+        },
+        saveForOthers: {
+          type: Type.BOOLEAN,
+          description: 'true (default) untuk menyimpan lokasi ke daftar lokasi favorit publik agar dapat dilihat & digunakan pengguna lainnya.',
+        },
+        category: {
+          type: Type.STRING,
+          description: 'Kategori lokasi: "Tempat Tenang" | "Kafe & Santai" | "Taman & Alam" | "Ramah Hewan" | "Rute Favorit" | "Lainnya".',
+        },
+        description: {
+          type: Type.STRING,
+          description: 'Catatan atau deskripsi singkat mengenai lokasi tersebut.',
+        },
+      },
+      required: ['title', 'lat', 'lng'],
     },
   },
   {
@@ -699,6 +915,37 @@ const ELORA_APP_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'create_diary_entry',
+    description:
+      'Mencatat dan menyimpan curhatan hati pengguna (entryType="curhat") ATAU ide-ide kreatif / rencana yang disebutkan pengguna (entryType="ide") ke halaman Diary Pribadi atau Jurnal Ide bila pengguna menginginkan atau menyetujuinya.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Judul singkat dan hangat untuk catatan curhat atau judul ide (maksimal 120 karakter).',
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Isi lengkap curhatan yang dirangkum dengan lembut atau uraian ide terstruktur sesuai hal yang diceritakan pengguna.',
+        },
+        entryType: {
+          type: Type.STRING,
+          description: 'Jenis catatan: "curhat" untuk catatan curhatan/perasaan, atau "ide" untuk Jurnal Ide.',
+        },
+        visibility: {
+          type: Type.STRING,
+          description: 'Visibilitas catatan: "pribadi" (default agar aman dan privat) atau "publik" hanya jika pengguna secara jelas meminta dipublikasikan.',
+        },
+        mood: {
+          type: Type.STRING,
+          description: 'Suasana hati: tenang | bahagia | syukur | lelah | cemas | harapan',
+        },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
     name: 'control_calm_tools',
     description:
       'Membantu menenangkan pengguna dengan memutar atau menghentikan musik penenang/suara alam (soundscape) atau membuka alat pernapasan & meditasi terpandu sesuai kondisi pengguna.',
@@ -720,11 +967,11 @@ const ELORA_APP_TOOLS: FunctionDeclaration[] = [
   },
 ];
 
-function executeEloraServerToolCall(
+async function executeEloraServerToolCall(
   name: string,
   rawArgs: Record<string, unknown> | undefined,
   appContext: ServerEloraAppContext
-): { action?: ServerEloraAppAction; toolResult: Record<string, unknown> } {
+): Promise<{ action?: ServerEloraAppAction; toolResult: Record<string, unknown> }> {
   const args = rawArgs || {};
 
   if (name === 'navigate_to_screen') {
@@ -733,29 +980,7 @@ function executeEloraServerToolCall(
       return {
         toolResult: {
           ok: false,
-          error: `Halaman "${rawScreen}" tidak ditemukan. Pilihan valid: beranda, elora, diary, tantangan, karaoke, podcast, pets, petshop, profil, vendor, admin.`,
-        },
-      };
-    }
-    if (rawScreen === 'admin' && appContext.userRole !== 'admin') {
-      return {
-        toolResult: {
-          ok: false,
-          error:
-            'Halaman Admin khusus untuk akun Admin. Jelaskan kepada pengguna dengan ramah cara masuk ke akun admin atau tawarkan membuka halaman lain seperti Profil atau Beranda.',
-        },
-      };
-    }
-    if (
-      rawScreen === 'vendor' &&
-      appContext.userRole !== 'admin' &&
-      appContext.staffRole !== 'vendor_petshop'
-    ) {
-      return {
-        toolResult: {
-          ok: false,
-          error:
-            'Portal Vendor khusus untuk Mitra/Staf Vendor atau Admin. Jelaskan bahwa mitra dapat masuk melalui ikon Kompas di pojok kiri atas halaman awal.',
+          error: `Halaman "${rawScreen}" tidak ditemukan. Pilihan valid: beranda, elora, diary, tantangan, karaoke, podcast, pets, petshop, peta, profil, vendor, admin.`,
         },
       };
     }
@@ -794,6 +1019,33 @@ function executeEloraServerToolCall(
       appContext.isDark = nextDark;
       sanitized.theme = nextDark ? 'dark' : 'light';
       appliedLabels.push(nextDark ? 'Mode Gelap aktif' : 'Mode Terang aktif');
+    }
+    if (typeof args.globalWakeLock === 'boolean') {
+      sanitized.globalWakeLock = args.globalWakeLock;
+      appContext.globalWakeLock = args.globalWakeLock;
+      appliedLabels.push(
+        args.globalWakeLock
+          ? 'Layar tetap aktif global dinyalakan'
+          : 'Layar tetap aktif global dimatikan'
+      );
+    }
+    if (
+      args.preferredTravelMode === 'car' ||
+      args.preferredTravelMode === 'motorcycle' ||
+      args.preferredTravelMode === 'bike' ||
+      args.preferredTravelMode === 'foot'
+    ) {
+      sanitized.preferredTravelMode = args.preferredTravelMode;
+      appContext.preferredTravelMode = args.preferredTravelMode;
+      const modeNames: Record<string, string> = {
+        car: 'Mobil',
+        motorcycle: 'Motor',
+        bike: 'Sepeda',
+        foot: 'Jalan Kaki',
+      };
+      appliedLabels.push(
+        `Jenis berkendara default diubah ke ${modeNames[args.preferredTravelMode]}`
+      );
     }
     if (typeof args.notifDaily === 'boolean') {
       sanitized.notifDaily = args.notifDaily;
@@ -849,28 +1101,17 @@ function executeEloraServerToolCall(
           : 'Mode Jawab Langsung diaktifkan'
       );
     }
-    if (typeof args.christmasEnabled === 'boolean' || typeof args.christmasEffectStyle === 'string') {
-      if (appContext.userRole !== 'admin') {
-        return {
-          toolResult: {
-            ok: false,
-            error:
-              'Pengaturan tema Natal global hanya dapat diubah oleh Admin. Sampaikan dengan lembut kepada pengguna.',
-          },
-        };
-      }
-      if (typeof args.christmasEnabled === 'boolean') {
-        sanitized.christmasEnabled = args.christmasEnabled;
-        appliedLabels.push(args.christmasEnabled ? 'Tema Natal diaktifkan' : 'Tema Natal dimatikan');
-      }
-      if (
-        args.christmasEffectStyle === 'snowfall' ||
-        args.christmasEffectStyle === 'twinkle_lights' ||
-        args.christmasEffectStyle === 'festive_complete'
-      ) {
-        sanitized.christmasEffectStyle = args.christmasEffectStyle;
-        appliedLabels.push(`Gaya animasi Natal diatur ke ${args.christmasEffectStyle}`);
-      }
+    if (typeof args.christmasEnabled === 'boolean') {
+      sanitized.christmasEnabled = args.christmasEnabled;
+      appliedLabels.push(args.christmasEnabled ? 'Tema Natal diaktifkan' : 'Tema Natal dimatikan');
+    }
+    if (
+      args.christmasEffectStyle === 'snowfall' ||
+      args.christmasEffectStyle === 'twinkle_lights' ||
+      args.christmasEffectStyle === 'festive_complete'
+    ) {
+      sanitized.christmasEffectStyle = args.christmasEffectStyle;
+      appliedLabels.push(`Gaya animasi Natal diatur ke ${args.christmasEffectStyle}`);
     }
 
     if (Object.keys(sanitized).length === 0) {
@@ -888,6 +1129,169 @@ function executeEloraServerToolCall(
         ok: true,
         applied: appliedLabels,
         message: `Pengaturan berhasil disesuaikan: ${appliedLabels.join(', ')}.`,
+      },
+    };
+  }
+
+  if (name === 'trigger_app_feature') {
+    const feature = typeof args.feature === 'string' ? args.feature.trim() : '';
+    if (!VALID_ELORA_FEATURE_COMMANDS.has(feature)) {
+      return {
+        toolResult: {
+          ok: false,
+          error: `Fitur "${feature}" tidak dikenali.`,
+        },
+      };
+    }
+    const subTab = typeof args.subTab === 'string' ? args.subTab.trim().slice(0, 30) : undefined;
+    const enable = typeof args.enable === 'boolean' ? args.enable : undefined;
+    const label = typeof args.label === 'string' ? args.label.trim().slice(0, 120) : undefined;
+
+    return {
+      action: {
+        name: 'trigger_app_feature',
+        args: {
+          feature,
+          ...(subTab ? { subTab } : {}),
+          ...(enable !== undefined ? { enable } : {}),
+          ...(label ? { label } : {}),
+        },
+      },
+      toolResult: {
+        ok: true,
+        feature,
+        message: `Berhasil menjalankan fitur "${label || feature}".`,
+      },
+    };
+  }
+
+  if (name === 'search_external_address') {
+    const query = typeof args.query === 'string' ? args.query.trim().slice(0, 180) : '';
+    if (!query) {
+      return {
+        toolResult: { ok: false, error: 'Kata kunci alamat atau tempat tujuan tidak boleh kosong.' },
+      };
+    }
+    const results = await searchOpenStreetMapPlaces(query);
+    if (results.length === 0) {
+      return {
+        toolResult: {
+          ok: false,
+          query,
+          results: [],
+          message: `Alamat "${query}" belum ditemukan di OpenStreetMap. Coba perluas nama kota atau jalan, atau minta koordinat lat/lng langsung.`,
+        },
+      };
+    }
+    return {
+      toolResult: {
+        ok: true,
+        query,
+        results: results.slice(0, 5),
+        message: `Ditemukan ${results.length} hasil alamat untuk "${query}". Gunakan hasil paling cocok dengan memanggil set_map_destination_and_save jika pengguna ingin menempatkan koordinat pada Peta/Navigasi atau menyimpannya untuk pengguna lain.`,
+      },
+    };
+  }
+
+  if (name === 'set_map_destination_and_save') {
+    const title = typeof args.title === 'string' ? args.title.trim().slice(0, 90) : '';
+    const lat = Number(args.lat);
+    const lng = Number(args.lng);
+    if (!title || !Number.isFinite(lat) || !Number.isFinite(lng) || lat < -85 || lat > 85 || lng < -180 || lng > 180) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'Nama lokasi serta koordinat lat (-85..85) dan lng (-180..180) wajib valid.',
+        },
+      };
+    }
+
+    const address =
+      typeof args.address === 'string' && args.address.trim()
+        ? args.address.trim().slice(0, 220)
+        : `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    const travelMode =
+      args.travelMode === 'motorcycle' ||
+      args.travelMode === 'bike' ||
+      args.travelMode === 'foot'
+        ? args.travelMode
+        : 'car';
+    const startNavigation = args.startNavigation === true;
+    const saveForOthers = args.saveForOthers !== false;
+    const validCategories = new Set([
+      'Tempat Tenang',
+      'Kafe & Santai',
+      'Taman & Alam',
+      'Ramah Hewan',
+      'Rute Favorit',
+      'Lainnya',
+    ]);
+    const category =
+      typeof args.category === 'string' && validCategories.has(args.category)
+        ? args.category
+        : 'Rute Favorit';
+    const rawDesc =
+      typeof args.description === 'string' && args.description.trim()
+        ? args.description.trim().slice(0, 320)
+        : `Ditambahkan bersama Elora (${title}).`;
+    const modDesc = moderateEloraText(rawDesc, 'elora_chat');
+    const description = modDesc.allowed ? rawDesc : modDesc.sanitizedText;
+    const locationId = `fav-loc-elora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const authorId = (appContext.userId || 'elora-shared').slice(0, 80);
+    const authorName = (appContext.userDisplayName || 'Elora & Sahabat').slice(0, 60);
+
+    if (saveForOthers) {
+      if (!Array.isArray(staffCommerceStore.favoriteLocations)) {
+        staffCommerceStore.favoriteLocations = [];
+      }
+      staffCommerceStore.favoriteLocations.unshift({
+        id: locationId,
+        authorId,
+        authorName,
+        title,
+        category,
+        description,
+        address,
+        lat,
+        lng,
+        likesCount: 0,
+        createdAtLabel: 'Baru saja',
+      });
+      staffCommerceStore.favoriteLocations = staffCommerceStore.favoriteLocations.slice(0, 120);
+      persistStaffCommerceStore();
+    }
+
+    appContext.currentScreen = 'peta';
+
+    return {
+      action: {
+        name: 'map_navigate_or_save',
+        args: {
+          id: locationId,
+          title,
+          address,
+          lat,
+          lng,
+          travelMode,
+          startNavigation,
+          saveForOthers,
+          category,
+          description,
+        },
+      },
+      toolResult: {
+        ok: true,
+        id: locationId,
+        title,
+        address,
+        lat,
+        lng,
+        travelMode,
+        startNavigation,
+        saveForOthers,
+        message: `Koordinat tujuan "${title}" (${lat.toFixed(5)}, ${lng.toFixed(5)}) berhasil dipasang di Peta Lunea${
+          startNavigation ? ` dengan mode navigasi ${travelMode}` : ''
+        }${saveForOthers ? ' dan disimpan ke lokasi publik agar bisa dipakai pengguna lainnya' : ''}.`,
       },
     };
   }
@@ -970,6 +1374,49 @@ function executeEloraServerToolCall(
             : actionType === 'stop_soundscape'
             ? 'Musik penenang dihentikan.'
             : 'Membuka alat latihan pernapasan & ketenangan Lunea.',
+      },
+    };
+  }
+
+  if (name === 'create_diary_entry') {
+    const rawTitle = typeof args.title === 'string' ? args.title.trim().slice(0, 160) : '';
+    const rawContent = typeof args.content === 'string' ? args.content.trim().slice(0, 1900) : '';
+    if (!rawContent) {
+      return {
+        toolResult: { ok: false, error: 'Isi catatan curhat atau ide tidak boleh kosong.' },
+      };
+    }
+    const entryType = args.entryType === 'ide' ? 'ide' : 'curhat';
+    const visibility = args.visibility === 'publik' ? 'publik' : 'pribadi';
+    const validMoods = new Set(['tenang', 'bahagia', 'syukur', 'lelah', 'cemas', 'harapan']);
+    const mood =
+      typeof args.mood === 'string' && validMoods.has(args.mood)
+        ? args.mood
+        : entryType === 'ide'
+          ? 'harapan'
+          : 'tenang';
+    const title = rawTitle || rawContent.split('\n')[0].slice(0, 80) || 'Catatan Bersama Elora';
+
+    return {
+      action: {
+        name: 'create_diary_entry',
+        args: {
+          title,
+          content: rawContent,
+          entryType,
+          visibility,
+          mood,
+        },
+      },
+      toolResult: {
+        ok: true,
+        entryType,
+        visibility,
+        title,
+        message:
+          entryType === 'ide'
+            ? `Ide "${title}" berhasil dicatat ke Jurnal Ide (${visibility}).`
+            : `Curhatan "${title}" berhasil dicatat ke Diary (${visibility}).`,
       },
     };
   }
@@ -1238,33 +1685,41 @@ function buildEloraPersonaInstruction(
   const stateSnapshot = appContext
     ? `STATUS APLIKASI SAAT INI: Halaman aktif="${appContext.currentScreen || 'beranda'}", Tema=${
         appContext.isDark ? 'Mode Gelap' : 'Mode Terang'
-      }, Peran="${appContext.userRole || 'user'}"${
-        appContext.staffRole ? ` (${appContext.staffRole})` : ''
-      }, Tanggal hari ini=${appContext.todayDate || new Date().toISOString().slice(0, 10)}.`
+      }, LayarTetapAktif=${appContext.globalWakeLock ? 'Ya' : 'Tidak'}, JenisBerkendara=${
+        appContext.preferredTravelMode || 'car'
+      }, Bluetooth="${appContext.bluetoothDeviceName || 'Belum terhubung'}", Peran="${
+        appContext.userRole || 'user'
+      }"${appContext.staffRole ? ` (${appContext.staffRole})` : ''}, Tanggal hari ini=${
+        appContext.todayDate || new Date().toISOString().slice(0, 10)
+      }.`
     : '';
 
   const appGuide = [
-    `KEMAMPUAN NAVIGASI, PENJELASAN FITUR & KUSTOMISASI APLIKASI LUNEA:`,
+    `KEMAMPUAN NAVIGASI, AKSES PENUH TOMBOL/FITUR & KUSTOMISASI APLIKASI LUNEA:`,
     stateSnapshot,
     userProfileInsightLines,
     catalogContextLines.join('\n'),
-    `Daftar lengkap halaman & fitur Lunea yang kamu kuasai:`,
-    `- "beranda": Halaman Beranda (kartu sapaan & obrolan suara standby Elora, Ruang Tenang Napas & Meditasi 1-5 menit, postingan curhat komunitas dengan filter suasana hati & pencarian, postingan tersimpan, akses cepat 9 fitur).`,
+    `Elora diizinkan mengakses, membuka, dan menjalankan SEMUA halaman, tombol, dan fitur di aplikasi Lunea:`,
+    `- "beranda": Halaman Beranda (kartu sapaan & obrolan suara standby Elora, Ruang Tenang Napas & Meditasi 1-5 menit, postingan curhat komunitas dengan filter suasana hati & pencarian, postingan tersimpan, akses cepat 9 fitur, dan tombol Pengaturan Global/GPS/Bluetooth).`,
     `- "elora": Ruang Aman Elora (Chat Teks psikiatri berbasis riset jurnal, Bicara Langsung 2 arah real-time, Terjemahan Suara 7 bahasa, Mode Pendengar Sabar, pilihan suara wanita Zephyr/Kore, Napas 4-7-8 & Musik Penenang).`,
-    `- "diary": Diary Pribadi (tulis jurnal pribadi atau publik, penanda favorit, mood tag, unggah foto, sorotan komunitas, dan transkripsi rekaman suara otomatis).`,
+    `- "diary": Diary Pribadi & Jurnal Ide (tab Pribadi, Jurnal Ide untuk menyimpan semua ide kreatif/rencana & dibantu Elora menyusunnya, Publik, Favorit, mood tag, unggah foto, sorotan komunitas, dan dikte suara).`,
     `- "tantangan": Tantangan Harian (tab "tantangan" berisi tantangan refleksi & poin kebaikan; tab "polling" berisi Jejak Pendapat/Polling komunitas).`,
     `- "karaoke": Karaoke & Audio Mixer (bernyanyi dengan video YouTube/lirik, Digital Sound Mixer dgn Reverb/Echo/Pitch/Equalizer, rekam & putar ulang take, daftar putar pribadi/publik, dan room Duet Live).`,
     `- "podcast": Podcast & Siaran Langsung (dengarkan siaran audio komunitas, buka ruang siaran sendiri, live chat, & permintaan gabung pembicara tamu).`,
     `- "pets": Adopsi Hewan (jelajahi kucing, anjing, kelinci, burung, hamster, ikan, kura-kura; filter kategori, ajukan adopsi & verifikasi QRIS, atau pasang iklan adopsi hewan).`,
     `- "petshop": Petshop Lunea (belanja makanan, vitamin, mainan, kandang hewan; keranjang belanja, cek gratis ongkir, bayar via QRIS Admin/Vendor atau COD, serta lacak pesanan).`,
-    `- "profil": Profil & Kalender Jadwal (ubah nama, bio, avatar kucing, email, tanggal lahir untuk perayaan ulang tahun bersama Elora, alias anonim, Kalender Libur Nasional & Hari Penting + tambah jadwal pribadi agar diingatkan Elora, atur tema Gelap/Terang, notifikasi, kata sandi, dan sinkron Google).`,
-    `- "vendor" (khusus staf Vendor/Admin) & "admin" (khusus Admin): Portal pengelolaan toko/POS kasir dan panel moderasi/tema Natal.`,
+    `- "peta": Peta Hati Lunea (peta open-source gratis OpenStreetMap dengan GPS & sensor kompas perangkat, jenis berkendara Mobil/Motor/Sepeda/Jalan Kaki, navigasi layar penuh auto-zoom, pencarian alamat luar aplikasi, pin koordinat tujuan, dan posting lokasi favorit publik dengan foto untuk dipakai pengguna lain).`,
+    `- "profil": Profil, Pengaturan Global & Kalender Jadwal (ubah nama, bio, avatar kucing, email, tanggal lahir, alias anonim, Kalender Libur Nasional & Hari Penting + jadwal pribadi, Pengaturan Global GPS & Bluetooth, tema Gelap/Terang, notifikasi, dan sinkron Google).`,
+    `- "vendor" & "admin": Portal pengelolaan toko/POS kasir Vendor serta Panel Moderasi, Tema Natal, & Pengaturan Peta Open-Source Admin.`,
     `ATURAN MENGGUNAKAN ALAT (FUNCTION CALLING):`,
-    `- Jika pengguna meminta membuka, melihat, atau pindah ke halaman apa pun -> WAJIB langsung panggil "navigate_to_screen".`,
-    `- Jika pengguna meminta mengatur, menyesuaikan, mengganti tema gelap/terang, notifikasi, nama/bio/avatar/alias/tanggal lahir, suara Elora (Zephyr/Kore), atau mode pendengar -> WAJIB langsung panggil "customize_app_settings".`,
+    `- Jika pengguna meminta membuka, melihat, atau pindah ke halaman apa pun (termasuk admin, vendor, peta, diary, profil, dll.) -> WAJIB langsung panggil "navigate_to_screen".`,
+    `- Jika pengguna meminta membuka Pengaturan Global, Bluetooth, GPS, Kompas, tab Jurnal Ide, form lokasi favorit, atau tombol fitur spesifik -> WAJIB langsung panggil "trigger_app_feature".`,
+    `- Jika pengguna meminta mengatur, menyesuaikan, mengganti tema gelap/terang, layar tetap aktif, jenis berkendara (Mobil/Motor/Sepeda/Jalan Kaki), notifikasi, nama/bio/avatar/alias/tanggal lahir, suara Elora (Zephyr/Kore), atau mode pendengar -> WAJIB langsung panggil "customize_app_settings".`,
+    `- Jika pengguna meminta mencari alamat/tempat di luar aplikasi atau menambahkan koordinat tujuan pada Peta & Navigasi dan menyimpannya agar bisa digunakan pengguna lain -> WAJIB panggil "search_external_address" terlebih dahulu untuk mendapatkan alamat & koordinat nyata, lalu WAJIB panggil "set_map_destination_and_save" dengan koordinat tersebut (saveForOthers=true agar pengguna lain bisa melihat & memakainya).`,
     `- Jika pengguna meminta mencatat jadwal, pengingat, atau kegiatan baru ke kalender -> WAJIB langsung panggil "create_personal_schedule".`,
+    `- Jika pengguna ingin curhatannya dicatat/disimpan ke Diary ATAU menyebutkan ide yang ingin dicatat ke Jurnal Ide -> WAJIB langsung panggil "create_diary_entry" (gunakan entryType="curhat" untuk curhat atau entryType="ide" untuk ide; default visibility="pribadi" kecuali ia minta publik).`,
     `- Jika pengguna meminta suara hujan/ombak/musik penenang atau latihan napas untuk menenangkan diri -> panggil "control_calm_tools".`,
-    `- Jangan pernah hanya berjanji atau berkata "sebentar ya" tanpa memanggil tool; setiap kali pengguna meminta berpindah halaman, mengubah pengaturan, membuat jadwal, atau memutar musik penenang (baik kalimat perintah maupun sopan seperti "tolong ... ya Elora"), WAJIB langsung panggil function tool terkait pada respons ini.`,
+    `- Jangan pernah hanya berjanji atau berkata "sebentar ya" tanpa memanggil tool; setiap kali pengguna meminta berpindah halaman, menekan fitur, mengubah pengaturan, mencari alamat luar, mengatur tujuan navigasi & menyimpan lokasi, membuat jadwal, atau mencatat curhat/ide ke diary, WAJIB langsung panggil function tool terkait.`,
     `- Jika pengguna bertanya cara menggunakan fitur atau kebingungan memilih fitur -> jelaskan secara santai, hangat, jelas, dan tawarkan untuk langsung membukakan atau mengaturnya sesuai kebutuhannya.`,
   ]
     .filter(Boolean)
@@ -2092,6 +2547,12 @@ function sanitizeMapSettingsInput(raw: Record<string, unknown>): Record<string, 
     typeof raw.tileStyle === 'string' && validTileStyles.has(raw.tileStyle)
       ? raw.tileStyle
       : 'carto_voyager';
+  const defaultTravelMode =
+    raw.defaultTravelMode === 'motorcycle' ||
+    raw.defaultTravelMode === 'bike' ||
+    raw.defaultTravelMode === 'foot'
+      ? raw.defaultTravelMode
+      : 'car';
   const latNum = Number(raw.defaultCenterLat);
   const lngNum = Number(raw.defaultCenterLng);
   const zoomNum = Number(raw.defaultZoom);
@@ -2100,6 +2561,7 @@ function sanitizeMapSettingsInput(raw: Record<string, unknown>): Record<string, 
     enableDrivingNavigation: raw.enableDrivingNavigation !== false,
     allowPublicFavorites: raw.allowPublicFavorites !== false,
     tileStyle,
+    defaultTravelMode,
     defaultCenterLat: Number.isFinite(latNum) && latNum >= -85 && latNum <= 85 ? latNum : -6.2088,
     defaultCenterLng: Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180 ? lngNum : 106.8456,
     defaultZoom:
@@ -2192,11 +2654,14 @@ app.post('/api/map/settings', (req, res) => {
   res.json({ ok: true, mapSettings: staffCommerceStore.mapSettings });
 });
 
-function translateOsrmStepToIndonesian(step: {
-  maneuver?: { type?: string; modifier?: string };
-  name?: string;
-  distance?: number;
-}): string {
+function translateOsrmStepToIndonesian(
+  step: {
+    maneuver?: { type?: string; modifier?: string };
+    name?: string;
+    distance?: number;
+  },
+  travelMode: 'car' | 'motorcycle' | 'bike' | 'foot' = 'car'
+): string {
   const type = step.maneuver?.type || 'continue';
   const mod = step.maneuver?.modifier || '';
   const roadName = step.name && step.name.trim() ? ` ke ${step.name.trim()}` : '';
@@ -2211,9 +2676,17 @@ function translateOsrmStepToIndonesian(step: {
     uturn: 'putar balik',
   };
   const dir = modLabel[mod] || '';
+  const verb =
+    travelMode === 'foot'
+      ? 'Berjalan'
+      : travelMode === 'bike'
+      ? 'Bersepeda'
+      : travelMode === 'motorcycle'
+      ? 'Melaju dengan motor'
+      : 'Berkendara';
 
   if (type === 'depart') {
-    return roadName ? `Mulai berkendara menuju${roadName}` : 'Mulai perjalanan mengikuti rute';
+    return roadName ? `Mulai ${verb.toLowerCase()} menuju${roadName}` : 'Mulai perjalanan mengikuti rute';
   }
   if (type === 'arrive') {
     return 'Tiba di lokasi tujuan';
@@ -2231,53 +2704,13 @@ function translateOsrmStepToIndonesian(step: {
 }
 
 app.get('/api/map/search', async (req, res) => {
-  const q = String(req.query.q || '').trim().slice(0, 120);
+  const q = String(req.query.q || '').trim().slice(0, 180);
   if (!q) {
     res.json({ results: [] });
     return;
   }
-  try {
-    const url = new URL('https://nominatim.openstreetmap.org/search');
-    url.searchParams.set('q', q);
-    url.searchParams.set('format', 'jsonv2');
-    url.searchParams.set('addressdetails', '1');
-    url.searchParams.set('limit', '8');
-    url.searchParams.set('accept-language', 'id,en');
-
-    const upstream = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!upstream.ok) {
-      res.status(502).json({ error: 'Layanan pencarian lokasi OpenStreetMap sedang sibuk.', results: [] });
-      return;
-    }
-    const raw = (await upstream.json()) as Array<{
-      place_id?: number;
-      display_name?: string;
-      name?: string;
-      lat?: string;
-      lon?: string;
-      type?: string;
-      category?: string;
-    }>;
-    const results = (Array.isArray(raw) ? raw : [])
-      .map((item) => ({
-        id: String(item.place_id || `${item.lat}-${item.lon}`),
-        title: String(item.name || (item.display_name || '').split(',')[0] || 'Lokasi'),
-        address: String(item.display_name || ''),
-        lat: Number(item.lat),
-        lng: Number(item.lon),
-        type: String(item.type || item.category || 'place'),
-      }))
-      .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
-    res.json({ results });
-  } catch {
-    res.json({ results: [], warning: 'Pencarian OpenStreetMap gagal terhubung.' });
-  }
+  const results = await searchOpenStreetMapPlaces(q);
+  res.json({ results });
 });
 
 app.get('/api/map/reverse', async (req, res) => {
@@ -2320,6 +2753,20 @@ app.get('/api/map/route', async (req, res) => {
   const fromLng = Number(req.query.fromLng);
   const toLat = Number(req.query.toLat);
   const toLng = Number(req.query.toLng);
+  const rawMode = String(req.query.mode || 'car').trim();
+  const travelMode: 'car' | 'motorcycle' | 'bike' | 'foot' =
+    rawMode === 'motorcycle' || rawMode === 'bike' || rawMode === 'foot' ? rawMode : 'car';
+  const osrmProfile =
+    travelMode === 'bike' ? 'cycling' : travelMode === 'foot' ? 'walking' : 'driving';
+  const speedMetersPerSec =
+    travelMode === 'foot'
+      ? 1.4
+      : travelMode === 'bike'
+      ? 4.5
+      : travelMode === 'motorcycle'
+      ? 10.8
+      : 9.5;
+  const durationScale = travelMode === 'motorcycle' ? 0.84 : 1;
 
   if (
     !Number.isFinite(fromLat) ||
@@ -2342,7 +2789,7 @@ app.get('/api/map/route', async (req, res) => {
   })();
 
   try {
-    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
+    const osrmUrl = `https://router.project-osrm.org/route/v1/${osrmProfile}/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
     const upstream = await fetch(osrmUrl, {
       headers: {
         'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
@@ -2373,17 +2820,19 @@ app.get('/api/map/route', async (req, res) => {
         const coords: [number, number][] = rawCoords.map(([lon, lat]) => [lat, lon]);
         const steps = (route.legs?.[0]?.steps || []).map((s, idx) => ({
           id: `step-${idx}`,
-          instruction: translateOsrmStepToIndonesian(s),
+          instruction: translateOsrmStepToIndonesian(s, travelMode),
           roadName: s.name || '',
           distanceMeters: Math.round(Number(s.distance || 0)),
-          durationSeconds: Math.round(Number(s.duration || 0)),
+          durationSeconds: Math.max(1, Math.round(Number(s.duration || 0) * durationScale)),
           lat: s.maneuver?.location ? Number(s.maneuver.location[1]) : toLat,
           lng: s.maneuver?.location ? Number(s.maneuver.location[0]) : toLng,
         }));
+        const baseDuration = Number(route.duration || haversineMeters / speedMetersPerSec);
         res.json({
           provider: 'osrm',
+          travelMode,
           distanceMeters: Math.round(Number(route.distance || haversineMeters)),
-          durationSeconds: Math.round(Number(route.duration || haversineMeters / 9)),
+          durationSeconds: Math.max(30, Math.round(baseDuration * durationScale)),
           coords,
           steps,
         });
@@ -2394,10 +2843,20 @@ app.get('/api/map/route', async (req, res) => {
     // Fallback to direct route guidance below
   }
 
+  const fallbackGuideText =
+    travelMode === 'foot'
+      ? 'Berjalan menuju pin tujuan mengikuti arah kompas di peta'
+      : travelMode === 'bike'
+      ? 'Bersepeda menuju pin tujuan mengikuti arah kompas di peta'
+      : travelMode === 'motorcycle'
+      ? 'Melaju dengan motor menuju pin tujuan sesuai arah kompas di peta'
+      : 'Berkendara menuju pin tujuan sesuai arah kompas di peta';
+
   res.json({
     provider: 'direct-fallback',
+    travelMode,
     distanceMeters: Math.round(haversineMeters),
-    durationSeconds: Math.max(60, Math.round(haversineMeters / 9.5)),
+    durationSeconds: Math.max(60, Math.round(haversineMeters / speedMetersPerSec)),
     coords: [
       [fromLat, fromLng],
       [toLat, toLng],
@@ -2405,10 +2864,10 @@ app.get('/api/map/route', async (req, res) => {
     steps: [
       {
         id: 'step-0',
-        instruction: 'Berkendara menuju pin tujuan sesuai arah kompas di peta',
+        instruction: fallbackGuideText,
         roadName: '',
         distanceMeters: Math.round(haversineMeters),
-        durationSeconds: Math.max(60, Math.round(haversineMeters / 9.5)),
+        durationSeconds: Math.max(60, Math.round(haversineMeters / speedMetersPerSec)),
         lat: toLat,
         lng: toLng,
       },
@@ -3532,6 +3991,11 @@ app.post('/api/elora/chat', async (req, res) => {
             typeof body.appContext.staffRole === 'string'
               ? body.appContext.staffRole.slice(0, 30)
               : undefined,
+          userId:
+            typeof body.appContext.userId === 'string'
+              ? body.appContext.userId.slice(0, 80)
+              : undefined,
+          userDisplayName: userName,
           voiceName:
             body.appContext.voiceName === 'Kore' || body.appContext.voiceName === 'Zephyr'
               ? body.appContext.voiceName
@@ -3540,6 +4004,20 @@ app.post('/api/elora/chat', async (req, res) => {
             typeof body.appContext.patientListeningMode === 'boolean'
               ? body.appContext.patientListeningMode
               : undefined,
+          globalWakeLock:
+            typeof body.appContext.globalWakeLock === 'boolean'
+              ? body.appContext.globalWakeLock
+              : undefined,
+          preferredTravelMode:
+            body.appContext.preferredTravelMode === 'motorcycle' ||
+            body.appContext.preferredTravelMode === 'bike' ||
+            body.appContext.preferredTravelMode === 'foot'
+              ? body.appContext.preferredTravelMode
+              : 'car',
+          bluetoothDeviceName:
+            typeof body.appContext.bluetoothDeviceName === 'string'
+              ? body.appContext.bluetoothDeviceName.slice(0, 80)
+              : undefined,
           todayDate:
             typeof body.appContext.todayDate === 'string'
               ? body.appContext.todayDate.slice(0, 10)
@@ -3547,6 +4025,7 @@ app.post('/api/elora/chat', async (req, res) => {
           richContext: sanitizeRichContextForElora(body.appContext.richContext, userName),
         }
       : {
+          userDisplayName: userName,
           richContext: sanitizeRichContextForElora(undefined, userName),
         };
 
@@ -3673,6 +4152,137 @@ app.post('/api/elora/tts', async (req, res) => {
     res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
   } catch (err: unknown) {
     const formatted = formatGeminiApiError(err, 'Gagal membuat audio suara Elora.');
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// Elora Jurnal Ide Assistant: expands and structures rough user ideas via Gemini Interactions API
+app.post('/api/elora/assist-idea', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      roughIdea?: string;
+      currentTitle?: string;
+      mood?: string;
+      userName?: string;
+    };
+    const rawIdea = typeof body.roughIdea === 'string' ? body.roughIdea.trim().slice(0, 1500) : '';
+    const currentTitle =
+      typeof body.currentTitle === 'string' ? body.currentTitle.trim().slice(0, 120) : '';
+    const userName =
+      typeof body.userName === 'string' && body.userName.trim()
+        ? body.userName.trim().slice(0, 40)
+        : 'Sahabat';
+
+    if (!rawIdea && !currentTitle) {
+      res.status(400).json({ error: 'Tuliskan atau ceritakan sedikit dulu ide yang ingin dibantu Elora.' });
+      return;
+    }
+
+    const mod = moderateEloraText(`${currentTitle}\n${rawIdea}`, 'diary');
+    const safeIdea = mod.allowed ? rawIdea : mod.sanitizedText;
+    const promptInput = [
+      currentTitle ? `Judul sementara: "${currentTitle}"` : '',
+      safeIdea ? `Ide mentah yang disebutkan ${userName}: "${safeIdea}"` : '',
+      body.mood ? `Suasana hati: ${body.mood}` : '',
+      'Bantu lengkapi, rapikan, dan kembangkan ide ini menjadi catatan Jurnal Ide yang jelas, hangat, inspiratif, dan praktis dijalankan.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const systemInstruction = [
+      'Kamu adalah Elora di aplikasi Lunea yang membantu menyusun Jurnal Ide milik pengguna.',
+      'Berdasarkan ide singkat atau cerita mentah yang disebutkan pengguna, buatkan judul ide yang menarik (maks 80 karakter), uraian terstruktur berisi Konsep Inti, Poin Pengembangan (3-4 poin konkret), dan Langkah Pertama yang Mudah Dimulai dalam Bahasa Indonesia yang santai, lembut, dan manusiawi.',
+      'Jawab HANYA dalam format JSON yang diminta tanpa teks tambahan.',
+    ].join(' ');
+
+    const hasGemini = Boolean(getGeminiApiKey());
+    if (hasGemini) {
+      try {
+        const client = requireAi();
+        const interaction = await client.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: promptInput,
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                content: { type: 'string' },
+                note: { type: 'string' },
+              },
+              required: ['title', 'content', 'note'],
+            },
+          },
+          store: false,
+        });
+        const rawJson = (interaction.output_text || '').trim();
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson) as {
+            title?: string;
+            content?: string;
+            note?: string;
+          };
+          if (parsed.content) {
+            res.json({
+              title: (parsed.title || currentTitle || 'Ide Baru').trim().slice(0, 120),
+              content: parsed.content.trim().slice(0, 1900),
+              note: (parsed.note || 'Elora sudah bantu merapikan dan melengkapi idemu di atas. Silakan sesuaikan lagi sesukamu!').trim(),
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback to OpenRouter below if available
+      }
+    }
+
+    if (getOpenRouterApiKey()) {
+      const textReply = await generateEloraReplyWithOpenRouter(
+        `${systemInstruction} Kembalikan JSON valid dengan field title, content, note.`,
+        [],
+        promptInput
+      );
+      const jsonMatch = textReply.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try {
+          const parsed = JSON.parse(jsonMatch[0]) as {
+            title?: string;
+            content?: string;
+            note?: string;
+          };
+          if (parsed.content) {
+            res.json({
+              title: (parsed.title || currentTitle || 'Ide Baru').trim().slice(0, 120),
+              content: parsed.content.trim().slice(0, 1900),
+              note: (parsed.note || 'Elora sudah bantu melengkapi idemu!').trim(),
+            });
+            return;
+          }
+        } catch {
+          // Fall through to structured local expansion
+        }
+      }
+    }
+
+    const baseSeed = safeIdea || currentTitle;
+    const fallbackTitle = currentTitle || baseSeed.split('\n')[0].slice(0, 72) || 'Ide Kreatif Baru';
+    const fallbackContent = [
+      `Konsep Inti:\n${baseSeed}`,
+      `Pengembangan Ide:\n- Tentukan tujuan utama dari ide "${fallbackTitle}" agar terasa ringan dan menyenangkan.\n- Catat detail suasana, alat, atau partner yang dibutuhkan.\n- Siapkan versi kecil yang bisa langsung diuji coba minggu ini.`,
+      `Langkah Awal Hari Ini:\nMulai dari satu aksi paling sederhana selama 15 menit dan evaluasi perasaanmu setelah mencobanya.`,
+    ].join('\n\n');
+
+    res.json({
+      title: fallbackTitle,
+      content: fallbackContent.slice(0, 1900),
+      note: 'Elora merapikan catatan idemu agar lebih mudah dikembangkan.',
+    });
+  } catch (err: unknown) {
+    const formatted = formatGeminiApiError(err, 'Gagal membantu melengkapi ide.');
     res.status(formatted.status).json({ error: formatted.message });
   }
 });
@@ -3875,8 +4485,16 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
     isDark: urlObj.searchParams.get('isDark') === '1',
     userRole: urlObj.searchParams.get('userRole') === 'admin' ? 'admin' : 'user',
     staffRole: (urlObj.searchParams.get('staffRole') || '').slice(0, 30) || undefined,
+    userId: (urlObj.searchParams.get('userId') || '').slice(0, 80) || undefined,
+    userDisplayName: userName,
     voiceName,
     patientListeningMode: isPatientMode,
+    globalWakeLock: urlObj.searchParams.get('globalWakeLock') === '1',
+    preferredTravelMode: (() => {
+      const m = urlObj.searchParams.get('travelMode') || '';
+      return m === 'motorcycle' || m === 'bike' || m === 'foot' ? m : 'car';
+    })(),
+    bluetoothDeviceName: (urlObj.searchParams.get('btName') || '').slice(0, 80) || undefined,
     todayDate: (urlObj.searchParams.get('todayDate') || new Date().toISOString().slice(0, 10)).slice(0, 10),
     richContext: sanitizeRichContextForElora(undefined, userName),
   };
@@ -3944,22 +4562,32 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
             }
           }
           if (message.toolCall?.functionCalls && message.toolCall.functionCalls.length > 0 && session) {
-            const functionResponses = message.toolCall.functionCalls.map((call) => {
-              const exec = executeEloraServerToolCall(
-                call.name || '',
-                (call.args as Record<string, unknown> | undefined) || {},
-                liveAppContext
-              );
-              if (exec.action) {
-                sendWsJson(clientWs, { type: 'appAction', action: exec.action });
+            const calls = message.toolCall.functionCalls;
+            const activeSession = session;
+            void (async () => {
+              try {
+                const functionResponses = await Promise.all(
+                  calls.map(async (call) => {
+                    const exec = await executeEloraServerToolCall(
+                      call.name || '',
+                      (call.args as Record<string, unknown> | undefined) || {},
+                      liveAppContext
+                    );
+                    if (exec.action) {
+                      sendWsJson(clientWs, { type: 'appAction', action: exec.action });
+                    }
+                    return {
+                      id: call.id,
+                      name: call.name,
+                      response: exec.toolResult,
+                    };
+                  })
+                );
+                activeSession.sendToolResponse({ functionResponses });
+              } catch {
+                // Ignore tool callback error on closed live session
               }
-              return {
-                id: call.id,
-                name: call.name,
-                response: exec.toolResult,
-              };
-            });
-            session.sendToolResponse({ functionResponses });
+            })();
           }
           if (content?.interrupted) {
             sendWsJson(clientWs, { type: 'interrupted' });

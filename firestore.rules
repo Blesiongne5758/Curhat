@@ -117,11 +117,12 @@ service cloud.firestore {
 
     function isValidMapSettings(data) {
       return data.keys().hasAll(['enabled', 'enableDrivingNavigation', 'allowPublicFavorites', 'tileStyle', 'defaultCenterLat', 'defaultCenterLng', 'defaultZoom', 'showSpeedometer', 'voiceGuidanceEnabled', 'moderationNotice', 'updatedAt'])
-        && data.keys().hasOnly(['enabled', 'enableDrivingNavigation', 'allowPublicFavorites', 'tileStyle', 'defaultCenterLat', 'defaultCenterLng', 'defaultZoom', 'showSpeedometer', 'voiceGuidanceEnabled', 'moderationNotice', 'updatedAt'])
+        && data.keys().hasOnly(['enabled', 'enableDrivingNavigation', 'allowPublicFavorites', 'tileStyle', 'defaultTravelMode', 'defaultCenterLat', 'defaultCenterLng', 'defaultZoom', 'showSpeedometer', 'voiceGuidanceEnabled', 'moderationNotice', 'updatedAt'])
         && data.enabled is bool
         && data.enableDrivingNavigation is bool
         && data.allowPublicFavorites is bool
         && data.tileStyle in ['osm', 'carto_voyager', 'carto_dark', 'opentopo', 'cyclosm']
+        && (!('defaultTravelMode' in data) || data.defaultTravelMode in ['car', 'motorcycle', 'bike', 'foot'])
         && data.defaultCenterLat is number && data.defaultCenterLat >= -85 && data.defaultCenterLat <= 85
         && data.defaultCenterLng is number && data.defaultCenterLng >= -180 && data.defaultCenterLng <= 180
         && data.defaultZoom is number && data.defaultZoom >= 4 && data.defaultZoom <= 18
@@ -217,11 +218,12 @@ service cloud.firestore {
 
     function isValidDiaryEntry(data) {
       return data.keys().hasAll(['authorId', 'authorName', 'title', 'content', 'visibility', 'isFavorite', 'imageKey', 'dateLabel', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'visibility', 'mood', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'dateLabel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'content', 'entryType', 'visibility', 'mood', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'dateLabel', 'createdAt', 'updatedAt'])
         && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && (!('entryType' in data) || data.entryType in ['curhat', 'ide'])
         && data.visibility in ['pribadi', 'publik']
         && (!('mood' in data) || data.mood in ['tenang', 'bahagia', 'syukur', 'lelah', 'cemas', 'harapan'])
         && data.isFavorite is bool
@@ -541,7 +543,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().authorId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'visibility', 'mood', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'entryType', 'visibility', 'mood', 'isFavorite', 'imageKey', 'imageDataUrl', 'allowRandomSpotlight', 'randomSpotlightStatus', 'spotlightTarget', 'updatedAt'])
           )
         );
       allow delete: if isValidId(diaryId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());

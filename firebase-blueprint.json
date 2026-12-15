@@ -226,6 +226,10 @@
           "minLength": 1,
           "maxLength": 2000
         },
+        "entryType": {
+          "type": "string",
+          "enum": ["curhat", "ide"]
+        },
         "visibility": {
           "type": "string",
           "enum": ["pribadi", "publik"]
@@ -1247,6 +1251,10 @@
         "tileStyle": {
           "type": "string",
           "enum": ["osm", "carto_voyager", "carto_dark", "opentopo", "cyclosm"]
+        },
+        "defaultTravelMode": {
+          "type": "string",
+          "enum": ["car", "motorcycle", "bike", "foot"]
         },
         "defaultCenterLat": { "type": "number" },
         "defaultCenterLng": { "type": "number" },

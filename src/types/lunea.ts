@@ -90,6 +90,7 @@ export interface AdminAnalyticsSummary {
 export type RandomSpotlightTarget = 'tantangan' | 'polling';
 export type RandomSpotlightStatus = 'pending' | 'accepted' | 'rejected';
 export type MoodCategoryId = 'tenang' | 'bahagia' | 'syukur' | 'lelah' | 'cemas' | 'harapan';
+export type DiaryEntryType = 'curhat' | 'ide';
 
 export interface DiaryEntry {
   id: string;
@@ -97,6 +98,7 @@ export interface DiaryEntry {
   authorName: string;
   title: string;
   content: string;
+  entryType?: DiaryEntryType;
   visibility: 'pribadi' | 'publik';
   mood?: MoodCategoryId;
   isFavorite: boolean;
@@ -467,11 +469,14 @@ export type OpenSourceMapTileStyle =
   | 'opentopo'
   | 'cyclosm';
 
+export type TravelMode = 'car' | 'motorcycle' | 'bike' | 'foot';
+
 export interface MapSettings {
   enabled: boolean;
   enableDrivingNavigation: boolean;
   allowPublicFavorites: boolean;
   tileStyle: OpenSourceMapTileStyle;
+  defaultTravelMode?: TravelMode;
   defaultCenterLat: number;
   defaultCenterLng: number;
   defaultZoom: number;

@@ -44,6 +44,7 @@ import type {
   PetshopSettings,
   PodcastBroadcast,
   PodcastMessage,
+  TravelMode,
 } from '../types/lunea';
 
 export const INITIAL_CHRISTMAS_SETTINGS: ChristmasThemeSettings = {
@@ -112,11 +113,71 @@ export const MAP_TILE_PROVIDERS: Record<OpenSourceMapTileStyle, MapTileProviderO
   },
 };
 
+export interface TravelModeOption {
+  id: TravelMode;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  description: string;
+  osrmProfile: 'driving' | 'cycling' | 'walking';
+  baseZoom: number;
+  movingZoom: number;
+  speedThresholdKmh: number;
+}
+
+export const TRAVEL_MODE_OPTIONS: TravelModeOption[] = [
+  {
+    id: 'car',
+    label: 'Mobil',
+    shortLabel: 'Mobil',
+    icon: 'directions_car',
+    description: 'Rute jalan raya utama dengan auto-zoom halus.',
+    osrmProfile: 'driving',
+    baseZoom: 15,
+    movingZoom: 18,
+    speedThresholdKmh: 4,
+  },
+  {
+    id: 'motorcycle',
+    label: 'Sepeda Motor',
+    shortLabel: 'Motor',
+    icon: 'two_wheeler',
+    description: 'Rute cepat dalam kota & jalan alternatif lincah.',
+    osrmProfile: 'driving',
+    baseZoom: 15,
+    movingZoom: 18,
+    speedThresholdKmh: 4,
+  },
+  {
+    id: 'bike',
+    label: 'Sepeda',
+    shortLabel: 'Sepeda',
+    icon: 'pedal_bike',
+    description: 'Mengikuti jalur ramah pesepeda & jalan lingkungan.',
+    osrmProfile: 'cycling',
+    baseZoom: 15.5,
+    movingZoom: 18,
+    speedThresholdKmh: 3,
+  },
+  {
+    id: 'foot',
+    label: 'Jalan Kaki',
+    shortLabel: 'Jalan Kaki',
+    icon: 'directions_walk',
+    description: 'Jalur trotoar, taman, & penyeberangan pejalan kaki.',
+    osrmProfile: 'walking',
+    baseZoom: 16,
+    movingZoom: 19,
+    speedThresholdKmh: 2,
+  },
+];
+
 export const INITIAL_MAP_SETTINGS: MapSettings = {
   enabled: true,
   enableDrivingNavigation: true,
   allowPublicFavorites: true,
   tileStyle: 'carto_voyager',
+  defaultTravelMode: 'car',
   defaultCenterLat: -6.2088,
   defaultCenterLng: 106.8456,
   defaultZoom: 13,

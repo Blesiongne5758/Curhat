@@ -13,6 +13,7 @@ import { PreBroadcastSoundCheck } from '../components/PreBroadcastSoundCheck';
 import { ResilientImage } from '../components/ResilientImage';
 import { CalmingSoundscapeEngine, SOUNDSCAPE_PRESETS } from '../lib/soundscapeEngine';
 import { useAudioSystem } from '../lib/useAudioSystem';
+import { useWakeLock } from '../lib/useWakeLock';
 import { getYouTubeEmbedUrl, getYouTubeThumbnailUrl, parseYouTubeLink } from '../lib/youtube';
 import type {
   KaraokePlaylist,
@@ -94,6 +95,7 @@ export function PodcastScreen({
   onRespondJoinRequest,
   onCancelJoinRequest,
 }: PodcastScreenProps) {
+  useWakeLock(true);
   const [activeTab, setActiveTab] = useState<PodcastTabId | null>(null);
   const [closingTab, setClosingTab] = useState<PodcastTabId | null>(null);
   const [tabExpanded, setTabExpanded] = useState(false);

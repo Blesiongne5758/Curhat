@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   INITIAL_MAP_SETTINGS,
   MAP_TILE_PROVIDERS,
+  TRAVEL_MODE_OPTIONS,
 } from '../data/luneaAssets';
 import type {
   FavoriteLocationPost,
@@ -287,6 +288,37 @@ export function AdminMapSettingsPanel({
                 className="w-5 h-5 accent-sky-600 shrink-0"
               />
             </label>
+          </div>
+
+          {/* Default Driving Mode */}
+          <div className="flex flex-col gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+            <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+              Jenis Berkendara Default Navigasi
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {TRAVEL_MODE_OPTIONS.map((modeOpt) => {
+                const selected = (draft.defaultTravelMode ?? 'car') === modeOpt.id;
+                return (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => ({ ...prev, defaultTravelMode: modeOpt.id }))
+                    }
+                    className={`min-h-[44px] rounded-xl px-2.5 py-2 border flex items-center justify-center gap-1.5 font-label text-label-sm transition-colors ${
+                      selected
+                        ? 'border-sky-600 bg-sky-50 text-sky-700 dark:border-sky-400 dark:bg-sky-950/50 dark:text-sky-200'
+                        : 'border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      {modeOpt.icon}
+                    </span>
+                    <span>{modeOpt.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Default Coordinates + Presets */}

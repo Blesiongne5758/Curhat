@@ -50,7 +50,15 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Lunea memerlukan akses mikrofon untuk fitur Karaoke Room, Podcast Live, serta efek filter suara digital.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Lunea menggunakan lokasi perangkat untuk menampilkan jarak adopsi hewan dan layanan Petshop terdekat.</string>
+	<string>Lunea menggunakan lokasi GPS perangkat untuk navigasi peta dan lokasi favorit sekitar.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Lunea menggunakan lokasi GPS perangkat untuk navigasi berkendara layar penuh yang akurat.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Lunea memerlukan akses Bluetooth untuk menghubungkan perangkat audio karaoke, podcast, atau panduan suara navigasi.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Lunea menggunakan Bluetooth untuk menyambungkan headset atau speaker perangkatmu.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Lunea menggunakan sensor kompas dan orientasi perangkat agar penunjuk jalan di peta mengikuti arahmu.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Lunea memerlukan akses galeri untuk mengunggah bukti QRIS, foto produk Petshop, dan foto profil.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

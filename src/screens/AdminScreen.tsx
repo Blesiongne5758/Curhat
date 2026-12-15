@@ -14,6 +14,7 @@ import {
   getPetshopProductImage,
 } from '../data/luneaAssets';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import type { EloraFeatureCommandId } from '../types/eloraActions';
 import type {
   AdminAnalyticsSummary,
   AdminUserEntry,
@@ -126,6 +127,11 @@ interface AdminScreenProps {
   favoriteLocations: FavoriteLocationPost[];
   onSaveMapSettings: (settings: MapSettings) => Promise<void>;
   onDeleteFavoriteLocation: (locationId: string) => void;
+  eloraFeatureCommand?: {
+    id: number;
+    feature: EloraFeatureCommandId;
+    subTab?: string;
+  } | null;
 }
 
 const FEE_OPTIONS = ['Rp 0', 'Rp 10.000', 'Rp 25.000', 'Rp 50.000'];
@@ -188,10 +194,12 @@ export function AdminScreen({
   favoriteLocations,
   onSaveMapSettings,
   onDeleteFavoriteLocation,
+  eloraFeatureCommand,
 }: AdminScreenProps) {
   const [activeTab, setActiveTab] = useState<
     'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan' | 'natal' | 'peta'
   >('analytics');
+  const lastFeatureCmdIdRef = useRef<number | null>(null);
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
   const [waiveDowry, setWaiveDowry] = useState(adoptionSettings.waiveDowry);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -285,6 +293,14 @@ export function AdminScreen({
     setShopFreeShippingMin(String(petshopSettings.freeShippingMinIdr));
     setShopHandlingFee(String(petshopSettings.handlingFeeIdr));
   }, [petshopSettings]);
+
+  useEffect(() => {
+    if (!eloraFeatureCommand || eloraFeatureCommand.id === lastFeatureCmdIdRef.current) return;
+    lastFeatureCmdIdRef.current = eloraFeatureCommand.id;
+    if (eloraFeatureCommand.feature === 'open_admin_map_settings') {
+      setActiveTab('peta');
+    }
+  }, [eloraFeatureCommand]);
 
   useEffect(() => {
     void onRefreshAnalytics();

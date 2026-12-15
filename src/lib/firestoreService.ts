@@ -669,6 +669,7 @@ export async function loadUserAndPublicDiariesFromFirestore(uid: string): Promis
         authorName: String(data.authorName || 'Dreamer'),
         title: String(data.title || ''),
         content: String(data.content || ''),
+        entryType: data.entryType === 'ide' ? 'ide' : 'curhat',
         visibility: data.visibility === 'publik' ? 'publik' : 'pribadi',
         isFavorite: Boolean(data.isFavorite),
         mood: isValidMoodId(data.mood) ? data.mood : undefined,
@@ -711,6 +712,7 @@ export async function createDiaryInFirestore(
       authorName: entry.authorName.trim().slice(0, 60) || 'Dreamer',
       title: entry.title.trim().slice(0, 200) || 'Catatan Baru',
       content: entry.content.trim().slice(0, 2000),
+      entryType: entry.entryType === 'ide' ? 'ide' : 'curhat',
       visibility: entry.visibility,
       isFavorite: Boolean(entry.isFavorite),
       imageKey: entry.imageKey,
@@ -741,6 +743,7 @@ export async function updateDiaryInFirestore(
   updates: {
     title: string;
     content: string;
+    entryType?: 'curhat' | 'ide';
     visibility: 'pribadi' | 'publik';
     mood?: MoodCategoryId;
     imageDataUrl?: string;
@@ -757,6 +760,9 @@ export async function updateDiaryInFirestore(
       visibility: updates.visibility,
       updatedAt: serverTimestamp(),
     };
+    if (updates.entryType === 'curhat' || updates.entryType === 'ide') {
+      payload.entryType = updates.entryType;
+    }
     if (isValidMoodId(updates.mood)) {
       payload.mood = updates.mood;
     }
@@ -1154,11 +1160,20 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         rawTile === 'cyclosm'
           ? rawTile
           : 'carto_voyager';
+      const rawMode = String(ms.defaultTravelMode || 'car');
+      const defaultTravelMode =
+        rawMode === 'car' ||
+        rawMode === 'motorcycle' ||
+        rawMode === 'bike' ||
+        rawMode === 'foot'
+          ? rawMode
+          : 'car';
       mapSettings = {
         enabled: ms.enabled !== false,
         enableDrivingNavigation: ms.enableDrivingNavigation !== false,
         allowPublicFavorites: ms.allowPublicFavorites !== false,
         tileStyle,
+        defaultTravelMode,
         defaultCenterLat: Number.isFinite(Number(ms.defaultCenterLat))
           ? Number(ms.defaultCenterLat)
           : -6.2088,
@@ -2649,11 +2664,19 @@ export async function saveMapSettingsInFirestore(settings: MapSettings): Promise
       ? Math.max(4, Math.min(18, Math.round(settings.defaultZoom)))
       : 13;
 
+    const defaultTravelMode =
+      settings.defaultTravelMode === 'motorcycle' ||
+      settings.defaultTravelMode === 'bike' ||
+      settings.defaultTravelMode === 'foot'
+        ? settings.defaultTravelMode
+        : 'car';
+
     await setDoc(doc(db, 'appSettings', 'map'), {
       enabled: Boolean(settings.enabled),
       enableDrivingNavigation: Boolean(settings.enableDrivingNavigation),
       allowPublicFavorites: Boolean(settings.allowPublicFavorites),
       tileStyle,
+      defaultTravelMode,
       defaultCenterLat: lat,
       defaultCenterLng: lng,
       defaultZoom: zoom,

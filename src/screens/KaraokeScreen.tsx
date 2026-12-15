@@ -16,6 +16,7 @@ import {
   type SoundscapePresetId,
 } from '../lib/soundscapeEngine';
 import { useAudioSystem } from '../lib/useAudioSystem';
+import { useWakeLock } from '../lib/useWakeLock';
 import { useWebRtcDuet, type DuetTrackSyncPayload } from '../lib/useWebRtcDuet';
 import { getYouTubeEmbedUrl, getYouTubeThumbnailUrl, parseYouTubeLink } from '../lib/youtube';
 import type {
@@ -90,6 +91,7 @@ export function KaraokeScreen({
   onTogglePlaylistVisibility,
   onDeletePlaylist,
 }: KaraokeScreenProps) {
+  useWakeLock(true);
   const karaokeDisplayName = user.karaokeAlias?.trim() || user.displayName;
 
   const [selectedPlaylist, setSelectedPlaylist] = useState<KaraokePlaylist>(

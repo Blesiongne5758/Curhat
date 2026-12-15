@@ -5,8 +5,10 @@ import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import { buildWsUrl, startMic16kCapture } from '../lib/liveAudioClient';
+import type { EloraFeatureCommandId } from '../types/eloraActions';
 import type {
   DiaryEntry,
+  DiaryEntryType,
   MoodCategoryId,
   RandomSpotlightOffer,
   RandomSpotlightTarget,
@@ -15,6 +17,7 @@ import type {
 
 interface DiaryScreenProps {
   userUid: string;
+  userName?: string;
   diaries: DiaryEntry[];
   spotlightOffer: RandomSpotlightOffer | null;
   spotlightFeedback?: { status: 'accepted' | 'rejected'; message: string } | null;
@@ -23,6 +26,7 @@ interface DiaryScreenProps {
   onCreateDiary: (data: {
     title: string;
     content: string;
+    entryType?: DiaryEntryType;
     visibility: 'pribadi' | 'publik';
     mood?: MoodCategoryId;
     imageDataUrl?: string;
@@ -33,6 +37,7 @@ interface DiaryScreenProps {
     data: {
       title: string;
       content: string;
+      entryType?: DiaryEntryType;
       visibility: 'pribadi' | 'publik';
       mood?: MoodCategoryId;
       imageDataUrl?: string;
@@ -49,6 +54,11 @@ interface DiaryScreenProps {
     decision: 'accept' | 'reject',
     target?: RandomSpotlightTarget
   ) => Promise<void>;
+  eloraFeatureCommand?: {
+    id: number;
+    feature: EloraFeatureCommandId;
+    subTab?: string;
+  } | null;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -66,6 +76,7 @@ function fileToBase64(file: File): Promise<string> {
 
 export function DiaryScreen({
   userUid,
+  userName,
   diaries,
   spotlightOffer,
   spotlightFeedback,
@@ -78,23 +89,31 @@ export function DiaryScreen({
   onRejectSpotlight,
   onRerollSpotlight,
   onRespondEntrySpotlight,
+  eloraFeatureCommand,
 }: DiaryScreenProps) {
-  const [activeTab, setActiveTab] = useState<'pribadi' | 'publik' | 'favorit'>('pribadi');
+  const [activeTab, setActiveTab] = useState<'pribadi' | 'ide' | 'publik' | 'favorit'>('pribadi');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMood, setSelectedMood] = useState<MoodCategoryId | 'all'>('all');
   const [showNewModal, setShowNewModal] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<DiaryEntry | null>(null);
   const [isEditingSelected, setIsEditingSelected] = useState(false);
+  const [editDraftTitle, setEditDraftTitle] = useState('');
   const [editDraftContent, setEditDraftContent] = useState('');
+  const [editDraftType, setEditDraftType] = useState<DiaryEntryType>('curhat');
   const [editDraftVis, setEditDraftVis] = useState<'pribadi' | 'publik'>('pribadi');
   const [editDraftMood, setEditDraftMood] = useState<MoodCategoryId>('tenang');
   const [editDraftImageUrl, setEditDraftImageUrl] = useState<string | undefined>(undefined);
   const [editDraftAllowSpotlight, setEditDraftAllowSpotlight] = useState(true);
+  const [newEntryType, setNewEntryType] = useState<DiaryEntryType>('curhat');
+  const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [newVisibility, setNewVisibility] = useState<'pribadi' | 'publik'>('pribadi');
   const [newMood, setNewMood] = useState<MoodCategoryId>('tenang');
   const [newImageUrl, setNewImageUrl] = useState<string | undefined>(undefined);
   const [newAllowSpotlight, setNewAllowSpotlight] = useState(true);
+  const [isAssistingIdea, setIsAssistingIdea] = useState(false);
+  const [ideaAssistNote, setIdeaAssistNote] = useState<string | null>(null);
+  const [ideaAssistError, setIdeaAssistError] = useState<string | null>(null);
   const [imageUploading, setImageUploading] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [confirmDeleteDiaryId, setConfirmDeleteDiaryId] = useState<string | null>(null);
@@ -112,6 +131,7 @@ export function DiaryScreen({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const newPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const editPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const lastFeatureCmdIdRef = useRef<number | null>(null);
 
   const stopLiveDictation = useCallback(() => {
     stopMicRef.current?.();
@@ -145,6 +165,35 @@ export function DiaryScreen({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewPhoto]);
+
+  useEffect(() => {
+    if (!eloraFeatureCommand || eloraFeatureCommand.id === lastFeatureCmdIdRef.current) return;
+    lastFeatureCmdIdRef.current = eloraFeatureCommand.id;
+
+    if (eloraFeatureCommand.feature === 'open_diary_ide') {
+      setActiveTab('ide');
+    } else if (eloraFeatureCommand.feature === 'open_diary_tab') {
+      const targetTab = eloraFeatureCommand.subTab;
+      if (
+        targetTab === 'pribadi' ||
+        targetTab === 'ide' ||
+        targetTab === 'publik' ||
+        targetTab === 'favorit'
+      ) {
+        setActiveTab(targetTab);
+      }
+    } else if (eloraFeatureCommand.feature === 'open_diary_new') {
+      const kind: DiaryEntryType = eloraFeatureCommand.subTab === 'ide' ? 'ide' : 'curhat';
+      setNewEntryType(kind);
+      setNewMood(kind === 'ide' ? 'harapan' : 'tenang');
+      setNewVisibility('pribadi');
+      setNewAllowSpotlight(kind === 'curhat');
+      setIdeaAssistNote(null);
+      setIdeaAssistError(null);
+      setImageError(null);
+      setShowNewModal(true);
+    }
+  }, [eloraFeatureCommand]);
 
   const startLiveDictation = async () => {
     stopLiveDictation();
@@ -268,9 +317,12 @@ export function DiaryScreen({
   const hasActiveFilter = selectedMood !== 'all' || normalizedQuery.length > 0;
 
   const filtered = diaries.filter((d) => {
+    const type: DiaryEntryType = d.entryType === 'ide' ? 'ide' : 'curhat';
     const matchesTab =
-      activeTab === 'pribadi'
-        ? d.visibility === 'pribadi'
+      activeTab === 'ide'
+        ? type === 'ide'
+        : activeTab === 'pribadi'
+        ? type === 'curhat' && d.visibility === 'pribadi'
         : activeTab === 'publik'
         ? d.visibility === 'publik'
         : d.isFavorite;
@@ -293,26 +345,81 @@ export function DiaryScreen({
     ? getMoodOption(featuredEntry.mood, `${featuredEntry.title} ${featuredEntry.content}`)
     : null;
 
+  const openNewModalFor = (entryType: DiaryEntryType) => {
+    setNewEntryType(entryType);
+    setNewMood(entryType === 'ide' ? 'harapan' : 'tenang');
+    setNewVisibility('pribadi');
+    setNewAllowSpotlight(entryType === 'curhat');
+    setIdeaAssistNote(null);
+    setIdeaAssistError(null);
+    setImageError(null);
+    setShowNewModal(true);
+  };
+
+  const handleAssistIdeaWithElora = async () => {
+    const rough = `${newTitle ? `${newTitle}\n` : ''}${newContent}`.trim();
+    if (!rough) {
+      setIdeaAssistError('Tulis atau diktekan dulu poin ide singkatmu agar Elora bisa melengkapinya.');
+      return;
+    }
+    setIdeaAssistError(null);
+    setIdeaAssistNote(null);
+    setIsAssistingIdea(true);
+    try {
+      const res = await fetch('/api/elora/assist-idea', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roughIdea: newContent.trim() || newTitle.trim(),
+          currentTitle: newTitle.trim(),
+          mood: newMood,
+          userName,
+        }),
+      });
+      const payload = (await res.json()) as {
+        title?: string;
+        content?: string;
+        note?: string;
+        error?: string;
+      };
+      if (!res.ok || !payload.content) {
+        throw new Error(payload.error || 'Elora belum bisa melengkapi ide saat ini.');
+      }
+      if (payload.title) setNewTitle(payload.title);
+      setNewContent(payload.content);
+      setIdeaAssistNote(payload.note || 'Elora sudah melengkapi catatan idemu!');
+    } catch (err) {
+      setIdeaAssistError(err instanceof Error ? err.message : 'Gagal menghubungi Elora.');
+    } finally {
+      setIsAssistingIdea(false);
+    }
+  };
+
   const handleSave = async () => {
     stopLiveDictation();
     const trimmed = newContent.trim();
     if (!trimmed) return;
-    const firstSentence = trimmed.split('\n')[0].slice(0, 80);
+    const computedTitle =
+      newTitle.trim().slice(0, 120) || trimmed.split('\n')[0].slice(0, 80);
     await onCreateDiary({
-      title: firstSentence,
+      title: computedTitle,
       content: trimmed,
+      entryType: newEntryType,
       visibility: newVisibility,
       mood: newMood,
       imageDataUrl: newImageUrl,
-      allowRandomSpotlight: newAllowSpotlight,
+      allowRandomSpotlight: newEntryType === 'curhat' ? newAllowSpotlight : false,
     });
+    setNewTitle('');
     setNewContent('');
     setNewMood('tenang');
     setNewImageUrl(undefined);
     setNewAllowSpotlight(true);
+    setIdeaAssistNote(null);
+    setIdeaAssistError(null);
     setImageError(null);
     setShowNewModal(false);
-    setActiveTab(newVisibility);
+    setActiveTab(newEntryType === 'ide' ? 'ide' : newVisibility);
   };
 
   return (
@@ -332,10 +439,10 @@ export function DiaryScreen({
           </button>
           <div>
             <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-              Diary Pribadi
+              Diary &amp; Jurnal Ide
             </h1>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Tulis, ceritakan lewat suara, atau unggah memo hatimu
+              Tulis curhatan, dikte lewat suara, atau catat ide dibantu Elora
             </p>
           </div>
         </div>
@@ -343,7 +450,7 @@ export function DiaryScreen({
           <button
             type="button"
             onClick={() => {
-              setShowNewModal(true);
+              openNewModalFor('curhat');
               void startLiveDictation();
             }}
             className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md shadow-sm hover:opacity-90"
@@ -355,13 +462,23 @@ export function DiaryScreen({
           </button>
           <button
             type="button"
-            onClick={() => setShowNewModal(true)}
+            onClick={() => openNewModalFor('ide')}
+            className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-tertiary-container dark:bg-dark-tertiary-container text-light-on-tertiary-container dark:text-dark-on-tertiary-container font-label text-label-md shadow-sm hover:opacity-90"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              lightbulb
+            </span>
+            Jurnal Ide
+          </button>
+          <button
+            type="button"
+            onClick={() => openNewModalFor(activeTab === 'ide' ? 'ide' : 'curhat')}
             className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md shadow-sm hover:bg-light-primary-container"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               add
             </span>
-            Tulis Diary
+            {activeTab === 'ide' ? 'Tulis Ide' : 'Tulis Diary'}
           </button>
         </div>
       </header>
@@ -377,28 +494,64 @@ export function DiaryScreen({
         />
 
         {/* Filter Tabs */}
-        <div role="tablist" aria-label="Filter Diary" className="grid grid-cols-3 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-md">
-          {(['pribadi', 'publik', 'favorit'] as const).map((tab) => {
-            const isSelected = activeTab === tab;
-            const label = tab === 'pribadi' ? 'Pribadi' : tab === 'publik' ? 'Publik' : 'Favorit';
+        <div role="tablist" aria-label="Filter Diary" className="grid grid-cols-4 gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-xl">
+          {(
+            [
+              { id: 'pribadi', label: 'Pribadi' },
+              { id: 'ide', label: 'Jurnal Ide' },
+              { id: 'publik', label: 'Publik' },
+              { id: 'favorit', label: 'Favorit' },
+            ] as const
+          ).map((tab) => {
+            const isSelected = activeTab === tab.id;
             return (
               <button
-                key={tab}
+                key={tab.id}
                 role="tab"
                 type="button"
                 aria-selected={isSelected}
-                onClick={() => setActiveTab(tab)}
-                className={`min-h-[40px] py-gutter-sm px-gutter-md rounded-full text-center transition-colors ${
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[40px] py-gutter-sm px-gutter-sm rounded-full text-center transition-colors ${
                   isSelected
                     ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
                     : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
                 }`}
               >
-                <span className="font-label text-label-md whitespace-nowrap">{label}</span>
+                <span className="font-label text-label-md whitespace-nowrap">{tab.label}</span>
               </button>
             );
           })}
         </div>
+
+        {activeTab === 'ide' && (
+          <div className="rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container p-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div className="flex items-center gap-gutter-sm min-w-0">
+              <span className="w-10 h-10 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  lightbulb
+                </span>
+              </span>
+              <div className="min-w-0">
+                <p className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">
+                  Jurnal Ide Kreatif Bersama Elora
+                </p>
+                <p className="font-body text-body-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Tulis atau sebutkan idemu, lalu minta Elora merapikan &amp; melengkapinya otomatis.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => openNewModalFor('ide')}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md shrink-0"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                auto_awesome
+              </span>
+              <span>Catat Ide Baru</span>
+            </button>
+          </div>
+        )}
 
         {/* Search & Mood Category Filter */}
         <section aria-label="Pencarian dan Filter Suasana Hati" className="flex flex-col gap-gutter-sm">
@@ -709,16 +862,16 @@ export function DiaryScreen({
       {/* Floating Add Diary Button (Mobile) */}
       <button
         type="button"
-        aria-label="Tulis diary baru"
-        onClick={() => setShowNewModal(true)}
+        aria-label={activeTab === 'ide' ? 'Catat ide baru' : 'Tulis diary baru'}
+        onClick={() => openNewModalFor(activeTab === 'ide' ? 'ide' : 'curhat')}
         className="md:hidden fixed bottom-20 right-4 z-20 w-14 h-14 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-md flex items-center justify-center hover:bg-light-primary-container transition-colors duration-state-change"
       >
         <span className="material-symbols-outlined text-headline-lg" aria-hidden="true">
-          add
+          {activeTab === 'ide' ? 'lightbulb' : 'add'}
         </span>
       </button>
 
-      {/* New Diary Modal (with Live Voice Dictation, Audio Upload & Photo Upload) */}
+      {/* New Diary / Jurnal Ide Modal (with Live Voice Dictation, Audio Upload, Photo Upload & Elora Idea Helper) */}
       {showNewModal && (
         <div
           className="fixed inset-0 z-40 bg-light-inverse-surface/50 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
@@ -729,7 +882,7 @@ export function DiaryScreen({
           <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-lg flex flex-col gap-gutter-md">
             <div className="flex items-center justify-between">
               <h2 id="diary-modal-title" className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-                Tulis Diary Baru
+                {newEntryType === 'ide' ? 'Catat di Jurnal Ide' : 'Tulis Diary Baru'}
               </h2>
               <button
                 type="button"
@@ -737,6 +890,7 @@ export function DiaryScreen({
                 onClick={() => {
                   stopLiveDictation();
                   setImageError(null);
+                  setIdeaAssistError(null);
                   setShowNewModal(false);
                 }}
                 className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center text-light-on-surface-variant"
@@ -745,6 +899,34 @@ export function DiaryScreen({
                   close
                 </span>
               </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-xs p-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high">
+              {(
+                [
+                  { id: 'curhat', label: 'Diary Curhat' },
+                  { id: 'ide', label: 'Jurnal Ide' },
+                ] as const
+              ).map((kind) => (
+                <button
+                  key={kind.id}
+                  type="button"
+                  onClick={() => {
+                    setNewEntryType(kind.id);
+                    if (kind.id === 'ide') {
+                      setNewAllowSpotlight(false);
+                      setNewMood('harapan');
+                    }
+                  }}
+                  className={`py-1.5 rounded-full font-label text-label-md transition-colors ${
+                    newEntryType === kind.id
+                      ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  }`}
+                >
+                  {kind.label}
+                </button>
+              ))}
             </div>
 
             <div className="grid grid-cols-2 gap-gutter-xs p-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high">
@@ -895,25 +1077,72 @@ export function DiaryScreen({
               </div>
             )}
 
+            {newEntryType === 'ide' && (
+              <input
+                type="text"
+                maxLength={120}
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="Judul ide (opsional, contoh: Kafe Kucing Tenang)..."
+                className="w-full min-h-[42px] rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-2 text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+              />
+            )}
+
             <textarea
               rows={5}
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
-              placeholder="Ceritakan perasaanmu hari ini, atau ketuk Dikte Suara untuk berbicara..."
+              placeholder={
+                newEntryType === 'ide'
+                  ? 'Tuliskan semua idemu di sini atau diktekan lewat suara, lalu tekan Bantu Elora Lengkapi Ide...'
+                  : 'Ceritakan perasaanmu hari ini, atau ketuk Dikte Suara untuk berbicara...'
+              }
               className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
             />
 
-            <label className="flex items-start gap-gutter-sm rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newAllowSpotlight}
-                onChange={(e) => setNewAllowSpotlight(e.target.checked)}
-                className="mt-1 rounded-sm text-light-primary"
-              />
-              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Izinkan sistem mengusulkan isi diary ini secara acak untuk Tantangan Harian atau Jejak Pendapat (anonim &amp; menunggu persetujuanmu).
-              </span>
-            </label>
+            {newEntryType === 'ide' && (
+              <div className="flex flex-col gap-gutter-xs">
+                <button
+                  type="button"
+                  disabled={isAssistingIdea}
+                  onClick={() => void handleAssistIdeaWithElora()}
+                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md border border-light-primary/30 disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    auto_awesome
+                  </span>
+                  <span>
+                    {isAssistingIdea
+                      ? 'Elora sedang menyusun idemu...'
+                      : 'Bantu Elora Lengkapi Ide'}
+                  </span>
+                </button>
+                {ideaAssistNote && (
+                  <p className="font-body text-body-xs text-light-primary dark:text-dark-primary px-1">
+                    {ideaAssistNote}
+                  </p>
+                )}
+                {ideaAssistError && (
+                  <p className="font-body text-body-xs text-light-error px-1">
+                    {ideaAssistError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {newEntryType === 'curhat' && (
+              <label className="flex items-start gap-gutter-sm rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high p-gutter-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newAllowSpotlight}
+                  onChange={(e) => setNewAllowSpotlight(e.target.checked)}
+                  className="mt-1 rounded-sm text-light-primary"
+                />
+                <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Izinkan sistem mengusulkan isi diary ini secara acak untuk Tantangan Harian atau Jejak Pendapat (anonim &amp; menunggu persetujuanmu).
+                </span>
+              </label>
+            )}
 
             <button
               type="button"
@@ -921,7 +1150,7 @@ export function DiaryScreen({
               onClick={() => void handleSave()}
               className="w-full min-h-[44px] py-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg disabled:opacity-50"
             >
-              Simpan Catatan
+              {newEntryType === 'ide' ? 'Simpan ke Jurnal Ide' : 'Simpan Catatan'}
             </button>
           </div>
         </div>
@@ -1051,6 +1280,15 @@ export function DiaryScreen({
                   </div>
                 )}
 
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={editDraftTitle}
+                  onChange={(e) => setEditDraftTitle(e.target.value)}
+                  placeholder="Judul catatan..."
+                  className="w-full rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-2 text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary focus:outline-none"
+                />
+
                 <textarea
                   rows={5}
                   value={editDraftContent}
@@ -1083,10 +1321,12 @@ export function DiaryScreen({
                     onClick={async () => {
                       const trimmed = editDraftContent.trim();
                       if (!trimmed) return;
-                      const firstLine = trimmed.split('\n')[0].slice(0, 80);
+                      const finalTitle =
+                        editDraftTitle.trim().slice(0, 120) || trimmed.split('\n')[0].slice(0, 80);
                       await onUpdateDiary(selectedEntry.id, {
-                        title: firstLine,
+                        title: finalTitle,
                         content: trimmed,
+                        entryType: editDraftType,
                         visibility: editDraftVis,
                         mood: editDraftMood,
                         imageDataUrl: editDraftImageUrl,
@@ -1094,8 +1334,9 @@ export function DiaryScreen({
                       });
                       setSelectedEntry({
                         ...selectedEntry,
-                        title: firstLine,
+                        title: finalTitle,
                         content: trimmed,
+                        entryType: editDraftType,
                         visibility: editDraftVis,
                         mood: editDraftMood,
                         imageDataUrl: editDraftImageUrl || undefined,
@@ -1209,7 +1450,9 @@ export function DiaryScreen({
                       <button
                         type="button"
                         onClick={() => {
+                          setEditDraftTitle(selectedEntry.title);
                           setEditDraftContent(selectedEntry.content);
+                          setEditDraftType(selectedEntry.entryType === 'ide' ? 'ide' : 'curhat');
                           setEditDraftVis(selectedEntry.visibility);
                           setEditDraftMood(
                             getMoodOption(selectedEntry.mood, `${selectedEntry.title} ${selectedEntry.content}`).id

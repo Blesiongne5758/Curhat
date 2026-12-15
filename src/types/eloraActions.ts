@@ -1,7 +1,34 @@
-import type { AvatarId, ChristmasEffectStyle, ScheduleCategory, ScreenId, StaffRole } from './lunea';
+import type {
+  AvatarId,
+  ChristmasEffectStyle,
+  DiaryEntryType,
+  FavoriteLocationCategory,
+  MoodCategoryId,
+  ScheduleCategory,
+  ScreenId,
+  StaffRole,
+  TravelMode,
+} from './lunea';
 import type { SoundscapePresetId } from '../lib/soundscapeEngine';
 
 export type EloraVoiceName = 'Zephyr' | 'Kore';
+
+export type EloraFeatureCommandId =
+  | 'open_global_settings'
+  | 'open_bluetooth_settings'
+  | 'activate_gps'
+  | 'activate_compass'
+  | 'toggle_wake_lock'
+  | 'open_diary_tab'
+  | 'open_diary_new'
+  | 'open_diary_ide'
+  | 'open_favorite_composer'
+  | 'open_profile_calendar'
+  | 'open_profile_music'
+  | 'open_profile_account'
+  | 'open_profile_notifications'
+  | 'open_admin_map_settings'
+  | 'open_beranda_post';
 
 export type EloraAppAction =
   | {
@@ -27,6 +54,8 @@ export type EloraAppAction =
         karaokeAlias?: string;
         eloraVoice?: EloraVoiceName;
         patientListeningMode?: boolean;
+        globalWakeLock?: boolean;
+        preferredTravelMode?: TravelMode;
         christmasEnabled?: boolean;
         christmasEffectStyle?: ChristmasEffectStyle;
       };
@@ -43,10 +72,44 @@ export type EloraAppAction =
       };
     }
   | {
+      name: 'create_diary_entry';
+      args: {
+        title: string;
+        content: string;
+        entryType?: DiaryEntryType;
+        visibility?: 'pribadi' | 'publik';
+        mood?: MoodCategoryId;
+      };
+    }
+  | {
       name: 'control_calm_tools';
       args: {
         action: 'open_calm_tools' | 'play_soundscape' | 'stop_soundscape' | 'open_breathing';
         soundscapePreset?: SoundscapePresetId;
+      };
+    }
+  | {
+      name: 'trigger_app_feature';
+      args: {
+        feature: EloraFeatureCommandId;
+        subTab?: string;
+        enable?: boolean;
+        label?: string;
+      };
+    }
+  | {
+      name: 'map_navigate_or_save';
+      args: {
+        id?: string;
+        title: string;
+        address: string;
+        lat: number;
+        lng: number;
+        travelMode?: TravelMode;
+        startNavigation?: boolean;
+        saveForOthers?: boolean;
+        category?: FavoriteLocationCategory;
+        description?: string;
       };
     };
 
@@ -91,6 +154,7 @@ export interface EloraRichContextSnapshot {
 }
 
 export interface EloraAppContextPayload {
+  userId?: string;
   currentScreen?: ScreenId;
   isDark?: boolean;
   userRole?: 'user' | 'admin';
@@ -99,6 +163,9 @@ export interface EloraAppContextPayload {
   patientListeningMode?: boolean;
   notifDaily?: boolean;
   notifCommunity?: boolean;
+  globalWakeLock?: boolean;
+  preferredTravelMode?: TravelMode;
+  bluetoothDeviceName?: string | null;
   todayDate?: string;
   richContext?: EloraRichContextSnapshot;
 }

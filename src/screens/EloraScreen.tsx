@@ -10,7 +10,11 @@ import {
   SOUNDSCAPE_PRESETS,
   type SoundscapePresetId,
 } from '../lib/soundscapeEngine';
-import type { EloraAppAction, EloraVoiceName } from '../types/eloraActions';
+import type {
+  EloraAppAction,
+  EloraRichContextSnapshot,
+  EloraVoiceName,
+} from '../types/eloraActions';
 import type { EloraMessage, ScreenId, UserProfile } from '../types/lunea';
 
 interface EloraScreenProps {
@@ -25,6 +29,7 @@ interface EloraScreenProps {
     action: 'open_calm_tools' | 'play_soundscape' | 'stop_soundscape' | 'open_breathing';
     soundscapePreset?: SoundscapePresetId;
   } | null;
+  richContext?: EloraRichContextSnapshot;
   onChangeVoice?: (voice: EloraVoiceName) => void;
   onChangePatientListeningMode?: (patientMode: boolean) => void;
   onExecuteAppActions?: (actions: EloraAppAction[]) => void;
@@ -48,14 +53,14 @@ const MOOD_OPTIONS = [
 ] as const;
 
 const COMFORT_PROMPTS = [
-  'Aku sedang lelah dan kewalahan menghadapi banyak hal. Temani aku sebentar.',
-  'Bantu aku menenangkan pikiran yang terus cemas malam ini.',
-  'Beri aku satu langkah kecil yang lembut supaya aku bisa mulai bangkit pelan-pelan.',
+  'Aku lagi capek dan penat banget belakangan ini, boleh ngobrol santai sebentar?',
+  'Menurutmu, hewan peliharaan apa yang cocok buat nemenin aku dan bikin pikiran lebih tenang?',
+  'Aku lagi jenuh dan butuh hiburan atau teman ngobrol di podcast, ada saran yang pas buatku?',
 ];
 
 const ELORA_VOICES = [
-  { id: 'Zephyr', label: 'Zephyr · Wanita Lembut, Riang & Bersahabat' },
-  { id: 'Kore', label: 'Kore · Wanita Hangat, Ceria & Penyemangat' },
+  { id: 'Zephyr', label: 'Zephyr · Sangat Lembut, Tenang & Teduh (Psikiater)' },
+  { id: 'Kore', label: 'Kore · Santai, Hangat & Manusiawi' },
 ];
 
 const TRANSLATE_LANGUAGES = [
@@ -76,6 +81,7 @@ export function EloraScreen({
   voiceName,
   patientListeningMode: controlledPatientMode,
   calmCommand,
+  richContext,
   onChangeVoice,
   onChangePatientListeningMode,
   onExecuteAppActions,
@@ -87,6 +93,8 @@ export function EloraScreen({
   isSending,
   errorMsg,
 }: EloraScreenProps) {
+  const richContextRef = useRef(richContext);
+  richContextRef.current = richContext;
   const [mode, setMode] = useState<EloraTabMode>('chat');
   const [selectedMood, setSelectedMood] = useState<string>('Butuh Teman');
   const [internalVoice, setInternalVoice] = useState<EloraVoiceName>('Zephyr');
@@ -305,6 +313,16 @@ export function EloraScreen({
       };
 
       ws.onopen = async () => {
+        if (sessionKind === 'live' && ws.readyState === WebSocket.OPEN && richContextRef.current) {
+          ws.send(
+            JSON.stringify({
+              type: 'clientState',
+              currentScreen: 'elora',
+              isDark,
+              richContext: richContextRef.current,
+            })
+          );
+        }
         try {
           const stopCapture = await startMic16kCapture(
             (base64Audio) => {
@@ -411,7 +429,7 @@ export function EloraScreen({
       const response = await fetch('/api/elora/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: msg.text, voiceName: selectedVoice }),
+        body: JSON.stringify({ text: msg.text, voiceName: selectedVoice, mood: selectedMood }),
       });
       const payload = (await response.json()) as { audioBase64?: string; mimeType?: string; error?: string };
       if (!response.ok || !payload.audioBase64) {
@@ -478,7 +496,7 @@ export function EloraScreen({
                 Elora · Ruang Aman
               </h1>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Sahabat Wanita Lembut, Riang &amp; Solusi Psikiatri Berbasis Jurnal
+                Psikiater Empatik · Suara Sangat Lembut, Tenang &amp; Manusiawi
               </p>
             </div>
           </div>

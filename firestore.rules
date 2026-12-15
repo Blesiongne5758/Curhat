@@ -115,10 +115,44 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMapSettings(data) {
+      return data.keys().hasAll(['enabled', 'enableDrivingNavigation', 'allowPublicFavorites', 'tileStyle', 'defaultCenterLat', 'defaultCenterLng', 'defaultZoom', 'showSpeedometer', 'voiceGuidanceEnabled', 'moderationNotice', 'updatedAt'])
+        && data.keys().hasOnly(['enabled', 'enableDrivingNavigation', 'allowPublicFavorites', 'tileStyle', 'defaultCenterLat', 'defaultCenterLng', 'defaultZoom', 'showSpeedometer', 'voiceGuidanceEnabled', 'moderationNotice', 'updatedAt'])
+        && data.enabled is bool
+        && data.enableDrivingNavigation is bool
+        && data.allowPublicFavorites is bool
+        && data.tileStyle in ['osm', 'carto_voyager', 'carto_dark', 'opentopo', 'cyclosm']
+        && data.defaultCenterLat is number && data.defaultCenterLat >= -85 && data.defaultCenterLat <= 85
+        && data.defaultCenterLng is number && data.defaultCenterLng >= -180 && data.defaultCenterLng <= 180
+        && data.defaultZoom is number && data.defaultZoom >= 4 && data.defaultZoom <= 18
+        && data.showSpeedometer is bool
+        && data.voiceGuidanceEnabled is bool
+        && data.moderationNotice is string && data.moderationNotice.size() >= 1 && data.moderationNotice.size() <= 220
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFavoriteLocation(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'title', 'category', 'description', 'address', 'lat', 'lng', 'likesCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'title', 'category', 'description', 'address', 'lat', 'lng', 'imageDataUrl', 'likesCount', 'createdAt', 'updatedAt'])
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 90
+        && data.category in ['Tempat Tenang', 'Kafe & Santai', 'Taman & Alam', 'Ramah Hewan', 'Rute Favorit', 'Lainnya']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 320
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 220
+        && data.lat is number && data.lat >= -85 && data.lat <= 85
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 300000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,.+$'))))
+        && data.likesCount is number && data.likesCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidAppSetting(settingId, data) {
       return (settingId == 'adoption' && isValidAdoptionSettings(data))
         || (settingId == 'petshop' && isValidPetshopSettings(data))
-        || (settingId == 'christmas' && isValidChristmasThemeSettings(data));
+        || (settingId == 'christmas' && isValidChristmasThemeSettings(data))
+        || (settingId == 'map' && isValidMapSettings(data));
     }
 
     function isValidPetshopOrder(data) {
@@ -952,6 +986,37 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // 11. Public Favorite Locations (Peta Lunea)
+    match /favoriteLocations/{locationId} {
+      allow get: if isValidId(locationId) && isVerified();
+      allow list: if isVerified() && resource.data.lat is number;
+      allow create: if isValidId(locationId)
+        && isVerified()
+        && isValidFavoriteLocation(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(locationId)
+        && isVerified()
+        && isValidFavoriteLocation(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'address', 'lat', 'lng', 'imageDataUrl', 'updatedAt'])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+          )
+        );
+      allow delete: if isValidId(locationId) && isVerified() && (existing().authorId == request.auth.uid || isAdmin());
     }
   }
 }

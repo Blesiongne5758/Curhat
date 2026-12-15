@@ -10,6 +10,7 @@ export type ScreenId =
   | 'pets'
   | 'petshop'
   | 'vendor'
+  | 'peta'
   | 'profil'
   | 'admin';
 
@@ -459,3 +460,47 @@ export interface ChristmasThemeSettings {
   endDate?: string;
 }
 
+export type OpenSourceMapTileStyle =
+  | 'osm'
+  | 'carto_voyager'
+  | 'carto_dark'
+  | 'opentopo'
+  | 'cyclosm';
+
+export interface MapSettings {
+  enabled: boolean;
+  enableDrivingNavigation: boolean;
+  allowPublicFavorites: boolean;
+  tileStyle: OpenSourceMapTileStyle;
+  defaultCenterLat: number;
+  defaultCenterLng: number;
+  defaultZoom: number;
+  showSpeedometer: boolean;
+  voiceGuidanceEnabled: boolean;
+  moderationNotice: string;
+}
+
+export type FavoriteLocationCategory =
+  | 'Tempat Tenang'
+  | 'Kafe & Santai'
+  | 'Taman & Alam'
+  | 'Ramah Hewan'
+  | 'Rute Favorit'
+  | 'Lainnya';
+
+export interface FavoriteLocationPost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  title: string;
+  category: FavoriteLocationCategory;
+  description: string;
+  address: string;
+  lat: number;
+  lng: number;
+  imageDataUrl?: string;
+  likesCount: number;
+  isLiked?: boolean;
+  isMine?: boolean;
+  createdAtLabel: string;
+}

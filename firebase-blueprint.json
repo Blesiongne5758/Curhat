@@ -1235,6 +1235,84 @@
         }
       },
       "required": ["buyerId", "buyerName", "contact", "shippingAddress", "itemsSummary", "totalItemsCount", "subtotalIdr", "shippingFeeIdr", "handlingFeeIdr", "totalIdr", "status", "createdAt", "updatedAt"]
+    },
+    "MapSettings": {
+      "title": "MapSettings",
+      "description": "Admin-configurable open-source Leaflet/OSM map, driving navigation, and public favorite locations settings stored at /appSettings/map.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "enableDrivingNavigation": { "type": "boolean" },
+        "allowPublicFavorites": { "type": "boolean" },
+        "tileStyle": {
+          "type": "string",
+          "enum": ["osm", "carto_voyager", "carto_dark", "opentopo", "cyclosm"]
+        },
+        "defaultCenterLat": { "type": "number" },
+        "defaultCenterLng": { "type": "number" },
+        "defaultZoom": { "type": "number" },
+        "showSpeedometer": { "type": "boolean" },
+        "voiceGuidanceEnabled": { "type": "boolean" },
+        "moderationNotice": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enabled",
+        "enableDrivingNavigation",
+        "allowPublicFavorites",
+        "tileStyle",
+        "defaultCenterLat",
+        "defaultCenterLng",
+        "defaultZoom",
+        "showSpeedometer",
+        "voiceGuidanceEnabled",
+        "moderationNotice",
+        "updatedAt"
+      ]
+    },
+    "FavoriteLocationPost": {
+      "title": "FavoriteLocationPost",
+      "description": "Public favorite place pinned and shared by a Lunea community member.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 90 },
+        "category": {
+          "type": "string",
+          "enum": ["Tempat Tenang", "Kafe & Santai", "Taman & Alam", "Ramah Hewan", "Rute Favorit", "Lainnya"]
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 320 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "pattern": "^data:image/(jpeg|jpg|png|webp|gif);base64,.+$"
+        },
+        "likesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "title",
+        "category",
+        "description",
+        "address",
+        "lat",
+        "lng",
+        "likesCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1312,7 +1390,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AdoptionSettings" },
-      "description": "Application-wide adoption and petshop store configuration."
+      "description": "Application-wide adoption, petshop, christmas, and open-source map configuration."
     },
     "/petshopProducts/{productId}": {
       "schema": { "$ref": "#/entities/PetshopProduct" },
@@ -1321,6 +1399,10 @@
     "/petshopOrders/{orderId}": {
       "schema": { "$ref": "#/entities/PetshopOrder" },
       "description": "Customer Petshop orders with isolated shipping details."
+    },
+    "/favoriteLocations/{locationId}": {
+      "schema": { "$ref": "#/entities/FavoriteLocationPost" },
+      "description": "Public favorite locations pinned on Peta Lunea by users."
     }
   }
 }

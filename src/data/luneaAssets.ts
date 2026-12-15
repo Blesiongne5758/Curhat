@@ -29,9 +29,13 @@ import type {
   CommunityPoll,
   CommunityPost,
   DiaryEntry,
+  FavoriteLocationCategory,
+  FavoriteLocationPost,
   KaraokePlaylist,
   KaraokeRoom,
+  MapSettings,
   ModerationReport,
+  OpenSourceMapTileStyle,
   PetCategory,
   PetListing,
   PetshopProduct,
@@ -55,6 +59,153 @@ export const INITIAL_CHRISTMAS_SETTINGS: ChristmasThemeSettings = {
   startDate: '',
   endDate: '',
 };
+
+export interface MapTileProviderOption {
+  id: OpenSourceMapTileStyle;
+  label: string;
+  description: string;
+  urlTemplate: string;
+  attribution: string;
+  maxZoom: number;
+}
+
+export const MAP_TILE_PROVIDERS: Record<OpenSourceMapTileStyle, MapTileProviderOption> = {
+  osm: {
+    id: 'osm',
+    label: 'OpenStreetMap Standar',
+    description: 'Peta jalan lengkap komunitas OpenStreetMap gratis & terbaru.',
+    urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
+  },
+  carto_voyager: {
+    id: 'carto_voyager',
+    label: 'CARTO Voyager (Lembut)',
+    description: 'Tampilan bersih & hangat, nyaman dilihat saat berkendara siang hari.',
+    urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    maxZoom: 19,
+  },
+  carto_dark: {
+    id: 'carto_dark',
+    label: 'CARTO Dark Matter (Malam)',
+    description: 'Kontras gelap ramah mata untuk navigasi berkendara malam hari.',
+    urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    maxZoom: 19,
+  },
+  opentopo: {
+    id: 'opentopo',
+    label: 'OpenTopoMap (Alam & Kontur)',
+    description: 'Detail kontur taman, perbukitan, dan area hijau terbuka.',
+    urlTemplate: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors, SRTM &copy; OpenTopoMap',
+    maxZoom: 17,
+  },
+  cyclosm: {
+    id: 'cyclosm',
+    label: 'CyclOSM (Santai & Jalur Hijau)',
+    description: 'Menonjolkan jalur jalan santai, sepeda, taman, dan fasilitas publik.',
+    urlTemplate: 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors &copy; CyclOSM',
+    maxZoom: 19,
+  },
+};
+
+export const INITIAL_MAP_SETTINGS: MapSettings = {
+  enabled: true,
+  enableDrivingNavigation: true,
+  allowPublicFavorites: true,
+  tileStyle: 'carto_voyager',
+  defaultCenterLat: -6.2088,
+  defaultCenterLng: 106.8456,
+  defaultZoom: 13,
+  showSpeedometer: true,
+  voiceGuidanceEnabled: true,
+  moderationNotice:
+    'Bagikan hanya lokasi publik yang ramah, aman, dan bermanfaat untuk sesama sahabat Lunea.',
+};
+
+export const FAVORITE_LOCATION_CATEGORIES: {
+  id: FavoriteLocationCategory;
+  label: string;
+  icon: string;
+  accentHex: string;
+}[] = [
+  { id: 'Tempat Tenang', label: 'Tempat Tenang', icon: 'spa', accentHex: '#2563EB' },
+  { id: 'Kafe & Santai', label: 'Kafe & Santai', icon: 'local_cafe', accentHex: '#D97706' },
+  { id: 'Taman & Alam', label: 'Taman & Alam', icon: 'park', accentHex: '#15803D' },
+  { id: 'Ramah Hewan', label: 'Ramah Hewan', icon: 'pets', accentHex: '#DB2777' },
+  { id: 'Rute Favorit', label: 'Rute Favorit', icon: 'directions_car', accentHex: '#0F766E' },
+  { id: 'Lainnya', label: 'Lainnya', icon: 'place', accentHex: '#6D28D9' },
+];
+
+export const INITIAL_FAVORITE_LOCATIONS: FavoriteLocationPost[] = [
+  {
+    id: 'fav-loc-seed-1',
+    authorId: 'seed-nara',
+    authorName: 'Kak Nara',
+    title: 'Hutan Kota GBK — Sudut Tenang Sore',
+    category: 'Taman & Alam',
+    description:
+      'Area rumput luas dengan pepohonan teduh dan danau kecil. Cocok untuk tarik napas pelan atau duduk santai di sore hari.',
+    address: 'Jl. Pintu Satu Senayan, Gelora, Jakarta Pusat',
+    lat: -6.2183,
+    lng: 106.8035,
+    likesCount: 48,
+    isLiked: false,
+    isMine: false,
+    createdAtLabel: '2 hari lalu',
+  },
+  {
+    id: 'fav-loc-seed-2',
+    authorId: 'seed-raka',
+    authorName: 'Raka',
+    title: 'Taman Literasi Martha Christina Tiahahu',
+    category: 'Tempat Tenang',
+    description:
+      'Perpustakaan terbuka yang nyaman untuk menulis diary Lunea sambil menyeruput teh hangat.',
+    address: 'Jl. Sisingamangaraja, Blok M, Jakarta Selatan',
+    lat: -6.2435,
+    lng: 106.7989,
+    likesCount: 36,
+    isLiked: false,
+    isMine: false,
+    createdAtLabel: '1 hari lalu',
+  },
+  {
+    id: 'fav-loc-seed-3',
+    authorId: 'seed-salsa',
+    authorName: 'Salsa',
+    title: 'Taman Dog Park & Jalur Pagi Kemang',
+    category: 'Ramah Hewan',
+    description:
+      'Tempat favorit mengajak anabul jalan pagi, banyak pemilik hewan yang ramah dan area parkir mudah dijangkau.',
+    address: 'Kemang Timur, Jakarta Selatan',
+    lat: -6.2669,
+    lng: 106.8178,
+    likesCount: 29,
+    isLiked: false,
+    isMine: false,
+    createdAtLabel: '12 jam lalu',
+  },
+  {
+    id: 'fav-loc-seed-4',
+    authorId: 'seed-bintang',
+    authorName: 'Bintang',
+    title: 'Sudut Kopi Senja Menteng',
+    category: 'Kafe & Santai',
+    description:
+      'Pencahayaan hangat, musik akustik pelan, dan halaman belakang berangin sejuk untuk ngobrol santai.',
+    address: 'Jl. Teuku Umar, Menteng, Jakarta Pusat',
+    lat: -6.1932,
+    lng: 106.8358,
+    likesCount: 24,
+    isLiked: false,
+    isMine: false,
+    createdAtLabel: '5 jam lalu',
+  },
+];
 
 export const LUNEA_IMAGES = {
   welcomeHero:

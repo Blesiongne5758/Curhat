@@ -1067,7 +1067,13 @@ export function ProfilScreen({
 
             {activeSheet === 'about' && (
               <div className="flex flex-col items-center gap-gutter-md text-center">
-                <LuneaBrand variant="crest" />
+                <LuneaBrand
+                  variant="crest"
+                  onHeartClick={() => {
+                    setActiveSheet(null);
+                    onNavigate('peta');
+                  }}
+                />
                 <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Lunea adalah ruang aman untuk refleksi, dukungan komunitas, terapi suara karaoke &amp; podcast, serta adopsi hewan penuh kasih. You Don&apos;t Have to be OK.
                 </p>

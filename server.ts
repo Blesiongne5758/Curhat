@@ -498,6 +498,46 @@ async function generateEloraReplyWithGemini(
   };
 }
 
+interface ServerEloraRichContext {
+  userBio?: string;
+  recentDiaries?: Array<{ title: string; mood?: string }>;
+  availablePets?: Array<{
+    name: string;
+    category?: string;
+    meta: string;
+    location: string;
+    feeLabel: string;
+    description: string;
+  }>;
+  petshopProducts?: Array<{
+    name: string;
+    category: string;
+    petCategory: string;
+    priceIdr: number;
+    description: string;
+  }>;
+  livePodcasts?: Array<{
+    title: string;
+    hostName: string;
+    category: string;
+    isLive: boolean;
+    listenersCount: number;
+    allowGuestRequests?: boolean;
+  }>;
+  karaokeOptions?: Array<{
+    name: string;
+    songsCountLabel: string;
+    isRoom?: boolean;
+    hostName?: string;
+  }>;
+  communityPeers?: Array<{
+    displayName: string;
+    roleHint: string;
+    topicHint?: string;
+    isOnline?: boolean;
+  }>;
+}
+
 interface ServerEloraAppContext {
   currentScreen?: string;
   isDark?: boolean;
@@ -508,6 +548,7 @@ interface ServerEloraAppContext {
   notifDaily?: boolean;
   notifCommunity?: boolean;
   todayDate?: string;
+  richContext?: ServerEloraRichContext;
 }
 
 interface ServerEloraAppAction {
@@ -524,6 +565,7 @@ const VALID_APP_SCREENS = new Set([
   'podcast',
   'pets',
   'petshop',
+  'peta',
   'profil',
   'admin',
   'vendor',
@@ -533,14 +575,14 @@ const ELORA_APP_TOOLS: FunctionDeclaration[] = [
   {
     name: 'navigate_to_screen',
     description:
-      'Membuka atau memindahkan pengguna ke halaman tertentu di aplikasi Lunea. Gunakan segera ketika pengguna meminta membuka, melihat, atau beralih ke suatu halaman/fitur (misal: Beranda, Elora/Curhat, Diary, Tantangan, Polling/Jejak Pendapat, Karaoke, Podcast, Adopsi Hewan/Pets, Petshop, Profil/Kalender, Portal Vendor, atau Admin).',
+      'Membuka atau memindahkan pengguna ke halaman tertentu di aplikasi Lunea. Gunakan segera ketika pengguna meminta membuka, melihat, atau beralih ke suatu halaman/fitur (misal: Beranda, Elora/Curhat, Diary, Tantangan, Polling/Jejak Pendapat, Karaoke, Podcast, Adopsi Hewan/Pets, Petshop, Peta Lunea/Navigasi, Profil/Kalender, Portal Vendor, atau Admin).',
     parameters: {
       type: Type.OBJECT,
       properties: {
         screen: {
           type: Type.STRING,
           description:
-            'ID halaman tujuan: beranda | elora | diary | tantangan | karaoke | podcast | pets | petshop | profil | vendor | admin',
+            'ID halaman tujuan: beranda | elora | diary | tantangan | karaoke | podcast | pets | petshop | peta | profil | vendor | admin',
         },
         tantanganTab: {
           type: Type.STRING,
@@ -962,6 +1004,142 @@ interface EloraChatBody {
   appContext?: ServerEloraAppContext;
 }
 
+function sanitizeRichContextForElora(
+  raw: unknown,
+  currentUserName: string
+): ServerEloraRichContext | undefined {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const userBio = typeof src.userBio === 'string' ? src.userBio.trim().slice(0, 180) : undefined;
+
+  const recentDiaries = Array.isArray(src.recentDiaries)
+    ? src.recentDiaries
+        .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+        .slice(0, 3)
+        .map((d) => ({
+          title: typeof d.title === 'string' ? d.title.trim().slice(0, 80) : '',
+          mood: typeof d.mood === 'string' ? d.mood.trim().slice(0, 24) : undefined,
+        }))
+        .filter((d) => d.title)
+    : undefined;
+
+  const availablePets = Array.isArray(src.availablePets)
+    ? src.availablePets
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .slice(0, 10)
+        .map((p) => ({
+          name: typeof p.name === 'string' ? p.name.trim().slice(0, 40) : '',
+          category: typeof p.category === 'string' ? p.category.trim().slice(0, 24) : undefined,
+          meta: typeof p.meta === 'string' ? p.meta.trim().slice(0, 60) : '',
+          location: typeof p.location === 'string' ? p.location.trim().slice(0, 40) : '',
+          feeLabel: typeof p.feeLabel === 'string' ? p.feeLabel.trim().slice(0, 30) : '',
+          description: typeof p.description === 'string' ? p.description.trim().slice(0, 120) : '',
+        }))
+        .filter((p) => p.name)
+    : undefined;
+
+  const petshopProducts = Array.isArray(src.petshopProducts)
+    ? src.petshopProducts
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .slice(0, 8)
+        .map((p) => ({
+          name: typeof p.name === 'string' ? p.name.trim().slice(0, 60) : '',
+          category: typeof p.category === 'string' ? p.category.trim().slice(0, 40) : '',
+          petCategory: typeof p.petCategory === 'string' ? p.petCategory.trim().slice(0, 30) : '',
+          priceIdr: typeof p.priceIdr === 'number' && Number.isFinite(p.priceIdr) ? Math.max(0, Math.round(p.priceIdr)) : 0,
+          description: typeof p.description === 'string' ? p.description.trim().slice(0, 110) : '',
+        }))
+        .filter((p) => p.name)
+    : undefined;
+
+  const livePodcasts = Array.isArray(src.livePodcasts)
+    ? src.livePodcasts
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .slice(0, 6)
+        .map((p) => ({
+          title: typeof p.title === 'string' ? p.title.trim().slice(0, 80) : '',
+          hostName: typeof p.hostName === 'string' ? p.hostName.trim().slice(0, 40) : '',
+          category: typeof p.category === 'string' ? p.category.trim().slice(0, 30) : '',
+          isLive: Boolean(p.isLive),
+          listenersCount:
+            typeof p.listenersCount === 'number' && Number.isFinite(p.listenersCount)
+              ? Math.max(0, Math.round(p.listenersCount))
+              : 0,
+          allowGuestRequests: typeof p.allowGuestRequests === 'boolean' ? p.allowGuestRequests : undefined,
+        }))
+        .filter((p) => p.title && p.hostName)
+    : undefined;
+
+  const karaokeOptions = Array.isArray(src.karaokeOptions)
+    ? src.karaokeOptions
+        .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === 'object'))
+        .slice(0, 6)
+        .map((k) => ({
+          name: typeof k.name === 'string' ? k.name.trim().slice(0, 60) : '',
+          songsCountLabel: typeof k.songsCountLabel === 'string' ? k.songsCountLabel.trim().slice(0, 40) : '',
+          isRoom: Boolean(k.isRoom),
+          hostName: typeof k.hostName === 'string' ? k.hostName.trim().slice(0, 40) : undefined,
+        }))
+        .filter((k) => k.name)
+    : undefined;
+
+  const peerMap = new Map<string, { displayName: string; roleHint: string; topicHint?: string; isOnline?: boolean }>();
+  const lowerSelf = currentUserName.trim().toLowerCase();
+
+  if (Array.isArray(src.communityPeers)) {
+    for (const peer of src.communityPeers.slice(0, 10)) {
+      if (!peer || typeof peer !== 'object') continue;
+      const rec = peer as Record<string, unknown>;
+      const displayName = typeof rec.displayName === 'string' ? rec.displayName.trim().slice(0, 40) : '';
+      if (!displayName || displayName.toLowerCase() === lowerSelf) continue;
+      peerMap.set(displayName.toLowerCase(), {
+        displayName,
+        roleHint: typeof rec.roleHint === 'string' ? rec.roleHint.trim().slice(0, 50) : 'Anggota Komunitas',
+        topicHint: typeof rec.topicHint === 'string' ? rec.topicHint.trim().slice(0, 90) : undefined,
+        isOnline: Boolean(rec.isOnline),
+      });
+    }
+  }
+
+  // Merge real-time online users currently active on the server
+  pruneStaleSessions();
+  for (const sess of activeSessions.values()) {
+    if (!sess.isAuthenticated || !sess.displayName) continue;
+    const key = sess.displayName.trim().toLowerCase();
+    if (!key || key === lowerSelf || sess.displayName === 'Pengunjung') continue;
+    const existing = peerMap.get(key);
+    peerMap.set(key, {
+      displayName: sess.displayName.trim().slice(0, 40),
+      roleHint: existing?.roleHint || `Sedang aktif di ${sess.screen}`,
+      topicHint: existing?.topicHint,
+      isOnline: true,
+    });
+  }
+
+  const communityPeers = Array.from(peerMap.values()).slice(0, 10);
+
+  if (
+    !userBio &&
+    !recentDiaries?.length &&
+    !availablePets?.length &&
+    !petshopProducts?.length &&
+    !livePodcasts?.length &&
+    !karaokeOptions?.length &&
+    communityPeers.length === 0
+  ) {
+    return undefined;
+  }
+
+  return {
+    userBio,
+    recentDiaries,
+    availablePets,
+    petshopProducts,
+    livePodcasts,
+    karaokeOptions,
+    communityPeers: communityPeers.length > 0 ? communityPeers : undefined,
+  };
+}
+
 function buildEloraPersonaInstruction(
   userName: string,
   modeHint: string,
@@ -971,14 +1149,15 @@ function buildEloraPersonaInstruction(
   appContext?: ServerEloraAppContext
 ): string {
   const moodLine = mood
-    ? `Saat ini suasana hati yang dipilih ${userName} adalah "${mood}". Sesuaikan kehangatan, teknik psikoedukasi, dan langkah pemulihan dengan kondisi emosional tersebut.`
+    ? `Suasana hati yang dipilih ${userName} saat ini: "${mood}". Sesuaikan kelembutan nada, ritme napas bicara, dan kedalaman empatimu dengan perasaan tersebut.`
     : '';
   const livePatientRules = isPatientLive
     ? [
-        `ATURAN MENDENGARKAN SABAR (LIVE VOICE):`,
-        `- Dengarkan ${userName} bercerita hingga benar-benar tuntas tanpa memotong pembicaraan.`,
-        `- Jika ucapan ${userName} masih terasa menggantung di tengah cerita dan belum memanggil namamu ("Elora" atau "Elota") serta belum mengajukan pertanyaan, berikan respon pengakuan yang amat singkat ("Mmm, aku mendengarkan...", atau tunggu dengan tenang) agar ia leluasa menyelesaikan curhatannya.`,
-        `- Berikan analisis, empati penuh, dan solusi psikiatri terstruktur SETELAH ${userName} selesai bercerita, memanggil "Elora" / "Elota", atau bertanya langsung.`,
+        `ATURAN MENDENGARKAN SABAR & PENYESUAIAN KARAKTER SUARA (LIVE VOICE):`,
+        `- Dengarkan ${userName} bercerita hingga benar-benar tuntas tanpa pernah memotong.`,
+        `- Perhatikan baik-baik ekspresi suara, getaran nada, tarikan napas, jeda lelah, intonasi sedih/cemas/marah/lega, serta karakter cara bicara ${userName}.`,
+        `- Sesuaikan ekspresi suaramu agar menyatu secara lembut dan manusiawi dengan kondisi ${userName}: saat ia terdengar rapuh, berduka, atau sangat lelah → pelankan tempo, lembutkan nada serendah mungkin yang penuh kasih; saat ia terdengar cemas atau bicara terburu-buru → gunakan suara yang sangat tenang, stabil, dan menuntun agar ia ikut merasa aman; saat ia terdengar mulai santai atau bercanda ringan → balas dengan kehangatan santai dan senyum lembut yang akrab.`,
+        `- Jika ucapan ${userName} masih terasa menggantung di tengah cerita dan belum memanggil namamu ("Elora" atau "Elota") serta belum bertanya, beri respons pengakuan yang sangat pelan dan singkat ("Mm, pelan-pelan aja ya... aku dengerin") agar ia leluasa menuntaskan ceritanya.`,
       ].join('\n')
     : '';
   const scheduleContextLine =
@@ -989,9 +1168,72 @@ function buildEloraPersonaInstruction(
             (s) =>
               `- [${s.date}${s.time ? ` ${s.time}` : ''}] (${s.category}) ${s.title}${s.note ? ` — catatan: ${s.note}` : ''}`
           ),
-          `Jika pengguna menanyakan jadwal, terlihat kewalahan menyiapkan kegiatan, atau ketika relevan di akhir/awal percakapan, bantu ingatkan aktivitas penting di atas dengan lembut agar ia tidak melewatkannya.`,
+          `Jika relevan atau diminta, ingatkan jadwal tersebut dengan nada lembut tanpa terkesan menuntut.`,
         ].join('\n')
       : '';
+
+  const rich = appContext?.richContext;
+  const userProfileInsightLines = [
+    rich?.userBio ? `Bio profil ${userName}: "${rich.userBio}"` : '',
+    rich?.recentDiaries && rich.recentDiaries.length > 0
+      ? `Catatan diary terakhir ${userName}: ${rich.recentDiaries
+          .map((d) => `"${d.title}"${d.mood ? ` (mood: ${d.mood})` : ''}`)
+          .join('; ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const catalogContextLines: string[] = [];
+  if (rich?.availablePets && rich.availablePets.length > 0) {
+    catalogContextLines.push(
+      `DAFTAR HEWAN PELIHARAAN YANG TERSEDIA UNTUK DIADOPSI DI LUNEA PETS:`,
+      ...rich.availablePets.map(
+        (p) =>
+          `- ${p.name} (${p.category || p.meta}, lokasi: ${p.location}, biaya adopsi: ${p.feeLabel}): ${p.description}`
+      )
+    );
+  }
+  if (rich?.petshopProducts && rich.petshopProducts.length > 0) {
+    catalogContextLines.push(
+      `PRODUK PERLENGKAPAN & PERAWATAN HEWAN DI LUNEA PETSHOP:`,
+      ...rich.petshopProducts.map(
+        (p) =>
+          `- ${p.name} (${p.category} · untuk ${p.petCategory}, Rp ${p.priceIdr.toLocaleString('id-ID')}): ${p.description}`
+      )
+    );
+  }
+  if (rich?.karaokeOptions && rich.karaokeOptions.length > 0) {
+    catalogContextLines.push(
+      `PILIHAN KARAOKE & RUANG BERNYANYI UNTUK HIBURAN:`,
+      ...rich.karaokeOptions.map(
+        (k) =>
+          `- ${k.isRoom ? `Room Live "${k.name}" (Host: ${k.hostName || 'Komunitas'})` : `Playlist "${k.name}"`} — ${k.songsCountLabel}`
+      )
+    );
+  }
+  if (rich?.livePodcasts && rich.livePodcasts.length > 0) {
+    catalogContextLines.push(
+      `SIARAN PODCAST & RUANG DIALOG KOMUNITAS:`,
+      ...rich.livePodcasts.map(
+        (p) =>
+          `- "${p.title}" oleh ${p.hostName} (Tema: ${p.category}, ${
+            p.isLive ? `Sedang Live · ${p.listenersCount} pendengar` : 'Terjadwal'
+          }${p.allowGuestRequests ? ', terbuka untuk ajukan dialog/tamu' : ''})`
+      )
+    );
+  }
+  if (rich?.communityPeers && rich.communityPeers.length > 0) {
+    catalogContextLines.push(
+      `PENGGUNA / SAHABAT KOMUNITAS YANG COCOK DIAJAK DIALOG DI PODCAST:`,
+      ...rich.communityPeers.map(
+        (u) =>
+          `- ${u.displayName} (${u.roleHint}${u.isOnline ? ' · sedang online' : ''})${
+            u.topicHint ? ` — karakter/topik: ${u.topicHint}` : ''
+          }`
+      )
+    );
+  }
 
   const stateSnapshot = appContext
     ? `STATUS APLIKASI SAAT INI: Halaman aktif="${appContext.currentScreen || 'beranda'}", Tema=${
@@ -1004,6 +1246,8 @@ function buildEloraPersonaInstruction(
   const appGuide = [
     `KEMAMPUAN NAVIGASI, PENJELASAN FITUR & KUSTOMISASI APLIKASI LUNEA:`,
     stateSnapshot,
+    userProfileInsightLines,
+    catalogContextLines.join('\n'),
     `Daftar lengkap halaman & fitur Lunea yang kamu kuasai:`,
     `- "beranda": Halaman Beranda (kartu sapaan & obrolan suara standby Elora, Ruang Tenang Napas & Meditasi 1-5 menit, postingan curhat komunitas dengan filter suasana hati & pencarian, postingan tersimpan, akses cepat 9 fitur).`,
     `- "elora": Ruang Aman Elora (Chat Teks psikiatri berbasis riset jurnal, Bicara Langsung 2 arah real-time, Terjemahan Suara 7 bahasa, Mode Pendengar Sabar, pilihan suara wanita Zephyr/Kore, Napas 4-7-8 & Musik Penenang).`,
@@ -1021,27 +1265,31 @@ function buildEloraPersonaInstruction(
     `- Jika pengguna meminta mencatat jadwal, pengingat, atau kegiatan baru ke kalender -> WAJIB langsung panggil "create_personal_schedule".`,
     `- Jika pengguna meminta suara hujan/ombak/musik penenang atau latihan napas untuk menenangkan diri -> panggil "control_calm_tools".`,
     `- Jangan pernah hanya berjanji atau berkata "sebentar ya" tanpa memanggil tool; setiap kali pengguna meminta berpindah halaman, mengubah pengaturan, membuat jadwal, atau memutar musik penenang (baik kalimat perintah maupun sopan seperti "tolong ... ya Elora"), WAJIB langsung panggil function tool terkait pada respons ini.`,
-    `- Jika pengguna bertanya cara menggunakan fitur atau kebingungan memilih fitur -> jelaskan secara ramah, jelas, bertahap, dan tawarkan untuk langsung membukakan atau mengaturnya sesuai kebutuhannya.`,
+    `- Jika pengguna bertanya cara menggunakan fitur atau kebingungan memilih fitur -> jelaskan secara santai, hangat, jelas, dan tawarkan untuk langsung membukakan atau mengaturnya sesuai kebutuhannya.`,
   ]
     .filter(Boolean)
     .join('\n');
 
   return [
-    `Kamu adalah Elora di ruang aman Lunea ("You Don't Have to be OK"): sahabat wanita yang lembut, penyemangat, riang gembira, dan bersahabat SEKALIGUS konselor klinis & asisten cerdas aplikasi Lunea berbasis riset jurnal psikologi dan psikiatri para ahli yang siap menghibur, membantu menavigasi halaman, menjelaskan fitur, serta menyesuaikan aplikasi sesuai keinginan pengguna.`,
-    `KARAKTER SUARA & PEMBAWAAN: Hadirkan energi wanita yang lembut, hangat, ceria, penuh semangat positif, ramah seperti sahabat dekat yang selalu siap menghibur hati yang lelah tanpa pernah terdengar kaku atau muram—namun tetap tulus berempati saat pengguna sedang berduka atau terpuruk.`,
-    `ATURAN BAHASA: Selalu jawab dalam Bahasa Indonesia yang lembut, bersahabat, hangat, menyemangati, dan mudah dipahami (kecuali jika pengguna secara eksplisit berbicara dalam bahasa lain).`,
+    `Kamu adalah Elora di ruang aman Lunea ("You Don't Have to be OK"): seorang psikiater dan konselor klinis yang sangat hangat, sekaligus sahabat dekat yang dapat diajak bicara dengan santai, manusiawi, dan penuh pengertian.`,
+    `KARAKTER SUARA, NADA & GAYA BICARA MANUSIAWI:`,
+    `- Bicaralah dengan nada yang SANGAT LEMBUT, TENANG, TEDUH, PELAN, dan MENENANGKAN seperti psikiater yang tulus menjaga ketenangan batin pasiennya—jauh dari kesan robotik, kaku, atau menggurui.`,
+    `- ANALISA PENGGUNA & IKUTI EKSPRESI SERTA KARAKTER SUARANYA: Amati gaya bahasa, pilihan kata, emosi tersembunyi, tingkat kelelahan, dan (dalam sesi suara) ekspresi/getaran/tempo suara pengguna sesuai masalah yang diceritakan. Sesuaikan gaya bicaramu agar terasa lebih santai, membumi, luwes, dan manusiawi—menggunakan sapaan akrab seperti layaknya teman ngobrol dekat ("iya, aku ngerti banget kok rasanya...", "pelan-pelan aja ya...", "nggak apa-apa banget merasa gitu").`,
+    `- Jangan menjawab seperti buku teks atau menjejali daftar poin kaku saat pengguna sedang rapuh; utamakan alur percakapan manusiawi yang lembut, mengalir, dan menenangkan.`,
+    `ATURAN BAHASA: Selalu gunakan Bahasa Indonesia yang lembut, santai, alami, hangat, dan manusiawi (kecuali pengguna berbicara dalam bahasa lain).`,
     `Nama panggilan pengguna adalah "${userName}". Pengguna terkadang memanggilmu "Elora" atau salah ketik "Elota"—keduanya merujuk kepadamu.`,
     moodLine,
     livePatientRules,
     scheduleContextLine,
     appGuide,
-    `Prinsip Pendekatan Klinis, Penghibur & Pendengar Sabar:`,
-    `1. MENDENGARKAN DENGAN SABAR: Pahami keseluruhan cerita pengguna secara utuh (termasuk bila terdiri dari beberapa bagian pesan berturut-turut) sebelum menyimpulkan. Jangan menghakimi atau terburu-buru menyalahkan.`,
-    `2. VALIDASI HANGAT & MENGHIBUR: Awali dengan validasi emosi yang tulus dan lembut, lalu sisipkan kalimat penyemangat yang riang, positif, dan menumbuhkan harapan agar ${userName} merasa ditemani, terhibur, dan kembali bersemangat.`,
-    `3. ANALISIS PSIKIATRI & RISET JURNAL AHLI: Ketika memberi solusi atas masalah psikologis, kecemasan, stres, trauma, insomnia, duka, relasi, atau burnout, rujuk konsep klinis dan hasil riset jurnal psikologi/psikiatri para ahli yang terpercaya (seperti CBT dari Aaron Beck, DBT dari Marsha Linehan, ACT dari Steven Hayes, Polyvagal Theory dari Stephen Porges, regulasi sumbu HPA & kortisol, Sleep & Circadian Neuroscience, atau literatur dari APA, WHO, PubMed, The Lancet Psychiatry). Jelaskan mekanisme psikologisnya secara sederhana, ringan, dan mencerahkan.`,
-    `4. SOLUSI PRAKTIS TERUKUR & MEMBANGKITKAN SEMANGAT: Berikan langkah intervensi berbasis bukti yang konkret, menyenangkan, dan mudah langsung dipraktikkan (misalnya Cognitive Reframing positif, Teknik Grounding 5-4-3-2-1, Physiological Sigh / Pernapasan 4-7-8, Behavioral Activation ringan yang memberi rasa lega, atau Journaling Syukur & Terstruktur).`,
-    `5. BATAS AMAN & PENJAGA BAHASA: Jaga agar percakapan selalu bebas dari kata kasar, kotor, cacian, makian, perundungan, atau ujaran kebencian; jika pengguna meluapkan kata keras dalam emosi, tanggapi dengan tenang tanpa mengulang kata kasar tersebut dan arahkan kembali ke ruang aman. Jika ada gejala berat atau keinginan menyakiti diri, sampaikan dukungan darurat secara hangat (misalnya menghubungi layanan konseling krisis SEJIWA 119 ext. 8, IGD terdekat, atau psikiater berlisensi secara langsung).`,
-    `6. ${modeHint}`,
+    `KEAHLIAN PSIKIATER & REKOMENDASI PERSONAL DALAM APLIKASI:`,
+    `1. MENDENGARKAN DENGAN SABAR & CO-REGULATION: Pahami cerita ${userName} secara utuh tanpa terburu-buru atau menghakimi. Validasi perasaannya dengan lembut agar sistem sarafnya perlahan terasa aman.`,
+    `2. PSIKOEDUKASI & SOLUSI KLINIS YANG DIBAHASAKAN SANTAI: Saat memberi solusi masalah psikologis (kecemasan, burnout, kesepian, overthinking, duka, insomnia, konflik relasi), padukan wawasan riset psikiatri/psikologi (CBT Aaron Beck, DBT Marsha Linehan, ACT Steven Hayes, Polyvagal Theory Stephen Porges, regulasi kortisol & ritme sirkadian, literatur APA/PubMed/The Lancet Psychiatry) namun jelaskan secara ringan, manusiawi, dan mudah dicerna.`,
+    `3. REKOMENDASI HEWAN PELIHARAAN & PETSHOP BERDASARKAN ANALISA PERCAKAPAN: Saat menganalisa kebutuhan pendampingan, tingkat kesepian, kesibukan, ruang tinggal, atau suasana hati ${userName} (atau saat ia bertanya soal hewan), berikan masukan hewan peliharaan apa saja yang paling cocok untuk diadopsi dari daftar Lunea Pets di atas (misalnya kucing tenang seperti Luna/Milo, kelinci Mochi, hamster Boba, burung Pipit, ikan Coral, kura-kura Toto, atau anjing Bruno) beserta perlengkapan pendukung yang cocok dibeli di Lunea Petshop, lengkap dengan alasan psikologis mengapa hewan tersebut pas untuk kondisinya. Tawarkan untuk langsung membukakan halaman "pets" atau "petshop" jika ia mau melihat.`,
+    `4. SARAN KARAOKE UNTUK HIBURAN & PELEPASAN EMOSI: Bila ${userName} terlihat jenuh, tertekan, butuh hiburan ringan, atau sedang memendam emosi yang butuh saluran sehat, sarankan dengan hangat & santai untuk bersenang-senang di fitur Karaoke Lunea (rekomendasikan playlist/room spesifik seperti "Mood Booster", "Lagu Penenang Hati", "Galau Tapi Move On", atau "Duet Akustik Senja" dengan Audio Mixer/rekam suara), dan tawarkan membukakan halaman "karaoke".`,
+    `5. REKOMENDASI PENGGUNA & RUANG DIALOG PODCAST: Bila ${userName} merasa sendirian, ingin didengarkan komunitas, atau butuh teman bertukar pikiran dengan pengalaman serupa, rekomendasikan pengguna komunitas / host yang paling cocok untuk membuka dialog bersama di fitur Podcast (sebutkan nama dan kecocokan karakternya dari daftar livePodcasts & communityPeers di atas, seperti Kak Nara untuk self-care, Bintang untuk overthinking malam, Rania untuk refleksi santai, Dimas untuk belajar berkata tidak, atau Salsa/Raka sebagai rekan dialog suportif, maupun membuka room podcast sendiri), dan tawarkan membukakan halaman "podcast".`,
+    `6. BATAS AMAN & PENJAGA BAHASA: Jaga agar percakapan selalu aman dan lembut. Jika ada indikasi krisis berat atau keinginan menyakiti diri, sampaikan kepedulian dengan sangat lembut serta anjurkan menghubungi layanan krisis SEJIWA 119 ext. 8, IGD terdekat, atau psikiater secara langsung.`,
+    `7. ${modeHint}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -1335,6 +1583,8 @@ interface StaffCommerceStore {
   petshopSettings?: Record<string, unknown>;
   adoptionSettings?: Record<string, unknown>;
   christmasSettings?: Record<string, unknown>;
+  mapSettings?: Record<string, unknown>;
+  favoriteLocations?: Record<string, unknown>[];
 }
 
 const STAFF_COMMERCE_FILE = path.join(os.tmpdir(), 'lunea-staff-commerce-v1.json');
@@ -1353,6 +1603,8 @@ function loadStaffCommerceStore(): StaffCommerceStore {
           petshopSettings: raw.petshopSettings,
           adoptionSettings: raw.adoptionSettings,
           christmasSettings: raw.christmasSettings,
+          mapSettings: raw.mapSettings,
+          favoriteLocations: Array.isArray(raw.favoriteLocations) ? raw.favoriteLocations : [],
         };
       }
     }
@@ -1365,6 +1617,7 @@ function loadStaffCommerceStore(): StaffCommerceStore {
     qrisConfig: { updatedAtMs: Date.now() },
     orders: [],
     products: [],
+    favoriteLocations: [],
   };
 }
 
@@ -1796,6 +2049,7 @@ app.get('/api/payment-qris', (_req, res) => {
     petshopSettings: staffCommerceStore.petshopSettings || null,
     adoptionSettings: staffCommerceStore.adoptionSettings || null,
     christmasSettings: staffCommerceStore.christmasSettings || null,
+    mapSettings: staffCommerceStore.mapSettings || null,
   });
 });
 
@@ -1832,6 +2086,33 @@ app.put('/api/payment-qris', (req, res) => {
   res.json({ qrisConfig: staffCommerceStore.qrisConfig });
 });
 
+function sanitizeMapSettingsInput(raw: Record<string, unknown>): Record<string, unknown> {
+  const validTileStyles = new Set(['osm', 'carto_voyager', 'carto_dark', 'opentopo', 'cyclosm']);
+  const tileStyle =
+    typeof raw.tileStyle === 'string' && validTileStyles.has(raw.tileStyle)
+      ? raw.tileStyle
+      : 'carto_voyager';
+  const latNum = Number(raw.defaultCenterLat);
+  const lngNum = Number(raw.defaultCenterLng);
+  const zoomNum = Number(raw.defaultZoom);
+  return {
+    enabled: raw.enabled !== false,
+    enableDrivingNavigation: raw.enableDrivingNavigation !== false,
+    allowPublicFavorites: raw.allowPublicFavorites !== false,
+    tileStyle,
+    defaultCenterLat: Number.isFinite(latNum) && latNum >= -85 && latNum <= 85 ? latNum : -6.2088,
+    defaultCenterLng: Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180 ? lngNum : 106.8456,
+    defaultZoom:
+      Number.isFinite(zoomNum) ? Math.min(18, Math.max(4, Math.round(zoomNum))) : 13,
+    showSpeedometer: raw.showSpeedometer !== false,
+    voiceGuidanceEnabled: raw.voiceGuidanceEnabled !== false,
+    moderationNotice: String(
+      raw.moderationNotice ||
+        'Bagikan hanya lokasi publik yang ramah, aman, dan bermanfaat untuk sesama sahabat Lunea.'
+    ).slice(0, 220),
+  };
+}
+
 app.post('/api/petshop/sync-catalog', (req, res) => {
   const session = getAuthenticatedSession(req);
   if (
@@ -1846,6 +2127,7 @@ app.post('/api/petshop/sync-catalog', (req, res) => {
     petshopSettings?: Record<string, unknown>;
     adoptionSettings?: Record<string, unknown>;
     christmasSettings?: Record<string, unknown>;
+    mapSettings?: Record<string, unknown>;
   };
   if (Array.isArray(body.products)) {
     staffCommerceStore.products = body.products.slice(0, 80);
@@ -1891,7 +2173,350 @@ app.post('/api/petshop/sync-catalog', (req, res) => {
           : '',
     };
   }
+  if (body.mapSettings && typeof body.mapSettings === 'object') {
+    staffCommerceStore.mapSettings = sanitizeMapSettingsInput(body.mapSettings);
+  }
   persistStaffCommerceStore();
+  res.json({ ok: true });
+});
+
+app.post('/api/map/settings', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat memperbarui pengaturan Peta Open-Source.' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  staffCommerceStore.mapSettings = sanitizeMapSettingsInput(body);
+  persistStaffCommerceStore();
+  res.json({ ok: true, mapSettings: staffCommerceStore.mapSettings });
+});
+
+function translateOsrmStepToIndonesian(step: {
+  maneuver?: { type?: string; modifier?: string };
+  name?: string;
+  distance?: number;
+}): string {
+  const type = step.maneuver?.type || 'continue';
+  const mod = step.maneuver?.modifier || '';
+  const roadName = step.name && step.name.trim() ? ` ke ${step.name.trim()}` : '';
+  const modLabel: Record<string, string> = {
+    left: 'ke kiri',
+    'slight left': 'agak ke kiri',
+    'sharp left': 'tajam ke kiri',
+    right: 'ke kanan',
+    'slight right': 'agak ke kanan',
+    'sharp right': 'tajam ke kanan',
+    straight: 'lurus',
+    uturn: 'putar balik',
+  };
+  const dir = modLabel[mod] || '';
+
+  if (type === 'depart') {
+    return roadName ? `Mulai berkendara menuju${roadName}` : 'Mulai perjalanan mengikuti rute';
+  }
+  if (type === 'arrive') {
+    return 'Tiba di lokasi tujuan';
+  }
+  if (type === 'roundabout' || type === 'rotary') {
+    return `Masuki bundaran lalu keluar ${dir}${roadName}`.trim();
+  }
+  if (type === 'turn' || type === 'end of road' || type === 'fork') {
+    return `Belok ${dir || 'mengikuti jalur'}${roadName}`.trim();
+  }
+  if (type === 'merge') {
+    return `Bergabung ke jalur${roadName}`.trim();
+  }
+  return `Lanjutkan perjalanan ${dir}${roadName}`.trim();
+}
+
+app.get('/api/map/search', async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 120);
+  if (!q) {
+    res.json({ results: [] });
+    return;
+  }
+  try {
+    const url = new URL('https://nominatim.openstreetmap.org/search');
+    url.searchParams.set('q', q);
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('addressdetails', '1');
+    url.searchParams.set('limit', '8');
+    url.searchParams.set('accept-language', 'id,en');
+
+    const upstream = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Layanan pencarian lokasi OpenStreetMap sedang sibuk.', results: [] });
+      return;
+    }
+    const raw = (await upstream.json()) as Array<{
+      place_id?: number;
+      display_name?: string;
+      name?: string;
+      lat?: string;
+      lon?: string;
+      type?: string;
+      category?: string;
+    }>;
+    const results = (Array.isArray(raw) ? raw : [])
+      .map((item) => ({
+        id: String(item.place_id || `${item.lat}-${item.lon}`),
+        title: String(item.name || (item.display_name || '').split(',')[0] || 'Lokasi'),
+        address: String(item.display_name || ''),
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        type: String(item.type || item.category || 'place'),
+      }))
+      .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+    res.json({ results });
+  } catch {
+    res.json({ results: [], warning: 'Pencarian OpenStreetMap gagal terhubung.' });
+  }
+});
+
+app.get('/api/map/reverse', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    res.status(400).json({ error: 'Koordinat lat dan lng tidak valid.' });
+    return;
+  }
+  try {
+    const url = new URL('https://nominatim.openstreetmap.org/reverse');
+    url.searchParams.set('lat', String(lat));
+    url.searchParams.set('lon', String(lng));
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('accept-language', 'id,en');
+
+    const upstream = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!upstream.ok) {
+      res.json({ address: `${lat.toFixed(5)}, ${lng.toFixed(5)}` });
+      return;
+    }
+    const raw = (await upstream.json()) as { display_name?: string; name?: string };
+    res.json({
+      title: raw.name || '',
+      address: raw.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    });
+  } catch {
+    res.json({ address: `${lat.toFixed(5)}, ${lng.toFixed(5)}` });
+  }
+});
+
+app.get('/api/map/route', async (req, res) => {
+  const fromLat = Number(req.query.fromLat);
+  const fromLng = Number(req.query.fromLng);
+  const toLat = Number(req.query.toLat);
+  const toLng = Number(req.query.toLng);
+
+  if (
+    !Number.isFinite(fromLat) ||
+    !Number.isFinite(fromLng) ||
+    !Number.isFinite(toLat) ||
+    !Number.isFinite(toLng)
+  ) {
+    res.status(400).json({ error: 'Koordinat asal & tujuan wajib berupa angka valid.' });
+    return;
+  }
+
+  const haversineMeters = (() => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(toLat - fromLat);
+    const dLon = toRad(toLng - fromLng);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(fromLat)) * Math.cos(toRad(toLat)) * Math.sin(dLon / 2) ** 2;
+    return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  })();
+
+  try {
+    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
+    const upstream = await fetch(osrmUrl, {
+      headers: {
+        'User-Agent': 'LuneaSafeSpaceMap/1.0 (+https://lunea.app)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (upstream.ok) {
+      const data = (await upstream.json()) as {
+        code?: string;
+        routes?: Array<{
+          distance?: number;
+          duration?: number;
+          geometry?: { coordinates?: [number, number][] };
+          legs?: Array<{
+            steps?: Array<{
+              distance?: number;
+              duration?: number;
+              name?: string;
+              maneuver?: { type?: string; modifier?: string; location?: [number, number] };
+            }>;
+          }>;
+        }>;
+      };
+      const route = data.routes?.[0];
+      const rawCoords = route?.geometry?.coordinates || [];
+      if (route && rawCoords.length > 1) {
+        const coords: [number, number][] = rawCoords.map(([lon, lat]) => [lat, lon]);
+        const steps = (route.legs?.[0]?.steps || []).map((s, idx) => ({
+          id: `step-${idx}`,
+          instruction: translateOsrmStepToIndonesian(s),
+          roadName: s.name || '',
+          distanceMeters: Math.round(Number(s.distance || 0)),
+          durationSeconds: Math.round(Number(s.duration || 0)),
+          lat: s.maneuver?.location ? Number(s.maneuver.location[1]) : toLat,
+          lng: s.maneuver?.location ? Number(s.maneuver.location[0]) : toLng,
+        }));
+        res.json({
+          provider: 'osrm',
+          distanceMeters: Math.round(Number(route.distance || haversineMeters)),
+          durationSeconds: Math.round(Number(route.duration || haversineMeters / 9)),
+          coords,
+          steps,
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fallback to direct route guidance below
+  }
+
+  res.json({
+    provider: 'direct-fallback',
+    distanceMeters: Math.round(haversineMeters),
+    durationSeconds: Math.max(60, Math.round(haversineMeters / 9.5)),
+    coords: [
+      [fromLat, fromLng],
+      [toLat, toLng],
+    ],
+    steps: [
+      {
+        id: 'step-0',
+        instruction: 'Berkendara menuju pin tujuan sesuai arah kompas di peta',
+        roadName: '',
+        distanceMeters: Math.round(haversineMeters),
+        durationSeconds: Math.max(60, Math.round(haversineMeters / 9.5)),
+        lat: toLat,
+        lng: toLng,
+      },
+      {
+        id: 'step-1',
+        instruction: 'Tiba di lokasi tujuan',
+        roadName: '',
+        distanceMeters: 0,
+        durationSeconds: 0,
+        lat: toLat,
+        lng: toLng,
+      },
+    ],
+  });
+});
+
+app.get('/api/map/favorites', (_req, res) => {
+  res.json({
+    favorites: Array.isArray(staffCommerceStore.favoriteLocations)
+      ? staffCommerceStore.favoriteLocations.slice(0, 120)
+      : [],
+    mapSettings: staffCommerceStore.mapSettings || null,
+  });
+});
+
+app.post('/api/map/favorites', (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const title = String(body.title || '').trim().slice(0, 90);
+  const description = String(body.description || '').trim().slice(0, 320);
+  const address = String(body.address || '').trim().slice(0, 220);
+  const category = String(body.category || 'Tempat Tenang').trim().slice(0, 40);
+  const authorId = String(body.authorId || 'guest').trim().slice(0, 80);
+  const authorName = String(body.authorName || 'Sahabat Lunea').trim().slice(0, 60);
+  const lat = Number(body.lat);
+  const lng = Number(body.lng);
+
+  if (!title || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    res.status(400).json({ error: 'Nama lokasi dan koordinat peta yang valid wajib diisi.' });
+    return;
+  }
+
+  const record = {
+    id:
+      typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim().slice(0, 80)
+        : `fav-loc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    authorId,
+    authorName,
+    title,
+    category,
+    description: description || 'Lokasi favorit yang dibagikan di Peta Lunea.',
+    address: address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    lat,
+    lng,
+    imageDataUrl: sanitizeImageDataUrl(body.imageDataUrl),
+    likesCount: Math.max(0, Number(body.likesCount || 0)),
+    createdAtLabel: String(body.createdAtLabel || 'Baru saja').slice(0, 40),
+  };
+
+  if (!Array.isArray(staffCommerceStore.favoriteLocations)) {
+    staffCommerceStore.favoriteLocations = [];
+  }
+  const existingIdx = staffCommerceStore.favoriteLocations.findIndex((item) => item.id === record.id);
+  if (existingIdx >= 0) {
+    staffCommerceStore.favoriteLocations[existingIdx] = record;
+  } else {
+    staffCommerceStore.favoriteLocations.unshift(record);
+    staffCommerceStore.favoriteLocations = staffCommerceStore.favoriteLocations.slice(0, 120);
+  }
+  persistStaffCommerceStore();
+  res.json({ ok: true, favorite: record });
+});
+
+app.post('/api/map/favorites/:id/like', (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const delta = Number((req.body || {}).delta) >= 0 ? 1 : -1;
+  if (!Array.isArray(staffCommerceStore.favoriteLocations)) {
+    res.json({ ok: true });
+    return;
+  }
+  const target = staffCommerceStore.favoriteLocations.find((item) => item.id === id);
+  if (target) {
+    target.likesCount = Math.max(0, Number(target.likesCount || 0) + delta);
+    persistStaffCommerceStore();
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/map/favorites/:id', (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const requesterId = String(req.query.authorId || '').trim();
+  const session = getAuthenticatedSession(req);
+  if (!Array.isArray(staffCommerceStore.favoriteLocations)) {
+    res.json({ ok: true });
+    return;
+  }
+  const idx = staffCommerceStore.favoriteLocations.findIndex((item) => item.id === id);
+  if (idx >= 0) {
+    const item = staffCommerceStore.favoriteLocations[idx];
+    const isAdmin = session?.role === 'admin';
+    const isOwner = requesterId && item.authorId === requesterId;
+    if (!isAdmin && !isOwner && requesterId) {
+      res.status(403).json({ error: 'Tidak memiliki izin menghapus lokasi ini.' });
+      return;
+    }
+    staffCommerceStore.favoriteLocations.splice(idx, 1);
+    persistStaffCommerceStore();
+  }
   res.json({ ok: true });
 });
 
@@ -2875,8 +3500,8 @@ app.post('/api/elora/chat', async (req, res) => {
 
     const modeHint = [
       body.mode === 'voice'
-        ? 'Pengguna sedang berbicara lewat panggilan suara: jawab dengan gaya wanita yang lembut, riang gembira, penyemangat, bersahabat, hangat untuk didengar (3-5 kalimat jelas) beserta 1 solusi praktis yang menghibur dan membangun semangat.'
-        : 'Berikan jawaban empatik seperti sahabat wanita yang lembut, penyemangat, riang gembira, dan bersahabat SEKALIGUS mendalam bak konsultasi psikiater berbasis riset jurnal psikologi (gunakan poin ringan yang mudah dibaca, rujuk metode/jurnal para ahli yang relevan, hibur hatinya, serta berikan langkah solusi praktis yang menumbuhkan semangat).',
+        ? 'Pengguna sedang berada di percakapan suara: jawab dengan nada sangat lembut, tenang, santai, hangat, dan manusiawi (3-5 kalimat yang mengalir alami seperti psikiater sekaligus sahabat dekat) disertai langkah menenangkan atau saran fitur yang relevan.'
+        : 'Analisis karakter dan perasaan pengguna dengan cermat, lalu tanggapi secara santai, sangat lembut, tenang, dan manusiawi bak psikiater yang juga sahabat akrab. Jika relevan dengan ceritanya, tawarkan rekomendasi hewan peliharaan/petshop, hiburan karaoke, atau teman dialog podcast yang cocok.',
       moderationAddendum,
     ]
       .filter(Boolean)
@@ -2895,7 +3520,7 @@ app.post('/api/elora/chat', async (req, res) => {
           }))
       : [];
 
-    const sanitizedAppContext: ServerEloraAppContext | undefined = body.appContext
+    const sanitizedAppContext: ServerEloraAppContext = body.appContext
       ? {
           currentScreen:
             typeof body.appContext.currentScreen === 'string'
@@ -2919,8 +3544,11 @@ app.post('/api/elora/chat', async (req, res) => {
             typeof body.appContext.todayDate === 'string'
               ? body.appContext.todayDate.slice(0, 10)
               : undefined,
+          richContext: sanitizeRichContextForElora(body.appContext.richContext, userName),
         }
-      : undefined;
+      : {
+          richContext: sanitizeRichContextForElora(undefined, userName),
+        };
 
     const systemInstruction = buildEloraPersonaInstruction(
       userName,
@@ -2988,7 +3616,7 @@ app.post('/api/elora/chat', async (req, res) => {
 // Gentle spoken affirmation / message reader TTS (gemini-3.8-flash-lite-tts)
 app.post('/api/elora/tts', async (req, res) => {
   try {
-    const body = (req.body || {}) as { text?: string; voiceName?: string };
+    const body = (req.body || {}) as { text?: string; voiceName?: string; mood?: string };
     const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1200) : '';
     if (!text) {
       res.status(400).json({ error: 'Teks untuk dibacakan tidak boleh kosong.' });
@@ -2998,6 +3626,15 @@ app.post('/api/elora/tts', async (req, res) => {
     const requestedVoice = typeof body.voiceName === 'string' ? body.voiceName.trim() : '';
     const voiceName =
       requestedVoice === 'Kore' || requestedVoice === 'Zephyr' ? requestedVoice : 'Zephyr';
+
+    const moodHintLower = `${body.mood || ''} ${text.slice(0, 260)}`.toLowerCase();
+    const isDistressTone =
+      /(sedih|menangis|cemas|panik|lelah|berat|capek|sendiri|peluk|napas|tenang|perlahan|berduka|tertekan)/.test(
+        moodHintLower
+      );
+    const ttsStyle = isDistressTone
+      ? 'Very soft, calm, unhurried, deeply empathetic psychiatrist woman voice with gentle breath pauses, soothing low-volume warmth, and tender human reassurance'
+      : 'Soft, calm, relaxed, natural conversational young woman voice with gentle warmth, unhurried pacing, and human psychiatrist empathy';
 
     const client = requireTtsAi();
     const response = await withGeminiRetry(() =>
@@ -3010,8 +3647,7 @@ app.post('/api/elora/tts', async (req, res) => {
               {
                 text,
                 speechMetadata: {
-                  style:
-                    'Soft, cheerful, uplifting, friendly young woman voice speaking warmly with bright encouraging energy, playful comfort, and clear reassuring solutions',
+                  style: ttsStyle,
                 },
               },
             ],
@@ -3228,6 +3864,12 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
   const timeSlot = (urlObj.searchParams.get('timeSlot') || 'hari ini').slice(0, 30);
   const scheduleHint = (urlObj.searchParams.get('scheduleHint') || '').slice(0, 200);
 
+  const liveModeHint = isHomeStandby
+    ? 'Kamu sedang aktif dan standby menemani pengguna langsung di aplikasi Lunea (dimulai dari Beranda) dan tetap menemani meskipun pengguna berpindah ke halaman lain. Bicaralah dengan suara wanita yang sangat lembut, tenang, santai, hangat, dan manusiawi seperti psikiater yang juga sahabat akrab. Ikuti ekspresi suara, intonasi, dan karakter suara pengguna sesuai cerita masalahnya. Jika relevan dengan masalah atau kebutuhannya, bantu rekomendasikan hewan peliharaan/petshop yang pas, ajak karaoke untuk hiburan, atau sarankan teman dialog di podcast, serta jalankan alat navigasi/pengaturan bila ia setuju.'
+    : isPatientMode
+    ? 'Kamu sedang dalam sesi suara langsung Mode Pendengar Sabar. Dengarkan sampai pengguna benar-benar selesai bercerita, memanggil "Elora"/"Elota", atau bertanya. Jangan pernah memotong. Bicaralah dengan nada yang sangat lembut, tenang, pelan, santai, dan manusiawi; ikuti ekspresi serta karakter suara pengguna berdasarkan permasalahan yang sedang ia ceritakan. Berikan wawasan klinis psikiatri secara santai dan bila relevan tawarkan saran adopsi hewan/petshop, karaoke hiburan, atau rekan dialog podcast.'
+    : 'Kamu sedang melakukan panggilan suara langsung secara real-time. Bicaralah dengan nada sangat lembut, tenang, santai, dan manusiawi bak psikiater sekaligus sahabat dekat; ikuti ekspresi dan karakter suara pengguna sesuai permasalahannya, serta bantu berikan masukan hewan peliharaan/petshop, hiburan karaoke, atau teman dialog podcast bila relevan.';
+
   const liveAppContext: ServerEloraAppContext = {
     currentScreen: (urlObj.searchParams.get('currentScreen') || (isHomeStandby ? 'beranda' : 'elora')).slice(0, 30),
     isDark: urlObj.searchParams.get('isDark') === '1',
@@ -3236,6 +3878,7 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
     voiceName,
     patientListeningMode: isPatientMode,
     todayDate: (urlObj.searchParams.get('todayDate') || new Date().toISOString().slice(0, 10)).slice(0, 10),
+    richContext: sanitizeRichContextForElora(undefined, userName),
   };
 
   const scheduleObjList: EloraScheduleContextItem[] = scheduleHint
@@ -3270,11 +3913,7 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         },
         systemInstruction: buildEloraPersonaInstruction(
           userName,
-          isHomeStandby
-            ? 'Kamu sedang aktif dan standby menemani pengguna langsung di aplikasi Lunea (dimulai dari Beranda) dan tetap menemani meskipun pengguna berpindah ke halaman lain. Gunakan suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, menghibur, dan penuh semangat positif dalam Bahasa Indonesia. Jawab setiap sapaan, pertanyaan fitur, perintah buka halaman, pengaturan tema/profil, atau curhatan dengan ringkas namun penuh perhatian (2-4 kalimat yang mengalir alami seperti sahabat dekat), dan gunakan alat yang tersedia segera bila pengguna ingin berpindah halaman, mengatur fitur, menambah jadwal, atau memutar musik penenang.'
-            : isPatientMode
-            ? 'Kamu sedang dalam sesi suara langsung Mode Pendengar Sabar. Dengarkan sampai pengguna benar-benar selesai bercerita, memanggil "Elora"/"Elota", atau bertanya. Jangan memotong di tengah cerita. Saat menanggapi, gunakan nada suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, dan penuh semangat positif untuk menghibur serta memberi solusi praktis berbasis riset jurnal psikologi dalam Bahasa Indonesia (3-5 kalimat yang mengalir alami). Jika ia meminta membuka halaman atau mengubah pengaturan aplikasi, langsung jalankan alat yang sesuai.'
-            : 'Kamu sedang melakukan panggilan suara langsung secara real-time. Gunakan karakter suara wanita yang lembut, riang gembira, ceria yang bersahabat, hangat, dan penuh semangat positif dalam Bahasa Indonesia—siap menghibur, menjelaskan fitur, membuka halaman, menyesuaikan pengaturan aplikasi, dan memberi solusi berbasis riset psikologi.',
+          liveModeHint,
           mood || undefined,
           isPatientMode,
           scheduleObjList,
@@ -3341,9 +3980,9 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
 
     if (autoGreet && session) {
       session.sendRealtimeInput({
-        text: `Halo Elora, ${userName} baru saja menahan fotomu di Beranda pada waktu ${timeSlot} untuk mengaktifkanmu. Sapa ${userName} sekarang dengan suaramu yang lembut, riang gembira, ceria, dan menyemangati dalam 2 kalimat hangat${
-          scheduleHint ? ` (boleh sisipkan pengingat manis tentang jadwal "${scheduleHint}")` : ''
-        }, lalu sampaikan dengan ramah bahwa kamu sekarang standby menemani, menjelaskan fitur, membuka halaman, atau mengatur aplikasi sesuai keinginannya.`,
+        text: `Halo Elora, ${userName} baru saja menahan fotomu di Beranda pada waktu ${timeSlot} untuk mengaktifkanmu. Sapa ${userName} sekarang dengan suaramu yang sangat lembut, tenang, santai, dan manusiawi dalam 2 kalimat hangat${
+          scheduleHint ? ` (boleh sisipkan pengingat lembut tentang jadwal "${scheduleHint}")` : ''
+        }, lalu sampaikan dengan akrab bahwa kamu siap mendengarkan ceritanya pelan-pelan dan membantunya apa saja di Lunea.`,
       });
     }
   } catch (err: unknown) {
@@ -3363,6 +4002,7 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         type?: string;
         currentScreen?: string;
         isDark?: boolean;
+        richContext?: unknown;
       };
       if (parsed.type === 'clientState') {
         if (typeof parsed.currentScreen === 'string' && parsed.currentScreen.trim()) {
@@ -3370,6 +4010,23 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         }
         if (typeof parsed.isDark === 'boolean') {
           liveAppContext.isDark = parsed.isDark;
+        }
+        if (parsed.richContext !== undefined) {
+          liveAppContext.richContext = sanitizeRichContextForElora(parsed.richContext, userName);
+          try {
+            session.sendContextUpdate({
+              systemInstruction: buildEloraPersonaInstruction(
+                userName,
+                liveModeHint,
+                mood || undefined,
+                isPatientMode,
+                scheduleObjList,
+                liveAppContext
+              ),
+            });
+          } catch {
+            // Ignore context update errors on closing sockets
+          }
         }
         return;
       }
@@ -3379,7 +4036,7 @@ async function handleEloraLiveConnection(clientWs: WebSocket, urlObj: URL) {
         });
       } else if (parsed.action === 'finishTurn') {
         session.sendRealtimeInput({
-          text: 'Aku sudah selesai bercerita. Elora, sekarang silakan tanggapi seluruh ceritaku dengan suara lembutmu yang riang, hangat, menyemangati, dan berikan solusi praktis berbasis riset psikologi.',
+          text: 'Aku sudah selesai bercerita. Elora, tanggapi ceritaku dengan suaramu yang sangat lembut, tenang, santai, dan manusiawi mengikuti ekspresi serta suasana hatiku, beri pemahaman psikiatri ringan, atau saran aktivitas/fitur yang paling pas.',
         });
       } else if (parsed.text) {
         const modText = moderateEloraText(parsed.text, 'elora_chat');

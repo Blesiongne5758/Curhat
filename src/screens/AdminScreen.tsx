@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AdminChristmasSettingsPanel } from '../components/AdminChristmasSettingsPanel';
+import { AdminMapSettingsPanel } from '../components/AdminMapSettingsPanel';
 import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { QrProductPrintModal } from '../components/QrProductPrintModal';
 import { ResilientImage } from '../components/ResilientImage';
@@ -19,6 +20,8 @@ import type {
   AdoptionRequest,
   AdoptionSettings,
   ChristmasThemeSettings,
+  FavoriteLocationPost,
+  MapSettings,
   ModerationReport,
   PetCategory,
   PetListing,
@@ -119,6 +122,10 @@ interface AdminScreenProps {
   onDeleteStaffAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
   christmasSettings: ChristmasThemeSettings;
   onSaveChristmasSettings: (settings: ChristmasThemeSettings) => Promise<void>;
+  mapSettings: MapSettings;
+  favoriteLocations: FavoriteLocationPost[];
+  onSaveMapSettings: (settings: MapSettings) => Promise<void>;
+  onDeleteFavoriteLocation: (locationId: string) => void;
 }
 
 const FEE_OPTIONS = ['Rp 0', 'Rp 10.000', 'Rp 25.000', 'Rp 50.000'];
@@ -177,9 +184,13 @@ export function AdminScreen({
   onSaveAdminQris,
   christmasSettings,
   onSaveChristmasSettings,
+  mapSettings,
+  favoriteLocations,
+  onSaveMapSettings,
+  onDeleteFavoriteLocation,
 }: AdminScreenProps) {
   const [activeTab, setActiveTab] = useState<
-    'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan' | 'natal'
+    'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan' | 'natal' | 'peta'
   >('analytics');
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
   const [waiveDowry, setWaiveDowry] = useState(adoptionSettings.waiveDowry);
@@ -586,7 +597,7 @@ export function AdminScreen({
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         {/* Admin Tabs */}
-        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-5xl">
+        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-6xl">
           {([
             { id: 'analytics', label: 'Analytics' },
             { id: 'pets', label: 'Pets Adoption' },
@@ -595,6 +606,7 @@ export function AdminScreen({
             { id: 'pengguna', label: 'Pengguna' },
             { id: 'laporan', label: 'Laporan' },
             { id: 'natal', label: 'Tema Natal' },
+            { id: 'peta', label: 'Peta Gratis' },
           ] as const).map((tab) => {
             const selected = activeTab === tab.id;
             return (
@@ -1896,6 +1908,16 @@ export function AdminScreen({
           <AdminChristmasSettingsPanel
             settings={christmasSettings}
             onSave={onSaveChristmasSettings}
+          />
+        )}
+
+        {activeTab === 'peta' && (
+          <AdminMapSettingsPanel
+            settings={mapSettings}
+            favoriteLocations={favoriteLocations}
+            onSave={onSaveMapSettings}
+            onDeleteFavoriteLocation={onDeleteFavoriteLocation}
+            onOpenMapScreen={() => onNavigate('peta')}
           />
         )}
       </main>

@@ -543,6 +543,12 @@ img {
   pointer-events: none !important;
 }
 
+.leaflet-container .leaflet-marker-icon,
+.leaflet-container .leaflet-control,
+.leaflet-container .leaflet-popup-content-wrapper {
+  pointer-events: auto !important;
+}
+
 /* Hide app screen contents when browser Print / Save PDF is triggered */
 @media print {
   html,

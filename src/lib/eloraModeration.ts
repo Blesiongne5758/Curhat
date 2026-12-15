@@ -5,6 +5,7 @@ export type EloraModerationContext =
   | 'podcast'
   | 'karaoke'
   | 'pet'
+  | 'map_location'
   | 'elora_chat';
 
 export type EloraModerationCategory =

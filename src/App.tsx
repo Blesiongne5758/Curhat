@@ -17,8 +17,10 @@ import {
   INITIAL_ADOPTION_SETTINGS,
   INITIAL_CHRISTMAS_SETTINGS,
   INITIAL_DIARIES,
+  INITIAL_FAVORITE_LOCATIONS,
   INITIAL_KARAOKE_PLAYLISTS,
   INITIAL_KARAOKE_ROOMS,
+  INITIAL_MAP_SETTINGS,
   INITIAL_NOTIFICATIONS,
   INITIAL_PETS,
   INITIAL_PETSHOP_PRODUCTS,
@@ -44,6 +46,7 @@ import {
   createCommunityPollInFirestore,
   createCommunityPostInFirestore,
   createDiaryInFirestore,
+  createFavoriteLocationInFirestore,
   createKaraokePlaylistInFirestore,
   createKaraokeRoomInFirestore,
   createPersonalScheduleInFirestore,
@@ -55,6 +58,7 @@ import {
   deleteCommunityPollInFirestore,
   deleteCommunityPostInFirestore,
   deleteDiaryInFirestore,
+  deleteFavoriteLocationInFirestore,
   deleteKaraokePlaylistInFirestore,
   deleteKaraokeRoomInFirestore,
   deletePersonalScheduleInFirestore,
@@ -72,6 +76,7 @@ import {
   saveAdoptionSettingsInFirestore,
   saveChristmasSettingsInFirestore,
   saveEloraMessageInFirestore,
+  saveMapSettingsInFirestore,
   savePetshopSettingsInFirestore,
   seedStarterDatabaseInFirestore,
   sendPodcastMessageInFirestore,
@@ -84,6 +89,7 @@ import {
   subscribeToPodcastMessages,
   subscribeToPodcasts,
   toggleDiaryFavoriteInFirestore,
+  toggleFavoriteLocationLikeInFirestore,
   toggleKaraokePlaylistVisibilityInFirestore,
   togglePodcastLiveInFirestore,
   togglePostLikeInFirestore,
@@ -142,6 +148,7 @@ import type {
   EloraAppContextPayload,
   EloraCompanionController,
   EloraHomeChatTurn,
+  EloraRichContextSnapshot,
   EloraVoiceName,
 } from './types/eloraActions';
 import { WelcomeScreen } from './screens/WelcomeScreen';
@@ -166,6 +173,9 @@ const PetsScreen = lazy(() =>
 );
 const PetshopScreen = lazy(() =>
   import('./screens/PetshopScreen').then((m) => ({ default: m.PetshopScreen }))
+);
+const PetaScreen = lazy(() =>
+  import('./screens/PetaScreen').then((m) => ({ default: m.PetaScreen }))
 );
 const PodcastScreen = lazy(() =>
   import('./screens/PodcastScreen').then((m) => ({ default: m.PodcastScreen }))
@@ -194,9 +204,11 @@ import type {
   CommunityPost,
   DiaryEntry,
   EloraMessage,
+  FavoriteLocationPost,
   KaraokeDuetRequest,
   KaraokePlaylist,
   KaraokeRoom,
+  MapSettings,
   ModerationReport,
   MoodCategoryId,
   PersonalScheduleItem,
@@ -243,7 +255,7 @@ const DEFAULT_USER: UserProfile = {
 const INITIAL_ELORA_GREETING: EloraMessage = {
   id: 'elora-welcome-1',
   role: 'model',
-  text: 'Hai! Aku Elora. Bagaimana perasaanmu hari ini? Ceritakan apa saja yang sedang ada di pikiranmu, aku di sini untuk mendengarkan tanpa menghakimi.',
+  text: 'Hai... aku Elora. Tarik napas pelan dulu ya. Gimana perasaanmu hari ini? Ceritain aja pelan-pelan apa pun yang lagi kamu rasain, aku di sini dengerin dengan tenang.',
   timeLabel: 'Sekarang',
 };
 
@@ -293,6 +305,8 @@ interface PersistedLocalSnapshot {
   eloraMessages: EloraMessage[];
   personalSchedules: PersonalScheduleItem[];
   christmasSettings?: ChristmasThemeSettings;
+  mapSettings?: MapSettings;
+  favoriteLocations?: FavoriteLocationPost[];
 }
 
 function loadLocalSnapshot(): Partial<PersistedLocalSnapshot> {
@@ -436,6 +450,12 @@ export default function App() {
   const [christmasSettings, setChristmasSettings] = useState<ChristmasThemeSettings>(
     () => initialSnapshot.christmasSettings || INITIAL_CHRISTMAS_SETTINGS
   );
+  const [mapSettings, setMapSettings] = useState<MapSettings>(
+    () => initialSnapshot.mapSettings || INITIAL_MAP_SETTINGS
+  );
+  const [favoriteLocations, setFavoriteLocations] = useState<FavoriteLocationPost[]>(
+    () => initialSnapshot.favoriteLocations || INITIAL_FAVORITE_LOCATIONS
+  );
   const [notifications, setNotifications] = useState<AppNotification[]>(
     () => initialSnapshot.notifications || INITIAL_NOTIFICATIONS
   );
@@ -493,6 +513,115 @@ export default function App() {
   const companionLiveOutBufRef = useRef('');
   const companionActionTimerRef = useRef<number | null>(null);
   const executeEloraAppActionsRef = useRef<(actions: EloraAppAction[]) => void>(() => {});
+  const eloraRichContextRef = useRef<EloraRichContextSnapshot | undefined>(undefined);
+
+  const eloraRichContext: EloraRichContextSnapshot = useMemo(() => {
+    const recentDiaries = diaries
+      .filter((d) => d.authorId === user.uid || d.authorId === 'me' || d.visibility === 'pribadi')
+      .slice(0, 3)
+      .map((d) => ({ title: d.title, mood: d.mood }));
+
+    const availablePets = pets
+      .filter((p) => p.status === 'Tersedia')
+      .slice(0, 10)
+      .map((p) => ({
+        name: p.name,
+        category: p.category,
+        meta: p.meta,
+        location: p.location,
+        feeLabel: p.feeLabel,
+        description: p.description,
+      }));
+
+    const activeProducts = petshopProducts
+      .filter((p) => p.status === 'Tersedia')
+      .slice(0, 8)
+      .map((p) => ({
+        name: p.name,
+        category: p.category,
+        petCategory: p.petCategory,
+        priceIdr: p.priceIdr,
+        description: p.description,
+      }));
+
+    const livePodcasts = podcasts.slice(0, 6).map((p) => ({
+      title: p.title,
+      hostName: p.hostName,
+      category: p.category,
+      isLive: p.isLive,
+      listenersCount: p.listenersCount,
+      allowGuestRequests: p.allowGuestRequests,
+    }));
+
+    const karaokeOptions = [
+      ...karaokeRooms.slice(0, 2).map((r) => ({
+        name: r.title,
+        songsCountLabel: `${r.songTitle} · ${r.listenersCount} pendengar`,
+        isRoom: true,
+        hostName: r.hostName,
+      })),
+      ...playlists.slice(0, 4).map((pl) => ({
+        name: pl.name,
+        songsCountLabel: pl.songsCountLabel,
+        isRoom: false,
+      })),
+    ];
+
+    const peerMap = new Map<
+      string,
+      { displayName: string; roleHint: string; topicHint?: string; isOnline?: boolean }
+    >();
+    const selfNameLower = user.displayName.trim().toLowerCase();
+
+    for (const pod of podcasts) {
+      const name = pod.hostName.trim();
+      if (!name || name.toLowerCase() === selfNameLower || name.toLowerCase() === 'anonim') continue;
+      peerMap.set(name.toLowerCase(), {
+        displayName: name,
+        roleHint: pod.isLive ? 'Host Podcast Live' : 'Host Podcast Terjadwal',
+        topicHint: `${pod.category} — "${pod.title}"`,
+        isOnline: pod.isLive,
+      });
+    }
+
+    for (const post of posts) {
+      for (const c of post.comments || []) {
+        const name = c.authorLabel.trim();
+        if (!name || name.toLowerCase() === selfNameLower || name.toLowerCase() === 'anonim') continue;
+        if (!peerMap.has(name.toLowerCase())) {
+          peerMap.set(name.toLowerCase(), {
+            displayName: name,
+            roleHint: 'Pendengar Suportif Komunitas',
+            topicHint: c.content.slice(0, 80),
+          });
+        }
+      }
+    }
+
+    for (const u of adminUsers) {
+      const name = (u.podcastAlias || u.displayName || '').trim();
+      if (!name || name.toLowerCase() === selfNameLower || name.toLowerCase() === 'anonim') continue;
+      const existing = peerMap.get(name.toLowerCase());
+      peerMap.set(name.toLowerCase(), {
+        displayName: name,
+        roleHint: existing?.roleHint || u.status || 'Anggota Komunitas',
+        topicHint: existing?.topicHint || 'Terbuka untuk dialog santai & saling menguatkan',
+        isOnline: existing?.isOnline || Boolean(u.isOnline),
+      });
+    }
+
+    return {
+      userBio: user.bio,
+      recentDiaries,
+      availablePets,
+      petshopProducts: activeProducts,
+      livePodcasts,
+      karaokeOptions,
+      communityPeers: Array.from(peerMap.values()).slice(0, 8),
+    };
+  }, [adminUsers, diaries, karaokeRooms, pets, petshopProducts, playlists, podcasts, posts, user.bio, user.displayName, user.uid]);
+
+  eloraRichContextRef.current = eloraRichContext;
 
   const visitorIdRef = useRef<string>(getOrCreateVisitorId());
   const staffSessionTokenRef = useRef<string | null>(null);
@@ -648,6 +777,8 @@ export default function App() {
       eloraMessages: eloraMessages.slice(-40),
       personalSchedules,
       christmasSettings,
+      mapSettings,
+      favoriteLocations,
     };
     latestSnapshotRef.current = snapshot;
 
@@ -681,6 +812,8 @@ export default function App() {
     eloraMessages,
     personalSchedules,
     christmasSettings,
+    mapSettings,
+    favoriteLocations,
   ]);
 
   // Flush latest snapshot synchronously on pagehide & prefetch Beranda chunk during idle time
@@ -719,6 +852,7 @@ export default function App() {
             petshopSettings?: Partial<PetshopSettings> | null;
             adoptionSettings?: Partial<AdoptionSettings> | null;
             christmasSettings?: Partial<ChristmasThemeSettings> | null;
+            mapSettings?: Partial<MapSettings> | null;
           } | null
         ) => {
           if (!data || cancelled) return;
@@ -746,6 +880,12 @@ export default function App() {
               ...data.christmasSettings,
             }));
           }
+          if (data.mapSettings) {
+            setMapSettings((prev) => ({
+              ...prev,
+              ...data.mapSettings,
+            }));
+          }
           if (Array.isArray(data.products) && data.products.length > 0) {
             setPetshopProducts((prev) => mergeById(data.products!, prev));
           }
@@ -755,6 +895,27 @@ export default function App() {
         }
       )
       .catch(() => {});
+
+    fetch('/api/map/favorites')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            favorites?: FavoriteLocationPost[];
+            mapSettings?: Partial<MapSettings> | null;
+          } | null
+        ) => {
+          if (!data || cancelled) return;
+          if (data.mapSettings) {
+            setMapSettings((prev) => ({ ...prev, ...data.mapSettings }));
+          }
+          if (Array.isArray(data.favorites) && data.favorites.length > 0) {
+            setFavoriteLocations((prev) => mergeById(data.favorites!, prev));
+          }
+        }
+      )
+      .catch(() => {});
+
     return () => {
       cancelled = true;
     };
@@ -956,6 +1117,12 @@ export default function App() {
     }
     if (communityData.christmasSettings) {
       setChristmasSettings(communityData.christmasSettings);
+    }
+    if (communityData.mapSettings) {
+      setMapSettings(communityData.mapSettings);
+    }
+    if (communityData.favoriteLocations.length > 0) {
+      setFavoriteLocations((prev) => mergeById(communityData.favoriteLocations, prev));
     }
   }, []);
 
@@ -1781,6 +1948,7 @@ export default function App() {
         notifDaily: user.notifDaily,
         notifCommunity: user.notifCommunity,
         todayDate: toLocalIsoDate(new Date()),
+        richContext: eloraRichContext,
       };
       const response = await fetch('/api/elora/chat', {
         method: 'POST',
@@ -3486,6 +3654,7 @@ export default function App() {
       podcast: 'Podcast',
       pets: 'Adopsi Hewan',
       petshop: 'Petshop',
+      peta: 'Peta Hati Lunea',
       profil: 'Profil & Kalender',
       vendor: 'Dashboard Vendor',
       admin: 'Dashboard Admin',
@@ -3768,6 +3937,16 @@ export default function App() {
       };
 
       ws.onopen = async () => {
+        if (ws.readyState === WebSocket.OPEN && eloraRichContextRef.current) {
+          ws.send(
+            JSON.stringify({
+              type: 'clientState',
+              currentScreen,
+              isDark,
+              richContext: eloraRichContextRef.current,
+            })
+          );
+        }
         try {
           const stopCapture = await startMic16kCapture(
             (base64Audio) => {
@@ -3982,7 +4161,8 @@ export default function App() {
       nextProducts?: PetshopProduct[],
       nextShopSettings?: PetshopSettings,
       nextAdoptSettings?: AdoptionSettings,
-      nextChristmasSettings?: ChristmasThemeSettings
+      nextChristmasSettings?: ChristmasThemeSettings,
+      nextMapSettings?: MapSettings
     ) => {
       const token = await ensureAdminOrStaffToken();
       if (!token) return;
@@ -3997,6 +4177,7 @@ export default function App() {
           ...(nextShopSettings ? { petshopSettings: nextShopSettings } : {}),
           ...(nextAdoptSettings ? { adoptionSettings: nextAdoptSettings } : {}),
           ...(nextChristmasSettings ? { christmasSettings: nextChristmasSettings } : {}),
+          ...(nextMapSettings ? { mapSettings: nextMapSettings } : {}),
         }),
       }).catch(() => {});
     },
@@ -4017,6 +4198,102 @@ export default function App() {
       await saveChristmasSettingsInFirestore(settings);
     }
     await syncCatalogToBackend(undefined, undefined, undefined, settings);
+  };
+
+  const handleSaveMapSettings = async (settings: MapSettings) => {
+    setMapSettings(settings);
+    if (auth?.currentUser) {
+      await saveMapSettingsInFirestore(settings);
+    }
+    const token = await ensureAdminOrStaffToken();
+    if (token) {
+      await fetch('/api/map/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(settings),
+      }).catch(() => {});
+    }
+    await syncCatalogToBackend(undefined, undefined, undefined, undefined, settings);
+  };
+
+  const handleCreateFavoriteLocation = async (
+    loc: Omit<
+      FavoriteLocationPost,
+      'id' | 'likesCount' | 'isLiked' | 'isMine' | 'createdAtLabel'
+    >
+  ) => {
+    const safeOk = await ensureSafePublicContent(
+      `${loc.title} ${loc.description} ${loc.address}`,
+      'map_location'
+    );
+    if (!safeOk) return;
+
+    let id = `fav-loc-local-${Date.now()}`;
+    if (auth?.currentUser) {
+      try {
+        id = await createFavoriteLocationInFirestore(loc);
+      } catch (err) {
+        console.error('Firestore save favorite location failed:', err);
+      }
+    }
+
+    const newItem: FavoriteLocationPost = {
+      ...loc,
+      id,
+      likesCount: 0,
+      isLiked: false,
+      isMine: true,
+      createdAtLabel: 'Baru saja',
+    };
+
+    setFavoriteLocations((prev) => [newItem, ...prev]);
+
+    await fetch('/api/map/favorites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newItem),
+    }).catch(() => {});
+  };
+
+  const handleToggleFavoriteLocationLike = (locationId: string) => {
+    const existing = favoriteLocations.find((item) => item.id === locationId);
+    if (!existing) return;
+    const delta: 1 | -1 = existing.isLiked ? -1 : 1;
+
+    setFavoriteLocations((prev) =>
+      prev.map((item) =>
+        item.id === locationId
+          ? {
+              ...item,
+              isLiked: !item.isLiked,
+              likesCount: Math.max(0, item.likesCount + delta),
+            }
+          : item
+      )
+    );
+
+    if (auth?.currentUser) {
+      void toggleFavoriteLocationLikeInFirestore(locationId, delta);
+    }
+    void fetch(`/api/map/favorites/${encodeURIComponent(locationId)}/like`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta }),
+    }).catch(() => {});
+  };
+
+  const handleDeleteFavoriteLocation = (locationId: string) => {
+    setFavoriteLocations((prev) => prev.filter((item) => item.id !== locationId));
+    if (auth?.currentUser) {
+      void deleteFavoriteLocationInFirestore(locationId);
+    }
+    void fetch(
+      `/api/map/favorites/${encodeURIComponent(locationId)}?authorId=${encodeURIComponent(user.uid)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
   };
 
   const handleSaveAdminQris = async (target: 'petshop' | 'adoption', dataUrl: string | null) => {
@@ -4302,8 +4579,13 @@ export default function App() {
   );
 
   const isAuthScreen = currentScreen === 'welcome' || currentScreen === 'register';
+  const isGuestMapScreen = currentScreen === 'peta' && !isSignedInLocally;
   const showMobileBottomNav =
-    !isAuthScreen && currentScreen !== 'elora' && currentScreen !== 'karaoke';
+    !isAuthScreen &&
+    !isGuestMapScreen &&
+    currentScreen !== 'elora' &&
+    currentScreen !== 'karaoke' &&
+    currentScreen !== 'peta';
   const showChristmasOverlay =
     currentScreen === 'welcome' ||
     currentScreen === 'beranda' ||
@@ -4381,13 +4663,15 @@ export default function App() {
       />
       {showChristmasOverlay && <ChristmasHomeOverlay settings={christmasSettings} />}
 
-      <DesktopSidebar
-        currentScreen={currentScreen}
-        onNavigate={handleNavigate}
-        user={user}
-        isDark={isDark}
-        onToggleTheme={() => setIsDark((prev) => !prev)}
-      />
+      {!isGuestMapScreen && (
+        <DesktopSidebar
+          currentScreen={currentScreen}
+          onNavigate={handleNavigate}
+          user={user}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((prev) => !prev)}
+        />
+      )}
 
       <div className="relative z-10 flex-1 min-w-0">
         <Suspense
@@ -4436,6 +4720,7 @@ export default function App() {
             voiceName={eloraVoiceName}
             patientListeningMode={eloraPatientMode}
             calmCommand={eloraCalmCommand}
+            richContext={eloraRichContext}
             onChangeVoice={setEloraVoiceName}
             onChangePatientListeningMode={setEloraPatientMode}
             onExecuteAppActions={executeEloraAppActions}
@@ -4622,6 +4907,24 @@ export default function App() {
           />
         )}
 
+        {currentScreen === 'peta' && (
+          <PetaScreen
+            currentUser={user}
+            isAdmin={user.role === 'admin'}
+            isGuestMode={isGuestMapScreen}
+            mapSettings={mapSettings}
+            favoriteLocations={favoriteLocations}
+            onBack={() => handleNavigate(isSignedInLocally ? 'beranda' : 'welcome')}
+            onOpenAdminMapSettings={
+              user.role === 'admin' ? () => handleNavigate('admin') : undefined
+            }
+            onCreateFavoriteLocation={handleCreateFavoriteLocation}
+            onToggleFavoriteLocationLike={handleToggleFavoriteLocationLike}
+            onDeleteFavoriteLocation={handleDeleteFavoriteLocation}
+            onShowToast={(msg) => showCompanionNotice(msg)}
+          />
+        )}
+
         {currentScreen === 'admin' && (
           <AdminScreen
             isCloudAdmin={Boolean(user.isCloudSynced && user.role === 'admin')}
@@ -4658,12 +4961,16 @@ export default function App() {
             onDeleteStaffAccount={handleDeleteStaffAccount}
             christmasSettings={christmasSettings}
             onSaveChristmasSettings={handleSaveChristmasSettings}
+            mapSettings={mapSettings}
+            favoriteLocations={favoriteLocations}
+            onSaveMapSettings={handleSaveMapSettings}
+            onDeleteFavoriteLocation={handleDeleteFavoriteLocation}
           />
         )}
         </Suspense>
       </div>
 
-      {!isAuthScreen && currentScreen !== 'beranda' && (
+      {!isAuthScreen && !isGuestMapScreen && currentScreen !== 'beranda' && currentScreen !== 'peta' && (
         <EloraFloatingCompanion
           companion={eloraCompanionController}
           onOpenEloraRoom={() => handleNavigate('elora')}

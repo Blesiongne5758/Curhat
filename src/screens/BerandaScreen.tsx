@@ -277,7 +277,7 @@ export function BerandaScreen({
       {/* Top Header */}
       <header className="relative z-10 flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
         <div className="flex items-center md:hidden">
-          <LuneaBrand size="sm" />
+          <LuneaBrand size="sm" onHeartClick={() => onNavigate('peta')} />
         </div>
         <div className="hidden md:flex items-center gap-gutter-sm">
           <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">

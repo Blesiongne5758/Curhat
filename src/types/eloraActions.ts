@@ -50,6 +50,46 @@ export type EloraAppAction =
       };
     };
 
+export interface EloraRichContextSnapshot {
+  userBio?: string;
+  recentDiaries?: Array<{ title: string; mood?: string }>;
+  availablePets?: Array<{
+    name: string;
+    category?: string;
+    meta: string;
+    location: string;
+    feeLabel: string;
+    description: string;
+  }>;
+  petshopProducts?: Array<{
+    name: string;
+    category: string;
+    petCategory: string;
+    priceIdr: number;
+    description: string;
+  }>;
+  livePodcasts?: Array<{
+    title: string;
+    hostName: string;
+    category: string;
+    isLive: boolean;
+    listenersCount: number;
+    allowGuestRequests?: boolean;
+  }>;
+  karaokeOptions?: Array<{
+    name: string;
+    songsCountLabel: string;
+    isRoom?: boolean;
+    hostName?: string;
+  }>;
+  communityPeers?: Array<{
+    displayName: string;
+    roleHint: string;
+    topicHint?: string;
+    isOnline?: boolean;
+  }>;
+}
+
 export interface EloraAppContextPayload {
   currentScreen?: ScreenId;
   isDark?: boolean;
@@ -60,6 +100,7 @@ export interface EloraAppContextPayload {
   notifDaily?: boolean;
   notifCommunity?: boolean;
   todayDate?: string;
+  richContext?: EloraRichContextSnapshot;
 }
 
 export interface EloraHomeChatTurn {

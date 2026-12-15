@@ -71,6 +71,22 @@ export function WelcomeScreen({
         </span>
       </button>
 
+      {/* Top-right Lunea Heart Map Button (quick access on mobile & hero view) */}
+      <button
+        type="button"
+        onClick={() => onNavigate('peta')}
+        aria-label="Buka Peta Hati Lunea & Navigasi Berkendara"
+        title="Buka Peta Hati Lunea (Open-Source)"
+        className="fixed md:absolute top-4 right-4 z-20 w-11 h-11 rounded-full inline-flex items-center justify-center bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:scale-105 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+      >
+        <ResilientImage
+          src={LUNEA_IMAGES.luneaLogo}
+          alt="Logo Hati Lunea"
+          fallbackIcon="favorite"
+          className="w-8 h-8 rounded-full object-cover"
+        />
+      </button>
+
       {/* Top / Left Sky Hero: Exact Lunea Logo, Wordmark & Cat Illustration */}
       <main className="flex-1 flex flex-col md:col-span-7 lg:col-span-7 md:min-h-screen">
         <h1 className="sr-only font-display text-display-lg-mobile">
@@ -92,7 +108,7 @@ export function WelcomeScreen({
       <footer className="-mt-6 md:mt-0 relative z-10 md:col-span-5 lg:col-span-5 bg-light-surface dark:bg-dark-surface rounded-t-xl md:rounded-none border-t md:border-t-0 md:border-l border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg md:px-gutter-xl pt-gutter-lg pb-gutter-xl flex flex-col justify-center gap-gutter-md shadow-sm md:shadow-none">
         <div className="w-full max-w-sm mx-auto flex flex-col gap-gutter-md">
           <div className="hidden md:flex justify-center mb-1">
-            <LuneaBrand variant="crest" />
+            <LuneaBrand variant="crest" onHeartClick={() => onNavigate('peta')} />
           </div>
 
           <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface text-center md:text-left text-pretty max-w-xs md:max-w-none mx-auto md:mx-0">

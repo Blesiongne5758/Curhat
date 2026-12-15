@@ -32,12 +32,16 @@ import type {
   CommunityPost,
   DiaryEntry,
   EloraMessage,
+  FavoriteLocationCategory,
+  FavoriteLocationPost,
   KaraokeDuetRequest,
   KaraokeDuetRequestStatus,
   KaraokePlaylist,
   KaraokeRoom,
+  MapSettings,
   ModerationReport,
   MoodCategoryId,
+  OpenSourceMapTileStyle,
   PersonalScheduleItem,
   PetCategory,
   PetListing,
@@ -88,6 +92,7 @@ function isLocalSeedId(id: string): boolean {
     id.startsWith('kdr-') ||
     id.startsWith('shop-seed') ||
     id.startsWith('order-local-') ||
+    id.startsWith('fav-loc-seed') ||
     id.startsWith('rep-1') ||
     id.startsWith('rep-2') ||
     id.includes('-local-')
@@ -832,6 +837,8 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
   reports: ModerationReport[];
   settings: AdoptionSettings | null;
   christmasSettings: ChristmasThemeSettings | null;
+  mapSettings: MapSettings | null;
+  favoriteLocations: FavoriteLocationPost[];
   petshopProducts: PetshopProduct[];
   petshopSettings: PetshopSettings | null;
   petshopOrders: PetshopOrder[];
@@ -848,6 +855,8 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       reports: [],
       settings: null,
       christmasSettings: null,
+      mapSettings: null,
+      favoriteLocations: [],
       petshopProducts: [],
       petshopSettings: null,
       petshopOrders: [],
@@ -864,6 +873,8 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       playlists,
       settingsSnap,
       christmasSnap,
+      mapSettingsSnap,
+      favoriteLocationsSnap,
       shopSnap,
       shopSettingsSnap,
       ordersSnap,
@@ -878,6 +889,10 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       loadKaraokePlaylistsFromFirestore(uid).catch(() => [] as KaraokePlaylist[]),
       getDoc(doc(db, 'appSettings', 'adoption')).catch(() => null),
       getDoc(doc(db, 'appSettings', 'christmas')).catch(() => null),
+      getDoc(doc(db, 'appSettings', 'map')).catch(() => null),
+      getDocs(
+        query(collection(db, 'favoriteLocations'), orderBy('createdAt', 'desc'), limit(60))
+      ).catch(() => null),
       getDocs(
         query(collection(db, 'petshopProducts'), where('status', 'in', ['Tersedia', 'Habis']), limit(40))
       ).catch(() => null),
@@ -1127,6 +1142,71 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         })
       : [];
 
+    let mapSettings: MapSettings | null = null;
+    if (mapSettingsSnap && mapSettingsSnap.exists()) {
+      const ms = mapSettingsSnap.data();
+      const rawTile = String(ms.tileStyle || 'carto_voyager');
+      const tileStyle: OpenSourceMapTileStyle =
+        rawTile === 'osm' ||
+        rawTile === 'carto_voyager' ||
+        rawTile === 'carto_dark' ||
+        rawTile === 'opentopo' ||
+        rawTile === 'cyclosm'
+          ? rawTile
+          : 'carto_voyager';
+      mapSettings = {
+        enabled: ms.enabled !== false,
+        enableDrivingNavigation: ms.enableDrivingNavigation !== false,
+        allowPublicFavorites: ms.allowPublicFavorites !== false,
+        tileStyle,
+        defaultCenterLat: Number.isFinite(Number(ms.defaultCenterLat))
+          ? Number(ms.defaultCenterLat)
+          : -6.2088,
+        defaultCenterLng: Number.isFinite(Number(ms.defaultCenterLng))
+          ? Number(ms.defaultCenterLng)
+          : 106.8456,
+        defaultZoom: Number.isFinite(Number(ms.defaultZoom)) ? Number(ms.defaultZoom) : 13,
+        showSpeedometer: ms.showSpeedometer !== false,
+        voiceGuidanceEnabled: ms.voiceGuidanceEnabled !== false,
+        moderationNotice: String(
+          ms.moderationNotice ||
+            'Bagikan hanya lokasi publik yang ramah, aman, dan bermanfaat untuk sesama sahabat Lunea.'
+        ),
+      };
+    }
+
+    const favoriteLocations: FavoriteLocationPost[] = favoriteLocationsSnap
+      ? favoriteLocationsSnap.docs.map((d) => {
+          const data = d.data();
+          const createdMs =
+            (data.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ||
+            Date.now();
+          return {
+            id: d.id,
+            authorId: String(data.authorId || ''),
+            authorName: String(data.authorName || 'Sahabat Lunea'),
+            title: String(data.title || 'Lokasi Favorit'),
+            category:
+              (data.category as FavoriteLocationCategory) || 'Tempat Tenang',
+            description: String(data.description || ''),
+            address: String(data.address || ''),
+            lat: Number(data.lat ?? -6.2088),
+            lng: Number(data.lng ?? 106.8456),
+            imageDataUrl:
+              typeof data.imageDataUrl === 'string' && data.imageDataUrl
+                ? data.imageDataUrl
+                : undefined,
+            likesCount: Number(data.likesCount ?? 0),
+            isMine: data.authorId === uid,
+            createdAtLabel: new Date(createdMs).toLocaleDateString('id-ID', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            }),
+          };
+        })
+      : [];
+
     return {
       posts,
       poll,
@@ -1137,6 +1217,8 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       reports,
       settings,
       christmasSettings,
+      mapSettings,
+      favoriteLocations,
       petshopProducts,
       petshopSettings,
       petshopOrders,
@@ -2540,6 +2622,107 @@ export async function saveChristmasSettingsInFirestore(
     await setDoc(doc(db, 'appSettings', 'christmas'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function saveMapSettingsInFirestore(settings: MapSettings): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const path = 'appSettings/map';
+  try {
+    const validTiles = new Set<OpenSourceMapTileStyle>([
+      'osm',
+      'carto_voyager',
+      'carto_dark',
+      'opentopo',
+      'cyclosm',
+    ]);
+    const tileStyle: OpenSourceMapTileStyle = validTiles.has(settings.tileStyle)
+      ? settings.tileStyle
+      : 'carto_voyager';
+    const lat = Number.isFinite(settings.defaultCenterLat)
+      ? Math.max(-85, Math.min(85, settings.defaultCenterLat))
+      : -6.2088;
+    const lng = Number.isFinite(settings.defaultCenterLng)
+      ? Math.max(-180, Math.min(180, settings.defaultCenterLng))
+      : 106.8456;
+    const zoom = Number.isFinite(settings.defaultZoom)
+      ? Math.max(4, Math.min(18, Math.round(settings.defaultZoom)))
+      : 13;
+
+    await setDoc(doc(db, 'appSettings', 'map'), {
+      enabled: Boolean(settings.enabled),
+      enableDrivingNavigation: Boolean(settings.enableDrivingNavigation),
+      allowPublicFavorites: Boolean(settings.allowPublicFavorites),
+      tileStyle,
+      defaultCenterLat: lat,
+      defaultCenterLng: lng,
+      defaultZoom: zoom,
+      showSpeedometer: Boolean(settings.showSpeedometer),
+      voiceGuidanceEnabled: Boolean(settings.voiceGuidanceEnabled),
+      moderationNotice:
+        settings.moderationNotice.trim().slice(0, 220) ||
+        'Bagikan hanya lokasi publik yang ramah, aman, dan bermanfaat untuk sesama sahabat Lunea.',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createFavoriteLocationInFirestore(
+  loc: Omit<FavoriteLocationPost, 'id' | 'likesCount' | 'isLiked' | 'isMine' | 'createdAtLabel'>
+): Promise<string> {
+  if (!db || !auth?.currentUser || !isValidDocId(loc.authorId)) {
+    return `fav-loc-local-${Date.now()}`;
+  }
+  const path = 'favoriteLocations';
+  try {
+    const payload: Record<string, unknown> = {
+      authorId: loc.authorId,
+      authorName: loc.authorName.trim().slice(0, 60) || 'Sahabat Lunea',
+      title: loc.title.trim().slice(0, 90) || 'Lokasi Favorit',
+      category: loc.category,
+      description: loc.description.trim().slice(0, 320) || 'Lokasi favorit di Peta Lunea.',
+      address: loc.address.trim().slice(0, 220) || `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`,
+      lat: Math.max(-85, Math.min(85, Number(loc.lat))),
+      lng: Math.max(-180, Math.min(180, Number(loc.lng))),
+      likesCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (loc.imageDataUrl && loc.imageDataUrl.length <= 300_000) {
+      payload.imageDataUrl = loc.imageDataUrl;
+    }
+    const ref = await addDoc(collection(db, 'favoriteLocations'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleFavoriteLocationLikeInFirestore(
+  locationId: string,
+  delta: 1 | -1
+): Promise<void> {
+  if (!db || !auth?.currentUser || !isValidDocId(locationId) || isLocalSeedId(locationId)) return;
+  const path = `favoriteLocations/${locationId}`;
+  try {
+    await updateDoc(doc(db, 'favoriteLocations', locationId), {
+      likesCount: increment(delta),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFavoriteLocationInFirestore(locationId: string): Promise<void> {
+  if (!db || !auth?.currentUser || !isValidDocId(locationId) || isLocalSeedId(locationId)) return;
+  const path = `favoriteLocations/${locationId}`;
+  try {
+    await deleteDoc(doc(db, 'favoriteLocations', locationId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

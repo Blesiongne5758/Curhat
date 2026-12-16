@@ -10,7 +10,7 @@ import {
   SOUNDSCAPE_PRESETS,
   type SoundscapePresetId,
 } from '../lib/soundscapeEngine';
-import { useWakeLock } from '../lib/useWakeLock';
+import { primeWakeLockFromGesture, useWakeLock } from '../lib/useWakeLock';
 import type {
   EloraAppAction,
   EloraRichContextSnapshot,
@@ -37,6 +37,7 @@ interface EloraScreenProps {
   onStopExternalCompanion?: () => void;
   onSendMessage: (text: string, mode: 'chat' | 'voice', mood?: string) => Promise<void>;
   onAppendVoiceTurn: (role: 'user' | 'model', text: string) => void;
+  onClearHistory?: () => Promise<void> | void;
   onNavigate: (screen: ScreenId) => void;
   onMarkScheduleComplete?: (scheduleId: string) => Promise<void>;
   globalWakeLock?: boolean;
@@ -92,6 +93,7 @@ export function EloraScreen({
   onStopExternalCompanion,
   onSendMessage,
   onAppendVoiceTurn,
+  onClearHistory,
   onNavigate,
   onMarkScheduleComplete,
   globalWakeLock,
@@ -141,24 +143,42 @@ export function EloraScreen({
   const [storyDraftChunks, setStoryDraftChunks] = useState<string[]>([]);
   const [moderationNotice, setModerationNotice] = useState<string | null>(null);
 
+  // Clear chat history state (inline non-blocking confirmation)
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [isClearingHistory, setIsClearingHistory] = useState(false);
+  const [clearSuccessNotice, setClearSuccessNotice] = useState<string | null>(null);
+
   // TTS message readout state
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const clearBannerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const stopMicRef = useRef<(() => void) | null>(null);
   const playerRef = useRef<Pcm24kPlayer | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const soundscapeRef = useRef<CalmingSoundscapeEngine | null>(null);
+  const clearNoticeTimerRef = useRef<number | null>(null);
 
   const liveInputBufferRef = useRef('');
   const liveOutputBufferRef = useRef('');
   const onAppendVoiceTurnRef = useRef(onAppendVoiceTurn);
   onAppendVoiceTurnRef.current = onAppendVoiceTurn;
 
+  const hasClearableHistory =
+    messages.length > 1 ||
+    storyDraftChunks.length > 0 ||
+    (messages.length === 1 && messages[0].role === 'user');
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, storyDraftChunks.length, isSending, liveInputTranscript, liveOutputTranscript]);
+
+  useEffect(() => {
+    if (confirmClearHistory) {
+      clearBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [confirmClearHistory]);
 
   // 4-7-8 Guided Breathing cadence timer
   useEffect(() => {
@@ -232,10 +252,14 @@ export function EloraScreen({
       stopLiveSession();
       ttsAudioRef.current?.pause();
       soundscapeRef.current?.stop();
+      if (clearNoticeTimerRef.current !== null) {
+        window.clearTimeout(clearNoticeTimerRef.current);
+      }
     };
   }, [stopLiveSession]);
 
   const startLiveSession = async (sessionKind: 'live' | 'translate') => {
+    primeWakeLockFromGesture();
     onStopExternalCompanion?.();
     stopLiveSession();
     setLiveError(null);
@@ -370,7 +394,6 @@ export function EloraScreen({
 
   const shouldTriggerEloraReply = (text: string): boolean => {
     const lower = text.toLowerCase();
-    // Triggers when user explicitly calls Elora / Elota, asks a question, or signals completion
     if (/\b(elora|elota)\b/i.test(lower)) return true;
     if (text.includes('?')) return true;
     if (
@@ -393,6 +416,7 @@ export function EloraScreen({
   };
 
   const handleSend = async () => {
+    primeWakeLockFromGesture();
     const trimmed = input.trim();
     if (!trimmed || isSending) return;
 
@@ -405,6 +429,7 @@ export function EloraScreen({
     } else {
       setModerationNotice(null);
     }
+    setClearSuccessNotice(null);
 
     setInput('');
     if (mode === 'live' && isLiveActive && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -472,80 +497,203 @@ export function EloraScreen({
     }
   };
 
+  const handleConfirmClearHistory = async () => {
+    if (isClearingHistory) return;
+    setIsClearingHistory(true);
+    try {
+      ttsAudioRef.current?.pause();
+      setSpeakingMessageId(null);
+      if (isLiveActive || isLiveConnecting) {
+        stopLiveSession();
+      }
+      liveInputBufferRef.current = '';
+      liveOutputBufferRef.current = '';
+      setLiveInputTranscript('');
+      setLiveOutputTranscript('');
+      setStoryDraftChunks([]);
+      setModerationNotice(null);
+      setLiveError(null);
+      await onClearHistory?.();
+      setConfirmClearHistory(false);
+      setClearSuccessNotice('Riwayat obrolan telah dibersihkan. Ruang aman siap memulai cerita baru.');
+      if (clearNoticeTimerRef.current !== null) {
+        window.clearTimeout(clearNoticeTimerRef.current);
+      }
+      clearNoticeTimerRef.current = window.setTimeout(() => {
+        setClearSuccessNotice(null);
+      }, 3500);
+    } finally {
+      setIsClearingHistory(false);
+    }
+  };
+
   const breathLabels = [
     { title: 'Tarik Napas Pelan', hint: 'Rasakan udara segar masuk perlahan lewat hidung' },
     { title: 'Tahan Sebentar', hint: 'Beri ruang tenang di dadamu, lepaskan ketegangan bahu' },
     { title: 'Hembuskan Perlahan', hint: 'Lepaskan semua beban pikiran lewat hembusan napas' },
   ];
 
+  const isCalmActive = showCalmTools || isBreathingActive || Boolean(playingPreset);
+
   return (
-    <div className="w-full min-h-screen md:min-h-[calc(100vh-1rem)] flex flex-col justify-between">
-      {/* Top Header */}
-      <header className="flex items-center justify-between px-gutter-lg py-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm">
-        <div className="flex items-center gap-gutter-md">
-          <button
-            type="button"
-            onClick={() => {
-              stopLiveSession();
-              onNavigate('beranda');
-            }}
-            aria-label="Kembali ke Beranda"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change"
-          >
-            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-              arrow_back
-            </span>
-          </button>
-          <div className="flex items-center gap-gutter-sm">
-            <ResilientImage
-              src={LUNEA_IMAGES.eloraBanner}
-              alt="Elora"
-              fallbackIcon="smart_toy"
-              className="w-10 h-10 rounded-full object-cover object-top border border-light-outline-variant dark:border-dark-outline-variant"
-            />
-            <div>
-              <h1 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                Elora · Ruang Aman
-              </h1>
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Psikiater Empatik · Suara Sangat Lembut, Tenang &amp; Manusiawi
-              </p>
+    <div className="w-full min-h-screen md:min-h-[calc(100vh-1rem)] flex flex-col justify-between bg-light-surface dark:bg-dark-surface">
+      {/* Sticky Top Header Frame */}
+      <header className="sticky top-0 z-20 border-b border-light-outline-variant/80 dark:border-dark-outline-variant bg-light-surface-container-lowest/95 dark:bg-dark-surface-container/95 backdrop-blur-md">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 min-h-[64px] py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                stopLiveSession();
+                onNavigate('beranda');
+              }}
+              aria-label="Kembali ke Beranda"
+              className="w-10 h-10 rounded-xl shrink-0 inline-flex items-center justify-center bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant/80 dark:border-dark-outline-variant hover:bg-light-surface-container transition-colors duration-state-change"
+            >
+              <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                arrow_back
+              </span>
+            </button>
+
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl overflow-hidden shrink-0 border border-light-outline-variant/80 dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-high">
+                <ResilientImage
+                  src={LUNEA_IMAGES.eloraBanner}
+                  alt="Elora"
+                  fallbackIcon="smart_toy"
+                  className="w-full h-full object-cover object-top"
+                />
+              </div>
+              <div className="min-w-0">
+                <h1 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate leading-tight">
+                  Elora · Ruang Aman
+                </h1>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate leading-snug">
+                  Psikiater Empatik · Pendengar Lembut
+                </p>
+              </div>
             </div>
           </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={!hasClearableHistory || isSending || isClearingHistory}
+              onClick={() => setConfirmClearHistory((prev) => !prev)}
+              aria-label="Hapus Riwayat Chat"
+              title="Hapus Riwayat Chat"
+              className={`min-h-[40px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border font-label text-label-md transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                confirmClearHistory
+                  ? 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border-transparent'
+                  : 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border-light-outline-variant/80 dark:border-dark-outline-variant hover:bg-light-surface-container'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                delete_sweep
+              </span>
+              <span className="hidden sm:inline">Hapus Chat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCalmTools((prev) => !prev)}
+              aria-label="Buka Napas dan Musik Penenang"
+              className={`min-h-[40px] px-3 sm:px-3.5 rounded-xl inline-flex items-center justify-center gap-1.5 border font-label text-label-md transition-colors ${
+                isCalmActive
+                  ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary border-transparent shadow-sm'
+                  : 'bg-success-container text-on-success-container border-light-outline-variant/40 dark:border-transparent hover:opacity-95'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                self_improvement
+              </span>
+              <span className="hidden sm:inline">Napas &amp; Musik</span>
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCalmTools((prev) => !prev)}
-          className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full border transition-colors ${
-            showCalmTools || isBreathingActive || playingPreset
-              ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary border-transparent'
-              : 'bg-success-container text-on-success-container border-transparent'
-          }`}
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            self_improvement
-          </span>
-          <span className="font-label text-label-md">Napas & Musik</span>
-        </button>
       </header>
 
-      {/* Main Comfort & Conversation Area */}
-      <main className="flex-1 flex flex-col justify-between px-gutter-lg py-gutter-lg gap-gutter-lg max-w-4xl w-full mx-auto overflow-y-auto">
-        <div className="flex flex-col gap-gutter-md">
-          {/* Guided Breathing & Calming Music Drawer */}
+      {/* Main Content Container */}
+      <main className="flex-1 flex flex-col justify-between max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 gap-5">
+        <div className="flex flex-col gap-4">
+          {/* Non-blocking Inline Confirmation for Clearing Chat History */}
+          {confirmClearHistory && (
+            <section
+              ref={clearBannerRef}
+              aria-label="Konfirmasi Hapus Riwayat Obrolan"
+              className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-error/40 dark:border-dark-error/40 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+                  <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                    delete_sweep
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">
+                    Hapus seluruh riwayat obrolan?
+                  </h2>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 text-pretty">
+                    Semua pesan chat dan transkrip suara sebelumnya bersama Elora akan dihapus permanen agar kamu bisa memulai ruang cerita baru dari awal.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isClearingHistory}
+                  onClick={() => setConfirmClearHistory(false)}
+                  className="min-h-[40px] px-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/80 dark:border-dark-outline-variant font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isClearingHistory}
+                  onClick={() => void handleConfirmClearHistory()}
+                  className="min-h-[40px] px-4 rounded-xl bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md inline-flex items-center gap-1.5 hover:opacity-95 transition-opacity disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                    delete_forever
+                  </span>
+                  {isClearingHistory ? 'Menghapus...' : 'Ya, Hapus Riwayat'}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {clearSuccessNotice && (
+            <div className="rounded-2xl bg-success-container text-on-success-container border border-light-outline-variant/40 dark:border-transparent px-4 py-3 flex items-center gap-3 shadow-sm">
+              <div className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center bg-light-surface-container-lowest/70 dark:bg-dark-surface-container/60">
+                <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                  check_circle
+                </span>
+              </div>
+              <p className="font-body text-body-sm flex-1">{clearSuccessNotice}</p>
+            </div>
+          )}
+
+          {/* Guided Breathing & Calming Music Card */}
           {showCalmTools && (
             <section
               aria-label="Ruang Napas dan Musik Penenang"
-              className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+              className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant p-4 sm:p-5 shadow-sm flex flex-col gap-4"
             >
-              <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
-                <div>
-                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                    Tenangkan Diri Sejenak
-                  </h2>
-                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Atur napas 4-7-8 sambil mendengarkan suara alam menenangkan.
-                  </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center bg-success-container text-on-success-container">
+                    <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                      self_improvement
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                      Tenangkan Diri Sejenak
+                    </h2>
+                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Atur napas 4-7-8 sambil mendengarkan suara alam menenangkan.
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -554,13 +702,13 @@ export function EloraScreen({
                     setBreathStepIndex(0);
                     setBreathCountdown(4);
                   }}
-                  className={`min-h-[40px] inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors ${
+                  className={`min-h-[40px] inline-flex items-center gap-2 px-4 rounded-xl font-label text-label-md transition-colors ${
                     isBreathingActive
                       ? 'bg-accent text-on-accent'
                       : 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
                   }`}
                 >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
                     {isBreathingActive ? 'pause' : 'air'}
                   </span>
                   {isBreathingActive ? 'Hentikan Napas' : 'Mulai Napas 4-7-8'}
@@ -568,8 +716,8 @@ export function EloraScreen({
               </div>
 
               {isBreathingActive && (
-                <div className="rounded-lg bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 p-gutter-md flex items-center justify-between gap-gutter-md">
-                  <div className="flex flex-col gap-0.5">
+                <div className="rounded-xl bg-light-secondary-container/55 dark:bg-dark-secondary-container/40 border border-light-outline-variant/50 dark:border-dark-outline-variant p-4 flex items-center justify-between gap-4">
+                  <div className="flex flex-col gap-0.5 min-w-0">
                     <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
                       {breathLabels[breathStepIndex].title}
                     </span>
@@ -577,19 +725,30 @@ export function EloraScreen({
                       {breathLabels[breathStepIndex].hint}
                     </span>
                   </div>
-                  <div className="w-14 h-14 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center font-headline text-title-lg tabular-nums shrink-0">
+                  <div className="w-14 h-14 rounded-2xl bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center font-headline text-title-lg tabular-nums shrink-0 shadow-sm">
                     {breathCountdown}
                   </div>
                 </div>
               )}
 
-              <div className="flex flex-col gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
-                <div className="flex items-center justify-between gap-gutter-sm">
-                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                    Musik Penenang Lunea
-                  </span>
+              <div className="flex flex-col gap-3 pt-3 border-t border-light-outline-variant/70 dark:border-dark-outline-variant">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="material-symbols-outlined text-[20px] leading-none text-light-primary dark:text-dark-primary"
+                      aria-hidden="true"
+                    >
+                      music_note
+                    </span>
+                    <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                      Musik Penenang Lunea
+                    </span>
+                  </div>
                   <div className="flex items-center gap-2 w-36">
-                    <span className="material-symbols-outlined text-title-md text-light-on-surface-variant" aria-hidden="true">
+                    <span
+                      className="material-symbols-outlined text-[18px] leading-none text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                      aria-hidden="true"
+                    >
                       volume_up
                     </span>
                     <input
@@ -603,7 +762,8 @@ export function EloraScreen({
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-xs">
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {SOUNDSCAPE_PRESETS.map((preset) => {
                     const isPlaying = playingPreset === preset.id;
                     return (
@@ -611,10 +771,10 @@ export function EloraScreen({
                         key={preset.id}
                         type="button"
                         onClick={() => handleToggleSoundscape(preset.id)}
-                        className={`rounded-lg border p-gutter-sm flex items-center justify-between gap-gutter-sm text-left transition-colors ${
+                        className={`min-h-[56px] rounded-xl border p-3 flex items-center justify-between gap-3 text-left transition-colors ${
                           isPlaying
                             ? 'bg-light-secondary-container/60 dark:bg-dark-secondary-container/60 border-light-primary dark:border-dark-primary'
-                            : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
+                            : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant/70 dark:border-dark-outline-variant hover:bg-light-surface-container'
                         }`}
                       >
                         <div className="min-w-0">
@@ -625,9 +785,17 @@ export function EloraScreen({
                             {preset.subtitle}
                           </p>
                         </div>
-                        <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
-                          {isPlaying ? 'pause_circle' : 'play_circle'}
-                        </span>
+                        <div
+                          className={`w-9 h-9 rounded-lg shrink-0 flex items-center justify-center ${
+                            isPlaying
+                              ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+                              : 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-primary dark:text-dark-primary border border-light-outline-variant/60 dark:border-dark-outline-variant'
+                          }`}
+                        >
+                          <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                            {isPlaying ? 'pause' : 'play_arrow'}
+                          </span>
+                        </div>
                       </button>
                     );
                   })}
@@ -636,17 +804,33 @@ export function EloraScreen({
             </section>
           )}
 
-          {/* Emotional Check-in Mood Selector */}
-          <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
-            <div className="flex items-center justify-between gap-gutter-xs">
-              <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                Halo, {user.displayName} — apa yang sedang kamu rasakan?
-              </span>
-              <span className="material-symbols-outlined material-symbols-filled text-title-md text-accent" aria-hidden="true">
-                favorite
-              </span>
+          {/* Emotional Check-in Mood Card */}
+          <section
+            aria-label="Pemeriksaan Suasana Hati"
+            className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant p-4 sm:p-5 shadow-sm flex flex-col gap-3.5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center bg-accent/15 text-accent">
+                  <span
+                    className="material-symbols-outlined material-symbols-filled text-[20px] leading-none"
+                    aria-hidden="true"
+                  >
+                    favorite
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                    Halo, {user.displayName}
+                  </h2>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Apa yang sedang kamu rasakan saat ini?
+                  </p>
+                </div>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-gutter-xs">
+
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
               {MOOD_OPTIONS.map((m) => {
                 const active = selectedMood === m.id;
                 return (
@@ -654,75 +838,98 @@ export function EloraScreen({
                     key={m.id}
                     type="button"
                     onClick={() => setSelectedMood(m.id)}
-                    className={`inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full font-label text-label-md transition-colors ${
+                    className={`min-h-[40px] inline-flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2 rounded-xl border font-label text-label-md transition-colors ${
                       active
-                        ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
-                        : 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
+                        ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary border-transparent shadow-sm'
+                        : 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant/70 dark:border-dark-outline-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
                     }`}
                   >
-                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[18px] leading-none shrink-0" aria-hidden="true">
                       {m.icon}
                     </span>
-                    {m.label}
+                    <span className="truncate">{m.label}</span>
                   </button>
                 );
               })}
             </div>
+
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
-              Kamu tidak harus selalu kuat sendirian. Elora siap mendengarkan ceritamu hingga tuntas, memanggil &ldquo;Elora&rdquo; / bertanya, dan membantumu dengan pendekatan psikiatri berbasis riset jurnal para ahli.
+              Kamu tidak harus selalu kuat sendirian. Elora siap mendengarkan ceritamu hingga tuntas dengan pendekatan psikiatri berbasis riset jurnal para ahli.
             </p>
-            <div className="flex flex-wrap items-center justify-between gap-gutter-xs pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-              <div className="flex items-center gap-1.5">
-                <span className="material-symbols-outlined text-body-md text-light-primary dark:text-dark-primary" aria-hidden="true">
-                  hearing
-                </span>
-                <span className="font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">
-                  Mode Pendengar Sabar: {patientListeningMode ? 'Aktif (Tunggu Selesai / Panggil Elora)' : 'Jawab Langsung'}
-                </span>
+
+            {/* Patient Listening Mode Toggle Row */}
+            <div className="rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container-high/70 border border-light-outline-variant/60 dark:border-dark-outline-variant p-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center bg-light-primary/12 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary">
+                  <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                    hearing
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <p className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Mode Pendengar Sabar
+                  </p>
+                  <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                    {patientListeningMode
+                      ? 'Aktif · Menunggu cerita tuntas / panggil Elora'
+                      : 'Jawab Langsung setelah setiap pesan'}
+                  </p>
+                </div>
               </div>
+
               <button
                 type="button"
+                role="switch"
+                aria-checked={patientListeningMode}
+                aria-label="Ubah Mode Pendengar Sabar"
                 disabled={isLiveActive || isSending}
                 onClick={() => setPatientListeningMode((prev) => !prev)}
-                className={`px-3 py-1 rounded-full font-label text-label-sm border transition-colors ${
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50 ${
                   patientListeningMode
-                    ? 'bg-light-primary/15 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary border-light-primary/40'
-                    : 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface-variant border-light-outline-variant'
+                    ? 'bg-light-primary dark:bg-dark-primary border-transparent'
+                    : 'bg-light-surface-container-highest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant'
                 }`}
               >
-                {patientListeningMode ? 'Ubah ke Jawab Langsung' : 'Aktifkan Pendengar Sabar'}
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-light-surface-container-lowest dark:bg-dark-on-primary shadow-sm transition-transform ${
+                    patientListeningMode ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
               </button>
             </div>
-          </div>
+          </section>
 
-          {/* Active Schedule Reminders Strip synced from Profile Calendar */}
+          {/* Active Schedule Reminders Card */}
           {upcomingReminders.length > 0 && mode === 'chat' && (
             <section
               aria-label="Pengingat Jadwal Pribadi dari Elora"
-              className="rounded-xl bg-light-secondary-container/45 dark:bg-dark-secondary-container/35 border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm"
+              className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant p-4 sm:p-5 shadow-sm flex flex-col gap-3"
             >
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="material-symbols-outlined text-title-md text-accent shrink-0" aria-hidden="true">
-                    event_upcoming
-                  </span>
-                  <h2 className="font-title text-label-lg text-light-on-surface dark:text-dark-on-surface truncate">
-                    Jadwal yang Diingatkan Elora ({upcomingReminders.length})
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center bg-accent/15 text-accent">
+                    <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                      event_upcoming
+                    </span>
+                  </div>
+                  <h2 className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                    Jadwal Diingatkan Elora ({upcomingReminders.length})
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('profil')}
-                  className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline shrink-0 min-h-[36px] px-2"
+                  className="min-h-[36px] px-3 rounded-lg font-label text-label-sm text-light-primary dark:text-dark-primary hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors shrink-0"
                 >
                   Kalender Profil
                 </button>
               </div>
-              <div className="flex flex-col divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant/60">
+
+              <div className="flex flex-col gap-2">
                 {upcomingReminders.slice(0, 2).map((rem) => (
                   <div
                     key={rem.schedule.id}
-                    className="py-2 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                    className="rounded-xl bg-light-secondary-container/40 dark:bg-dark-secondary-container/30 border border-light-outline-variant/60 dark:border-dark-outline-variant p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
                   >
                     <div className="min-w-0">
                       <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
@@ -737,7 +944,7 @@ export function EloraScreen({
                         <button
                           type="button"
                           onClick={() => void onMarkScheduleComplete(rem.schedule.id)}
-                          className="min-h-[36px] px-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low"
+                          className="min-h-[38px] px-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low"
                         >
                           Selesai
                         </button>
@@ -752,7 +959,7 @@ export function EloraScreen({
                             selectedMood
                           )
                         }
-                        className="min-h-[36px] px-3 rounded-lg bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 disabled:opacity-50"
+                        className="min-h-[38px] px-3.5 rounded-xl bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 disabled:opacity-50"
                       >
                         Siapkan Bersama Elora
                       </button>
@@ -763,236 +970,367 @@ export function EloraScreen({
             </section>
           )}
 
-          {/* Starter Comfort Prompts & Illustration when conversation is fresh */}
+          {/* 2-Column Editorial Welcome & Starter Comfort Prompts when conversation is fresh */}
           {messages.length <= 1 && mode === 'chat' && (
-            <div className="flex flex-col gap-gutter-md">
-              <div className="rounded-xl overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant shadow-sm bg-light-surface-container-low dark:bg-dark-surface-container">
+            <section
+              aria-label="Panduan Mulai Obrolan"
+              className="rounded-2xl overflow-hidden bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant shadow-sm grid grid-cols-1 md:grid-cols-12"
+            >
+              <div className="md:col-span-5 bg-light-surface-container-low dark:bg-dark-surface-container-high min-h-[200px]">
                 <ResilientImage
                   src={LUNEA_IMAGES.eloraCompanion}
                   alt="Ilustrasi anime Elora memeluk kucing krem dengan penuh kasih"
                   fallbackIcon="favorite"
-                  className="w-full aspect-[4/3] max-h-72 object-cover object-[center_18%]"
+                  className="w-full h-52 md:h-full object-cover object-[center_18%]"
                 />
               </div>
-              <div className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Bingung mulai dari mana? Coba ketuk salah satu:
-                </span>
-                <div className="flex flex-wrap gap-gutter-xs">
+              <div className="md:col-span-7 p-4 sm:p-5 flex flex-col justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center bg-light-primary/12 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary">
+                    <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                      auto_awesome
+                    </span>
+                  </div>
+                  <span className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">
+                    Bingung mulai dari mana? Ketuk salah satu:
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-2">
                   {COMFORT_PROMPTS.map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       disabled={isSending}
                       onClick={() => void onSendMessage(prompt, 'chat', selectedMood)}
-                      className="text-left rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low transition-colors"
+                      className="min-h-[44px] text-left rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/70 dark:border-dark-outline-variant px-3.5 py-2.5 flex items-center justify-between gap-3 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface hover:border-light-primary/60 dark:hover:border-dark-primary/60 transition-colors disabled:opacity-50"
                     >
-                      “{prompt}”
+                      <span className="text-pretty">“{prompt}”</span>
+                      <span
+                        className="material-symbols-outlined text-[18px] leading-none text-light-primary dark:text-dark-primary shrink-0"
+                        aria-hidden="true"
+                      >
+                        arrow_forward
+                      </span>
                     </button>
                   ))}
                 </div>
               </div>
-            </div>
+            </section>
           )}
 
-          {/* Conversation History Turns */}
-          {mode !== 'translate' &&
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`max-w-[85%] rounded-xl px-gutter-lg py-gutter-md shadow-sm flex flex-col gap-1.5 ${
-                  msg.role === 'user'
-                    ? 'self-end bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
-                    : 'self-start bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
-                }`}
-              >
-                <p className="font-body text-body-md whitespace-pre-wrap">{msg.text}</p>
-
-                {msg.role === 'model' && msg.sources && msg.sources.length > 0 && (
-                  <div className="mt-1 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex flex-col gap-1">
-                    <span className="inline-flex items-center gap-1 font-label text-label-sm text-light-primary dark:text-dark-primary">
-                      <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                        menu_book
-                      </span>
-                      Referensi Riset & Jurnal Psikologi:
+          {/* Framed Conversation Card */}
+          {mode !== 'translate' && (
+            <section
+              aria-label="Riwayat Percakapan Elora"
+              className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant shadow-sm overflow-hidden flex flex-col"
+            >
+              {/* Conversation Card Header Bar */}
+              <div className="px-4 sm:px-5 py-3 border-b border-light-outline-variant/70 dark:border-dark-outline-variant bg-light-surface-container-low/60 dark:bg-dark-surface-container-high/40 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center bg-light-primary/12 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary">
+                    <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                      forum
                     </span>
-                    <div className="flex flex-col gap-1">
-                      {msg.sources.map((src) => (
-                        <a
-                          key={src.uri}
-                          href={src.uri}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary underline truncate"
+                  </div>
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <h2 className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                      Percakapan
+                    </h2>
+                    <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums shrink-0">
+                      · {messages.length} pesan
+                    </span>
+                  </div>
+                </div>
+
+                {hasClearableHistory && (
+                  <button
+                    type="button"
+                    disabled={isSending || isClearingHistory}
+                    onClick={() => setConfirmClearHistory(true)}
+                    className="min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error dark:hover:text-dark-error hover:bg-light-error-container/35 dark:hover:bg-dark-error-container/30 transition-colors disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                      delete_sweep
+                    </span>
+                    <span>Bersihkan</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Conversation Turns */}
+              <div className="p-4 sm:p-5 flex flex-col gap-3.5">
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-4 py-3 flex flex-col gap-2 ${
+                      msg.role === 'user'
+                        ? 'self-end rounded-br-md bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
+                        : 'self-start rounded-bl-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/70 dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
+                    }`}
+                  >
+                    {msg.role === 'model' && (
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-6 h-6 rounded-lg overflow-hidden shrink-0 border border-light-outline-variant/60 dark:border-dark-outline-variant">
+                            <ResilientImage
+                              src={LUNEA_IMAGES.eloraBanner}
+                              alt="Elora"
+                              fallbackIcon="smart_toy"
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </div>
+                          <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                            Elora
+                          </span>
+                        </div>
+                        <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {msg.timeLabel}
+                        </span>
+                      </div>
+                    )}
+
+                    <p className="font-body text-body-md whitespace-pre-wrap leading-relaxed">{msg.text}</p>
+
+                    {msg.role === 'model' && msg.sources && msg.sources.length > 0 && (
+                      <div className="mt-1 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant p-3 flex flex-col gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-primary dark:text-dark-primary">
+                          <span className="material-symbols-outlined text-[16px] leading-none" aria-hidden="true">
+                            menu_book
+                          </span>
+                          Referensi Riset &amp; Jurnal Psikologi
+                        </span>
+                        <div className="flex flex-col gap-1">
+                          {msg.sources.map((src) => (
+                            <a
+                              key={src.uri}
+                              href={src.uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary underline truncate"
+                            >
+                              · {src.title}
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-3">
+                      {msg.role === 'user' ? (
+                        <span className="font-body text-label-sm text-light-on-primary/80 dark:text-dark-on-primary/80 ml-auto">
+                          {msg.timeLabel}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleSpeakMessage(msg)}
+                          className="min-h-[34px] px-2.5 -ml-1 rounded-lg inline-flex items-center gap-1.5 text-label-sm font-label text-light-primary dark:text-dark-primary hover:bg-light-primary/10 dark:hover:bg-dark-primary/15 transition-colors"
                         >
-                          • {src.title}
-                        </a>
-                      ))}
+                          <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                            {speakingMessageId === msg.id ? 'stop_circle' : 'volume_up'}
+                          </span>
+                          {speakingMessageId === msg.id ? 'Hentikan' : 'Dengarkan'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {/* Buffered patient-listening story chunks */}
+                {mode === 'chat' && storyDraftChunks.length > 0 && (
+                  <div className="flex flex-col gap-3">
+                    {storyDraftChunks.map((chunk, idx) => (
+                      <div
+                        key={`draft-chunk-${idx}`}
+                        className="max-w-[85%] self-end rounded-2xl rounded-br-md px-4 py-3 shadow-sm bg-light-primary/85 dark:bg-dark-primary/85 text-light-on-primary flex flex-col gap-1"
+                      >
+                        <p className="font-body text-body-md whitespace-pre-wrap">{chunk}</p>
+                        <span className="font-label text-label-sm opacity-80">
+                          Bagian cerita {idx + 1} · Elora mendengarkan...
+                        </span>
+                      </div>
+                    ))}
+                    <div className="self-start max-w-[92%] rounded-xl bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 border border-light-primary/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                        Elora menunggu ceritamu sampai selesai. Lanjutkan mengetik, panggil &ldquo;Elora&rdquo;, atau ketuk tombol selesai:
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => void handleFlushStoryToElora()}
+                        className="min-h-[40px] inline-flex items-center gap-2 px-4 rounded-xl bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm shadow-sm hover:opacity-95"
+                      >
+                        <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                          psychology
+                        </span>
+                        Selesai Cerita · Minta Respon Elora
+                      </button>
                     </div>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-gutter-md">
-                  <span
-                    className={`font-body text-label-sm ${
-                      msg.role === 'user'
-                        ? 'text-light-on-primary/80 dark:text-dark-on-primary/80'
-                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                    }`}
-                  >
-                    {msg.timeLabel}
-                  </span>
-                  {msg.role === 'model' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleSpeakMessage(msg)}
-                      className="inline-flex items-center gap-1 text-label-sm font-label text-light-primary dark:text-dark-primary hover:underline"
-                    >
-                      <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                        {speakingMessageId === msg.id ? 'stop_circle' : 'volume_up'}
-                      </span>
-                      {speakingMessageId === msg.id ? 'Hentikan' : 'Dengarkan'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+                {/* Live in-progress captions */}
+                {(liveInputTranscript || liveOutputTranscript) && (
+                  <div className="flex flex-col gap-3">
+                    {liveInputTranscript && (
+                      <div className="self-end max-w-[85%] rounded-2xl rounded-br-md bg-light-primary/85 dark:bg-dark-primary/85 text-light-on-primary px-4 py-3 shadow-sm">
+                        <span className="font-label text-label-sm opacity-80 block mb-0.5">
+                          Kamu (Langsung)
+                        </span>
+                        <p className="font-body text-body-md">{liveInputTranscript}</p>
+                      </div>
+                    )}
+                    {liveOutputTranscript && (
+                      <div className="self-start max-w-[85%] rounded-2xl rounded-bl-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-primary/40 px-4 py-3">
+                        <span className="font-label text-label-sm text-light-primary dark:text-dark-primary block mb-0.5">
+                          Elora (Langsung)
+                        </span>
+                        <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                          {liveOutputTranscript}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
-          {/* Buffered patient-listening story chunks waiting for user to finish */}
-          {mode === 'chat' && storyDraftChunks.length > 0 && (
-            <div className="flex flex-col gap-gutter-sm">
-              {storyDraftChunks.map((chunk, idx) => (
-                <div
-                  key={`draft-chunk-${idx}`}
-                  className="max-w-[85%] self-end rounded-xl px-gutter-lg py-gutter-md shadow-sm bg-light-primary/85 dark:bg-dark-primary/85 text-light-on-primary flex flex-col gap-1"
-                >
-                  <p className="font-body text-body-md whitespace-pre-wrap">{chunk}</p>
-                  <span className="font-label text-label-sm opacity-80">
-                    Bagian cerita {idx + 1} · Elora mendengarkan...
-                  </span>
-                </div>
-              ))}
-              <div className="self-start max-w-[90%] rounded-xl bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 border border-light-primary/30 px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm">
-                <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
-                  Elora menunggu ceritamu sampai selesai. Lanjutkan mengetik, panggil &ldquo;Elora&rdquo;, ajukan pertanyaan (?), atau ketuk tombol selesai:
-                </span>
-                <button
-                  type="button"
-                  disabled={isSending}
-                  onClick={() => void handleFlushStoryToElora()}
-                  className="inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm shadow-sm hover:opacity-95"
-                >
-                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                    psychology
-                  </span>
-                  Selesai Cerita · Minta Respon Elora
-                </button>
+                {isSending && (
+                  <div className="self-start rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/70 dark:border-dark-outline-variant px-4 py-3 flex items-center gap-3">
+                    <NeonHeartLoader size="sm" />
+                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Elora sedang mendengarkan dengan lembut dan menyiapkan jawaban...
+                    </p>
+                  </div>
+                )}
+
+                {moderationNotice && (
+                  <div className="rounded-xl bg-light-secondary-container/70 dark:bg-dark-secondary-container/60 border border-light-primary/30 text-light-on-surface dark:text-dark-on-surface px-4 py-3 flex items-center gap-2.5">
+                    <span
+                      className="material-symbols-outlined text-[18px] leading-none text-light-primary shrink-0"
+                      aria-hidden="true"
+                    >
+                      shield
+                    </span>
+                    <p className="font-body text-body-sm">{moderationNotice}</p>
+                  </div>
+                )}
+
+                {(errorMsg || liveError) && (
+                  <div className="rounded-xl bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container px-4 py-3 flex items-center gap-2.5">
+                    <span className="material-symbols-outlined text-[18px] leading-none shrink-0" aria-hidden="true">
+                      error_outline
+                    </span>
+                    <p className="font-body text-body-sm">{liveError || errorMsg}</p>
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
               </div>
-            </div>
+            </section>
           )}
 
-          {/* Live in-progress captions during Live Voice or Live Translate */}
-          {(liveInputTranscript || liveOutputTranscript) && (
-            <div className="flex flex-col gap-gutter-sm">
+          {/* Live Translate Captions Card when in translate mode */}
+          {mode === 'translate' && (liveInputTranscript || liveOutputTranscript || liveError) && (
+            <section
+              aria-label="Hasil Terjemahan Suara"
+              className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant p-4 flex flex-col gap-3 shadow-sm"
+            >
               {liveInputTranscript && (
-                <div className="self-end max-w-[85%] rounded-xl bg-light-primary/85 dark:bg-dark-primary/85 text-light-on-primary px-gutter-lg py-gutter-md shadow-sm">
-                  <span className="font-label text-label-sm opacity-80 block mb-0.5">
-                    {mode === 'translate' ? 'Suara Asli' : 'Kamu (Langsung)'}
-                  </span>
+                <div className="self-end max-w-[85%] rounded-2xl bg-light-primary/85 dark:bg-dark-primary/85 text-light-on-primary px-4 py-3">
+                  <span className="font-label text-label-sm opacity-80 block mb-0.5">Suara Asli</span>
                   <p className="font-body text-body-md">{liveInputTranscript}</p>
                 </div>
               )}
               {liveOutputTranscript && (
-                <div className="self-start max-w-[85%] rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-primary/40 px-gutter-lg py-gutter-md shadow-sm">
+                <div className="self-start max-w-[85%] rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-primary/40 px-4 py-3">
                   <span className="font-label text-label-sm text-light-primary dark:text-dark-primary block mb-0.5">
-                    {mode === 'translate' ? 'Terjemahan Suara' : 'Elora (Langsung)'}
+                    Terjemahan Suara
                   </span>
                   <p className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
                     {liveOutputTranscript}
                   </p>
                 </div>
               )}
-            </div>
+              {liveError && (
+                <div className="rounded-xl bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container px-4 py-3">
+                  <p className="font-body text-body-sm">{liveError}</p>
+                </div>
+              )}
+            </section>
           )}
-
-          {isSending && (
-            <div className="self-start rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-md shadow-sm flex items-center gap-gutter-sm">
-              <NeonHeartLoader size="sm" />
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Elora sedang mendengarkan dengan lembut dan menyiapkan jawaban untukmu...
-              </p>
-            </div>
-          )}
-
-          {moderationNotice && (
-            <div className="rounded-lg bg-light-secondary-container/70 dark:bg-dark-secondary-container/60 border border-light-primary/30 text-light-on-surface dark:text-dark-on-surface px-gutter-md py-gutter-sm flex items-center gap-2">
-              <span className="material-symbols-outlined text-body-md text-light-primary" aria-hidden="true">
-                shield
-              </span>
-              <p className="font-body text-body-sm">{moderationNotice}</p>
-            </div>
-          )}
-
-          {(errorMsg || liveError) && (
-            <div className="rounded-lg bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container px-gutter-md py-gutter-sm">
-              <p className="font-body text-body-sm">{liveError || errorMsg}</p>
-            </div>
-          )}
-          <div ref={messagesEndRef} />
         </div>
 
-        {/* Mode Switch + Live Controls */}
-        <div className="flex flex-col items-center gap-gutter-md pt-gutter-sm border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-          <div className="grid grid-cols-3 gap-gutter-xs w-full max-w-lg">
+        {/* Segmented Mode Control + Voice/Translate Deck */}
+        <div className="flex flex-col items-center gap-4 pt-2">
+          <div className="w-full max-w-xl rounded-xl p-1 bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/80 dark:border-dark-outline-variant grid grid-cols-3 gap-1">
             <button
               type="button"
               onClick={() => handleModeSwitch('chat')}
-              className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 py-gutter-sm px-gutter-sm rounded-full transition-colors ${
+              className={`min-h-[44px] inline-flex items-center justify-center gap-2 py-2 px-2 rounded-lg transition-colors ${
                 mode === 'chat'
                   ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
               }`}
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
                 chat_bubble
               </span>
               <span className="font-label text-label-md whitespace-nowrap">Chat Teks</span>
             </button>
+
             <button
               type="button"
               onClick={() => handleModeSwitch('live')}
-              className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 py-gutter-sm px-gutter-sm rounded-full transition-colors ${
+              className={`min-h-[44px] inline-flex items-center justify-center gap-2 py-2 px-2 rounded-lg transition-colors ${
                 mode === 'live'
                   ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
               }`}
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
                 call
               </span>
-              <span className="font-label text-label-md whitespace-nowrap">Bicara Langsung</span>
+              <span className="font-label text-label-md whitespace-nowrap">Bicara</span>
             </button>
+
             <button
               type="button"
               onClick={() => handleModeSwitch('translate')}
-              className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 py-gutter-sm px-gutter-sm rounded-full transition-colors ${
+              className={`min-h-[44px] inline-flex items-center justify-center gap-2 py-2 px-2 rounded-lg transition-colors ${
                 mode === 'translate'
                   ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm'
-                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
               }`}
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
                 translate
               </span>
-              <span className="font-label text-label-md whitespace-nowrap">Terjemah Suara</span>
+              <span className="font-label text-label-md whitespace-nowrap">Terjemah</span>
             </button>
           </div>
 
-          {/* Voice / Language Selector & Live Mic Controls */}
+          {/* Voice / Language Selector & Live Mic Card */}
           {(mode === 'live' || mode === 'translate') && (
-            <div className="w-full max-w-lg rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col items-center gap-gutter-md shadow-sm">
-              <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
-                <label className="flex flex-col gap-1">
+            <div className="w-full max-w-xl rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant p-4 sm:p-5 flex flex-col items-center gap-4 shadow-sm">
+              <div className="w-full flex items-center gap-3 pb-3 border-b border-light-outline-variant/60 dark:border-dark-outline-variant">
+                <div className="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center bg-light-primary/12 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary">
+                  <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                    {mode === 'translate' ? 'translate' : 'graphic_eq'}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">
+                    {mode === 'translate' ? 'Penerjemah Suara Langsung' : 'Sesi Suara Empatik Elora'}
+                  </h3>
+                  <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                    {mode === 'translate'
+                      ? 'Terjemahan real-time dengan suara lembut'
+                      : 'Berbicara bebas dua arah seperti panggilan pribadi'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
                   <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     Karakter Suara Elora
                   </span>
@@ -1000,7 +1338,7 @@ export function EloraScreen({
                     value={selectedVoice}
                     disabled={isLiveActive}
                     onChange={(e) => setSelectedVoice(e.target.value as EloraVoiceName)}
-                    className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-2 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none"
+                    className="min-h-[42px] rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/80 dark:border-dark-outline-variant px-3 py-2 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:border-light-primary focus:outline-none"
                   >
                     {ELORA_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
@@ -1011,7 +1349,7 @@ export function EloraScreen({
                 </label>
 
                 {mode === 'translate' && (
-                  <label className="flex flex-col gap-1">
+                  <label className="flex flex-col gap-1.5">
                     <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                       Bahasa Tujuan Terjemahan
                     </span>
@@ -1019,7 +1357,7 @@ export function EloraScreen({
                       value={targetLang}
                       disabled={isLiveActive}
                       onChange={(e) => setTargetLang(e.target.value)}
-                      className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-2 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none"
+                      className="min-h-[42px] rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/80 dark:border-dark-outline-variant px-3 py-2 font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:border-light-primary focus:outline-none"
                     >
                       {TRANSLATE_LANGUAGES.map((lang) => (
                         <option key={lang.code} value={lang.code}>
@@ -1031,7 +1369,7 @@ export function EloraScreen({
                 )}
               </div>
 
-              <div className="flex items-center gap-gutter-md py-1">
+              <div className="flex items-center gap-4 py-1">
                 <div className="flex items-center gap-1" aria-hidden="true">
                   {[14, 22, 28, 18].map((baseH, idx) => (
                     <span
@@ -1087,7 +1425,7 @@ export function EloraScreen({
                 </div>
               </div>
 
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">
+              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-center text-pretty">
                 {isLiveConnecting
                   ? 'Menghubungkan ruang suara tenang...'
                   : isLiveActive
@@ -1105,9 +1443,9 @@ export function EloraScreen({
                 <button
                   type="button"
                   onClick={handleRequestLiveResponse}
-                  className="inline-flex items-center gap-1.5 px-gutter-md py-2 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-surface dark:text-dark-on-surface font-label text-label-md border border-light-primary/30 hover:bg-light-primary hover:text-light-on-primary transition-colors"
+                  className="min-h-[42px] inline-flex items-center gap-2 px-4 rounded-xl bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-surface dark:text-dark-on-surface font-label text-label-md border border-light-primary/30 hover:bg-light-primary hover:text-light-on-primary transition-colors"
                 >
-                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
                     psychology
                   </span>
                   Sudah Selesai Cerita · Minta Respon Elora
@@ -1118,10 +1456,10 @@ export function EloraScreen({
         </div>
       </main>
 
-      {/* Message Input Bar (available in Chat & Live text assist) */}
+      {/* Message Composer Footer */}
       {mode !== 'translate' && (
-        <footer className="px-gutter-lg py-gutter-md bg-light-surface-container-lowest/90 dark:bg-dark-surface-container/90 backdrop-blur-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
-          <div className="max-w-4xl mx-auto flex items-center gap-gutter-sm">
+        <footer className="sticky bottom-0 z-10 px-4 sm:px-6 py-3 bg-light-surface-container-lowest/95 dark:bg-dark-surface-container/95 backdrop-blur-md border-t border-light-outline-variant/80 dark:border-dark-outline-variant">
+          <div className="max-w-4xl mx-auto flex items-center gap-2.5">
             <input
               type="text"
               value={input}
@@ -1136,16 +1474,16 @@ export function EloraScreen({
                   ? 'Ceritakan pelan-pelan... (akhiri dgn ?, panggil "Elora", atau ketuk Selesai Cerita)'
                   : 'Ceritakan apa yang ada di hatimu...'
               }
-              className="flex-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-sm text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+              className="flex-1 min-h-[44px] rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/80 dark:border-dark-outline-variant px-4 py-2.5 text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
             />
             <button
               type="button"
               disabled={isSending || !input.trim()}
               onClick={() => void handleSend()}
               aria-label="Kirim pesan"
-              className="w-11 h-11 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center hover:bg-light-primary-container transition-colors duration-state-change disabled:opacity-50"
+              className="w-11 h-11 rounded-xl shrink-0 bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center hover:bg-light-primary-container transition-colors duration-state-change disabled:opacity-45"
             >
-              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
                 send
               </span>
             </button>

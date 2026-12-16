@@ -169,7 +169,7 @@ export function PodcastScreen({
   const roomWsRef = useRef<WebSocket | null>(null);
 
   const audio = useAudioSystem({ mode: 'podcast' });
-  const rawLocalSpeaking = audio.micStatus === 'active' && audio.micLevel > 8;
+  const rawLocalSpeaking = audio.micStatus === 'active' && audio.micLevel > 5;
   const [localSpeaking, setLocalSpeaking] = useState(false);
   const localSpeakingHoldRef = useRef<number | null>(null);
   const [remoteSpeakingMap, setRemoteSpeakingMap] = useState<Record<string, boolean>>({});
@@ -186,7 +186,7 @@ export function PodcastScreen({
       localSpeakingHoldRef.current = window.setTimeout(() => {
         setLocalSpeaking(false);
         localSpeakingHoldRef.current = null;
-      }, 380);
+      }, 420);
     }
     return () => {
       if (localSpeakingHoldRef.current !== null) {
@@ -455,6 +455,7 @@ export function PodcastScreen({
       !nowPlaying?.isLive ||
       !isPlaying ||
       hasActiveRemoteWsSpeaker ||
+      localSpeaking ||
       remoteStageParticipantIds.length === 0
     ) {
       return;
@@ -463,12 +464,13 @@ export function PodcastScreen({
       setSimulatedSpeakerIdx((prev) => (prev + 1) % remoteStageParticipantIds.length);
     }, 2400);
     return () => window.clearInterval(id);
-  }, [nowPlaying?.isLive, isPlaying, hasActiveRemoteWsSpeaker, remoteStageParticipantIds.length]);
+  }, [nowPlaying?.isLive, isPlaying, hasActiveRemoteWsSpeaker, localSpeaking, remoteStageParticipantIds.length]);
 
   const simulatedActiveSpeakerId =
     nowPlaying?.isLive &&
     isPlaying &&
     !hasActiveRemoteWsSpeaker &&
+    !localSpeaking &&
     remoteStageParticipantIds.length > 0
       ? remoteStageParticipantIds[simulatedSpeakerIdx % remoteStageParticipantIds.length]
       : null;
@@ -855,28 +857,38 @@ export function PodcastScreen({
                     {/* Screen 1: Host */}
                     <div
                       data-speaking={isHostSpeaking ? 'true' : 'false'}
-                      className={`${getTileSpanClass(0)} rounded-lg backdrop-blur-xs p-3 flex flex-col items-center justify-center gap-1.5 text-center min-h-[120px] transition-all duration-150 ${
+                      className={`${getTileSpanClass(0)} relative overflow-hidden rounded-lg backdrop-blur-xs p-3 flex flex-col items-center justify-center gap-1.5 text-center min-h-[120px] transition-all duration-200 ${
                         isHostSpeaking
-                          ? 'border-2 border-emerald-500 dark:border-emerald-400 bg-emerald-50/90 dark:bg-emerald-950/60 ring-2 ring-emerald-500/40 shadow-[0_0_18px_rgba(16,185,129,0.28)]'
+                          ? 'lunea-speaker-frame-glow border-2 border-emerald-400 dark:border-emerald-300 bg-emerald-50/95 dark:bg-emerald-950/70'
                           : 'border-2 border-light-outline-variant/80 dark:border-dark-outline-variant bg-light-surface-container-lowest/85 dark:bg-dark-surface-container/85'
                       }`}
                     >
-                      <div
-                        className={`rounded-full transition-shadow duration-150 ${
-                          isHostSpeaking ? 'ring-2 ring-emerald-500 dark:ring-emerald-400 p-0.5' : ''
-                        }`}
-                      >
-                        <AvatarBadge
-                          avatarId={isRoomOwner ? user.avatarId : 'cat'}
-                          alt={nowPlaying.hostName}
-                          sizeClass="w-12 h-12"
+                      {isHostSpeaking && (
+                        <div
+                          aria-hidden="true"
+                          className="lunea-speaker-frame-aura pointer-events-none absolute inset-0 rounded-lg bg-[radial-gradient(circle_at_50%_38%,rgba(16,185,129,0.28),transparent_72%)] dark:bg-[radial-gradient(circle_at_50%_38%,rgba(52,211,153,0.32),transparent_72%)]"
                         />
+                      )}
+                      <div className="relative z-10 inline-flex items-center justify-center rounded-full p-[3px]">
+                        {isHostSpeaking && (
+                          <span
+                            aria-hidden="true"
+                            className="lunea-speaker-avatar-rim pointer-events-none absolute inset-0 rounded-full"
+                          />
+                        )}
+                        <div className="relative rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container p-0.5">
+                          <AvatarBadge
+                            avatarId={isRoomOwner ? user.avatarId : 'cat'}
+                            alt={nowPlaying.hostName}
+                            sizeClass="w-12 h-12"
+                          />
+                        </div>
                       </div>
-                      <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate max-w-full">
+                      <p className="relative z-10 font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate max-w-full">
                         {nowPlaying.hostName}
                       </p>
-                      <div className="flex flex-wrap items-center justify-center gap-1">
-                        <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <div className="relative z-10 flex flex-wrap items-center justify-center gap-1">
+                        <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
                           Pemilik Room
                         </span>
                         {isRoomOwner ? (
@@ -884,30 +896,46 @@ export function PodcastScreen({
                             type="button"
                             onClick={() => void audio.toggleMic()}
                             aria-label={audio.micStatus === 'active' ? 'Matikan mikrofon host' : 'Aktifkan mikrofon host'}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-label text-label-md transition-colors ${
+                            className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-0.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors ${
                               isHostSpeaking
-                                ? 'bg-emerald-600 text-white'
+                                ? 'bg-emerald-600 text-white shadow-sm'
                                 : audio.micStatus === 'active'
                                 ? 'bg-success-container text-on-success-container'
                                 : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
                             }`}
                           >
-                            <span className="material-symbols-outlined text-label-md" aria-hidden="true">
-                              {isHostSpeaking ? 'graphic_eq' : audio.micStatus === 'active' ? 'mic' : 'mic_off'}
-                            </span>
+                            {isHostSpeaking ? (
+                              <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                                <span className="lunea-eq-bar w-0.5 h-3 rounded-full bg-white" />
+                                <span className="lunea-eq-bar lunea-eq-bar-delay-1 w-0.5 h-3 rounded-full bg-white" />
+                                <span className="lunea-eq-bar lunea-eq-bar-delay-2 w-0.5 h-3 rounded-full bg-white" />
+                              </span>
+                            ) : (
+                              <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                                {audio.micStatus === 'active' ? 'mic' : 'mic_off'}
+                              </span>
+                            )}
                             {isHostSpeaking ? 'Bicara' : audio.micStatus === 'active' ? 'Mic Aktif' : 'Mic Off'}
                           </button>
                         ) : (
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-label text-label-md transition-colors ${
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors ${
                               isHostSpeaking
-                                ? 'bg-emerald-600 text-white'
+                                ? 'bg-emerald-600 text-white shadow-sm'
                                 : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
                             }`}
                           >
-                            <span className="material-symbols-outlined text-label-md" aria-hidden="true">
-                              {isHostSpeaking ? 'graphic_eq' : 'mic'}
-                            </span>
+                            {isHostSpeaking ? (
+                              <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                                <span className="lunea-eq-bar w-0.5 h-3 rounded-full bg-white" />
+                                <span className="lunea-eq-bar lunea-eq-bar-delay-1 w-0.5 h-3 rounded-full bg-white" />
+                                <span className="lunea-eq-bar lunea-eq-bar-delay-2 w-0.5 h-3 rounded-full bg-white" />
+                              </span>
+                            ) : (
+                              <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                                mic
+                              </span>
+                            )}
                             {isHostSpeaking ? 'Bicara' : 'Host'}
                           </span>
                         )}
@@ -922,40 +950,50 @@ export function PodcastScreen({
                         <div
                           key={guest.id}
                           data-speaking={guestSpeaking ? 'true' : 'false'}
-                          className={`${getTileSpanClass(idx + 1)} relative rounded-lg backdrop-blur-xs p-3 flex flex-col items-center justify-center gap-1.5 text-center min-h-[120px] transition-all duration-150 ${
+                          className={`${getTileSpanClass(idx + 1)} relative overflow-hidden rounded-lg backdrop-blur-xs p-3 flex flex-col items-center justify-center gap-1.5 text-center min-h-[120px] transition-all duration-200 ${
                             guestSpeaking
-                              ? 'border-2 border-emerald-500 dark:border-emerald-400 bg-emerald-50/90 dark:bg-emerald-950/60 ring-2 ring-emerald-500/40 shadow-[0_0_18px_rgba(16,185,129,0.28)]'
+                              ? 'lunea-speaker-frame-glow border-2 border-emerald-400 dark:border-emerald-300 bg-emerald-50/95 dark:bg-emerald-950/70'
                               : 'border-2 border-light-outline-variant/80 dark:border-dark-outline-variant bg-light-surface-container-lowest/85 dark:bg-dark-surface-container/85'
                           }`}
                         >
+                          {guestSpeaking && (
+                            <div
+                              aria-hidden="true"
+                              className="lunea-speaker-frame-aura pointer-events-none absolute inset-0 rounded-lg bg-[radial-gradient(circle_at_50%_38%,rgba(16,185,129,0.28),transparent_72%)] dark:bg-[radial-gradient(circle_at_50%_38%,rgba(52,211,153,0.32),transparent_72%)]"
+                            />
+                          )}
                           {isRoomOwner && (
                             <button
                               type="button"
                               aria-label={`Turunkan ${guest.requesterName} dari layar`}
                               onClick={() => void onRespondJoinRequest(nowPlaying.id, guest.id, 'Selesai')}
-                              className="absolute top-2 right-2 w-6 h-6 rounded-full bg-light-error-container text-light-on-error-container flex items-center justify-center"
+                              className="absolute top-2 right-2 z-20 w-7 h-7 rounded-full bg-light-error-container text-light-on-error-container flex items-center justify-center"
                             >
                               <span className="material-symbols-outlined text-label-md" aria-hidden="true">
                                 close
                               </span>
                             </button>
                           )}
-                          <div
-                            className={`rounded-full transition-shadow duration-150 ${
-                              guestSpeaking ? 'ring-2 ring-emerald-500 dark:ring-emerald-400 p-0.5' : ''
-                            }`}
-                          >
-                            <AvatarBadge
-                              avatarId={guest.avatarId}
-                              alt={guest.requesterName}
-                              sizeClass="w-12 h-12"
-                            />
+                          <div className="relative z-10 inline-flex items-center justify-center rounded-full p-[3px]">
+                            {guestSpeaking && (
+                              <span
+                                aria-hidden="true"
+                                className="lunea-speaker-avatar-rim pointer-events-none absolute inset-0 rounded-full"
+                              />
+                            )}
+                            <div className="relative rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container p-0.5">
+                              <AvatarBadge
+                                avatarId={guest.avatarId}
+                                alt={guest.requesterName}
+                                sizeClass="w-12 h-12"
+                              />
+                            </div>
                           </div>
-                          <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate max-w-full">
+                          <p className="relative z-10 font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate max-w-full">
                             {guest.requesterName}
                           </p>
-                          <div className="flex flex-wrap items-center justify-center gap-1">
-                            <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          <div className="relative z-10 flex flex-wrap items-center justify-center gap-1">
+                            <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
                               Tamu #{idx + 1}
                             </span>
                             {isSelfGuest ? (
@@ -963,30 +1001,46 @@ export function PodcastScreen({
                                 type="button"
                                 onClick={() => void audio.toggleMic()}
                                 aria-label={audio.micStatus === 'active' ? 'Matikan mikrofon kamu' : 'Aktifkan mikrofon kamu'}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-label text-label-md transition-colors ${
+                                className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-0.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors ${
                                   guestSpeaking
-                                    ? 'bg-emerald-600 text-white'
+                                    ? 'bg-emerald-600 text-white shadow-sm'
                                     : audio.micStatus === 'active'
                                     ? 'bg-success-container text-on-success-container'
                                     : 'bg-light-secondary-container/70 text-light-on-secondary-container'
                                 }`}
                               >
-                                <span className="material-symbols-outlined text-label-md" aria-hidden="true">
-                                  {guestSpeaking ? 'graphic_eq' : audio.micStatus === 'active' ? 'mic' : 'mic_off'}
-                                </span>
+                                {guestSpeaking ? (
+                                  <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                                    <span className="lunea-eq-bar w-0.5 h-3 rounded-full bg-white" />
+                                    <span className="lunea-eq-bar lunea-eq-bar-delay-1 w-0.5 h-3 rounded-full bg-white" />
+                                    <span className="lunea-eq-bar lunea-eq-bar-delay-2 w-0.5 h-3 rounded-full bg-white" />
+                                  </span>
+                                ) : (
+                                  <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                                    {audio.micStatus === 'active' ? 'mic' : 'mic_off'}
+                                  </span>
+                                )}
                                 {guestSpeaking ? 'Bicara' : audio.micStatus === 'active' ? 'Mic Aktif' : 'Mic Off'}
                               </button>
                             ) : (
                               <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-label text-label-md transition-colors ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors ${
                                   guestSpeaking
-                                    ? 'bg-emerald-600 text-white'
+                                    ? 'bg-emerald-600 text-white shadow-sm'
                                     : 'bg-light-secondary-container/70 text-light-on-secondary-container'
                                 }`}
                               >
-                                <span className="material-symbols-outlined text-label-md" aria-hidden="true">
-                                  {guestSpeaking ? 'graphic_eq' : 'mic'}
-                                </span>
+                                {guestSpeaking ? (
+                                  <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                                    <span className="lunea-eq-bar w-0.5 h-3 rounded-full bg-white" />
+                                    <span className="lunea-eq-bar lunea-eq-bar-delay-1 w-0.5 h-3 rounded-full bg-white" />
+                                    <span className="lunea-eq-bar lunea-eq-bar-delay-2 w-0.5 h-3 rounded-full bg-white" />
+                                  </span>
+                                ) : (
+                                  <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                                    mic
+                                  </span>
+                                )}
                                 {guestSpeaking ? 'Bicara' : 'Di Layar'}
                               </span>
                             )}

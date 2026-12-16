@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { KaraokeLiveScoreResult } from './karaokeScoring';
 
 export type WebRtcDuetConnectionState =
   | 'idle'
@@ -14,6 +15,7 @@ export interface DuetTrackSyncPayload {
   songTitle?: string;
   isPlaying?: boolean;
   stageSeconds?: number;
+  liveScore?: KaraokeLiveScoreResult;
 }
 
 export interface UseWebRtcDuetOptions {

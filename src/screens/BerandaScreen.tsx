@@ -8,6 +8,10 @@ import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
 import { ResilientImage } from '../components/ResilientImage';
 import { isChristmasThemeActive } from '../lib/christmasHelper';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import {
+  primeWakeLockFromGesture,
+  releasePrimedWakeLockIfIdle,
+} from '../lib/useWakeLock';
 import type { EloraCompanionController, EloraFeatureCommandId } from '../types/eloraActions';
 import type {
   AppNotification,
@@ -167,12 +171,16 @@ export function BerandaScreen({
   };
 
   const cancelEloraHold = () => {
+    const wasHolding = holdStartRef.current !== null;
     if (holdRafRef.current !== null) {
       window.cancelAnimationFrame(holdRafRef.current);
       holdRafRef.current = null;
     }
     holdStartRef.current = null;
     setHoldProgress(0);
+    if (wasHolding) {
+      releasePrimedWakeLockIfIdle();
+    }
   };
 
   const handleEloraPhotoPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -373,7 +381,10 @@ export function BerandaScreen({
               <div className="grid grid-cols-12 items-center gap-gutter-md">
                 <button
                   type="button"
-                  onClick={() => onNavigate('elora')}
+                  onClick={() => {
+                    primeWakeLockFromGesture();
+                    onNavigate('elora');
+                  }}
                   className="col-span-7 text-left flex flex-col gap-gutter-xs rounded-lg p-1 -m-1 hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container-high/50 transition-colors"
                 >
                   <div className="flex items-center gap-gutter-xs">
@@ -711,7 +722,10 @@ export function BerandaScreen({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onNavigate('elora')}
+                      onClick={() => {
+                        primeWakeLockFromGesture();
+                        onNavigate('elora');
+                      }}
                       className="min-h-[36px] px-3 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm"
                     >
                       Buka Ruang Elora

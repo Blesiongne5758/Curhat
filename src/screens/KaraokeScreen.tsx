@@ -11,6 +11,10 @@ import {
 import { ResilientImage } from '../components/ResilientImage';
 import { getKaraokeImage } from '../data/luneaAssets';
 import {
+  computeKaraokeLiveScore,
+  type KaraokeLiveScoreResult,
+} from '../lib/karaokeScoring';
+import {
   CalmingSoundscapeEngine,
   SOUNDSCAPE_PRESETS,
   type SoundscapePresetId,
@@ -152,6 +156,30 @@ export function KaraokeScreen({
   const [playingTakeId, setPlayingTakeId] = useState<string | null>(null);
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
 
+  // Live Score tracking state (Single & Duet)
+  const [ytIsPlaying, setYtIsPlaying] = useState(false);
+  const [singingElapsedSec, setSingingElapsedSec] = useState(0);
+  const [liveRunningScore, setLiveRunningScore] = useState<KaraokeLiveScoreResult | null>(null);
+  const [finalScoreResult, setFinalScoreResult] = useState<KaraokeLiveScoreResult | null>(null);
+  const [lastCompletedScore, setLastCompletedScore] = useState<KaraokeLiveScoreResult | null>(null);
+  const [animatedScoreDisplay, setAnimatedScoreDisplay] = useState(0);
+  const sessionMetricsRef = useRef<{
+    hostSamples: number[];
+    partnerSamples: number[];
+    hostMicWasActive: boolean;
+    partnerConnected: boolean;
+    overlapTicks: number;
+    elapsedMs: number;
+  }>({
+    hostSamples: [],
+    partnerSamples: [],
+    hostMicWasActive: false,
+    partnerConnected: false,
+    overlapTicks: 0,
+    elapsedMs: 0,
+  });
+  const lastFinishedAtRef = useRef<number>(0);
+
   // Modals & categorized menu tabs
   const [activeMenuTab, setActiveMenuTab] = useState<KaraokeMenuTabId | null>(null);
   const [closingMenuTab, setClosingMenuTab] = useState<KaraokeMenuTabId | null>(null);
@@ -285,6 +313,22 @@ export function KaraokeScreen({
 
   const handleRemoteTrackSync = useCallback(
     (payload: DuetTrackSyncPayload) => {
+      if (payload.liveScore) {
+        setFinalScoreResult(payload.liveScore);
+        setLastCompletedScore(payload.liveScore);
+        setLiveRunningScore(null);
+        setIsPlayingStage(false);
+        setYtIsPlaying(false);
+        sessionMetricsRef.current = {
+          hostSamples: [],
+          partnerSamples: [],
+          hostMicWasActive: false,
+          partnerConnected: false,
+          overlapTicks: 0,
+          elapsedMs: 0,
+        };
+        setSingingElapsedSec(0);
+      }
       if (isRoomHost) return;
       if (payload.playlistId) {
         const matched = playlists.find((p) => p.id === payload.playlistId);
@@ -376,17 +420,319 @@ export function KaraokeScreen({
     };
   }, []);
 
-  // Stage playback timer (for non-YouTube local backing tracks)
+  const hostSlotLevel = isRoomHost
+    ? audio.micStatus === 'active'
+      ? audio.micLevel
+      : 0
+    : webrtc.peerConnected
+    ? webrtc.remoteAudioLevel
+    : 0;
+
+  const partnerSlotLevel = !isRoomHost
+    ? audio.micStatus === 'active'
+      ? audio.micLevel
+      : 0
+    : webrtc.peerConnected
+    ? webrtc.remoteAudioLevel
+    : 0;
+
+  const resetSingingMetrics = useCallback(() => {
+    sessionMetricsRef.current = {
+      hostSamples: [],
+      partnerSamples: [],
+      hostMicWasActive: false,
+      partnerConnected: false,
+      overlapTicks: 0,
+      elapsedMs: 0,
+    };
+    setSingingElapsedSec(0);
+    setLiveRunningScore(null);
+  }, []);
+
+  const buildCurrentScoreSnapshot = useCallback(
+    (overrideElapsedSec?: number): KaraokeLiveScoreResult => {
+      const m = sessionMetricsRef.current;
+      const elapsedSec = Math.max(
+        1,
+        overrideElapsedSec ?? Math.round(m.elapsedMs / 1000),
+        recSeconds,
+        isYouTubeTrack ? 0 : stageSeconds
+      );
+      const isDuetSession = Boolean(hasActiveDuetPartner);
+      return computeKaraokeLiveScore({
+        mode: isDuetSession ? 'duet' : 'single',
+        songTitle: activePlaylist?.name || activeRoom?.songTitle || 'Karaoke Lunea',
+        songDurationSec: activePlaylist?.durationSec || 180,
+        stageSeconds: isYouTubeTrack ? elapsedSec : stageSeconds,
+        elapsedSingSec: elapsedSec,
+        hostName: activeRoom?.hostName || karaokeDisplayName,
+        hostAvatarId: activeRoom?.hostAvatarId || user.avatarId,
+        hostSamples: m.hostSamples,
+        hostMicWasActive: m.hostMicWasActive || (isRoomHost && audio.micStatus === 'active'),
+        partnerName: isDuetSession
+          ? activePartnerName || webrtc.peerName || 'Partner Duet'
+          : undefined,
+        partnerAvatarId: isDuetSession
+          ? approvedDuetRequest?.avatarId || (amIApprovedPartner ? user.avatarId : 'calico')
+          : undefined,
+        partnerSamples: isDuetSession ? m.partnerSamples : undefined,
+        partnerConnected: isDuetSession
+          ? m.partnerConnected || webrtc.peerConnected || (!isRoomHost && audio.micStatus === 'active')
+          : false,
+        duetOverlapTicks: m.overlapTicks,
+      });
+    },
+    [
+      activePlaylist?.durationSec,
+      activePlaylist?.name,
+      activeRoom?.hostAvatarId,
+      activeRoom?.hostName,
+      activeRoom?.songTitle,
+      activePartnerName,
+      amIApprovedPartner,
+      approvedDuetRequest?.avatarId,
+      audio.micStatus,
+      hasActiveDuetPartner,
+      isRoomHost,
+      isYouTubeTrack,
+      karaokeDisplayName,
+      recSeconds,
+      stageSeconds,
+      user.avatarId,
+      webrtc.peerConnected,
+      webrtc.peerName,
+    ]
+  );
+
+  const finishSingingWithScore = useCallback(
+    (options?: { skipRecordingStop?: boolean; minSec?: number }) => {
+      const now = Date.now();
+      if (now - lastFinishedAtRef.current < 1200) {
+        return;
+      }
+      const m = sessionMetricsRef.current;
+      const elapsedSec = Math.max(
+        Math.round(m.elapsedMs / 1000),
+        recSeconds,
+        isYouTubeTrack ? 0 : stageSeconds
+      );
+      if (typeof options?.minSec === 'number' && elapsedSec < options.minSec) {
+        return;
+      }
+      lastFinishedAtRef.current = now;
+
+      const result = buildCurrentScoreSnapshot(Math.max(1, elapsedSec));
+      setFinalScoreResult(result);
+      setLastCompletedScore(result);
+      setIsPlayingStage(false);
+      setYtIsPlaying(false);
+      void audio.setPlaybackActive(false);
+
+      if (isYouTubeTrack) {
+        sendYouTubeCommand('pauseVideo');
+      }
+
+      if (!options?.skipRecordingStop && isRecording) {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          const recorder = mediaRecorderRef.current;
+          const duration = formatTime(Math.max(recSeconds, 5));
+          const takeNum = takes.length + 1;
+          const playlistName = activePlaylist?.name || 'Karaoke';
+          recorder.addEventListener(
+            'stop',
+            () => {
+              const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+              const url = blob.size > 0 ? URL.createObjectURL(blob) : undefined;
+              setTakes((prev) => [
+                {
+                  id: `take-${Date.now()}`,
+                  title: `Take #${takeNum} · ${playlistName} (Skor ${result.totalScore})`,
+                  durationLabel: duration,
+                  audioUrl: url,
+                },
+                ...prev,
+              ]);
+            },
+            { once: true }
+          );
+          recorder.stop();
+        }
+        setIsRecording(false);
+        setIsPaused(false);
+        setRecSeconds(0);
+      }
+
+      if (webrtc.peerConnected) {
+        webrtc.sendTrackSync({
+          playlistId: activePlaylist?.id,
+          songTitle: activePlaylist?.name,
+          isPlaying: false,
+          stageSeconds: 0,
+          liveScore: result,
+        });
+      }
+
+      resetSingingMetrics();
+    },
+    [
+      activePlaylist?.id,
+      activePlaylist?.name,
+      audio,
+      buildCurrentScoreSnapshot,
+      isRecording,
+      isYouTubeTrack,
+      recSeconds,
+      resetSingingMetrics,
+      sendYouTubeCommand,
+      stageSeconds,
+      takes.length,
+      webrtc,
+    ]
+  );
+
+  // Listen to YouTube IFrame API playback state (play, pause, ended -> auto show Live Score)
+  useEffect(() => {
+    if (!isYouTubeTrack) {
+      setYtIsPlaying(false);
+      return;
+    }
+    const handleYtMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== 'https://www.youtube.com' &&
+        event.origin !== 'https://www.youtube-nocookie.com'
+      ) {
+        return;
+      }
+      if (typeof event.data !== 'string') return;
+      try {
+        const payload = JSON.parse(event.data) as {
+          event?: string;
+          info?: number | { playerState?: number };
+        };
+        let stateCode: number | undefined;
+        if (payload.event === 'onStateChange' && typeof payload.info === 'number') {
+          stateCode = payload.info;
+        } else if (
+          payload.event === 'infoDelivery' &&
+          payload.info &&
+          typeof payload.info === 'object' &&
+          typeof payload.info.playerState === 'number'
+        ) {
+          stateCode = payload.info.playerState;
+        }
+        if (stateCode === 1) {
+          setYtIsPlaying(true);
+        } else if (stateCode === 2) {
+          setYtIsPlaying(false);
+        } else if (stateCode === 0) {
+          setYtIsPlaying(false);
+          finishSingingWithScore({ minSec: 2 });
+        }
+      } catch {
+        // Ignore non-JSON cross-origin iframe messages
+      }
+    };
+    window.addEventListener('message', handleYtMessage);
+    return () => window.removeEventListener('message', handleYtMessage);
+  }, [isYouTubeTrack, finishSingingWithScore]);
+
+  const isSingingSessionActive =
+    isPlayingStage ||
+    ytIsPlaying ||
+    (isRecording && !isPaused) ||
+    (audio.micStatus === 'active' && audio.micLevel > 7) ||
+    (shouldEnableWebRtcDuet && webrtc.peerConnected && (hostSlotLevel > 7 || partnerSlotLevel > 7));
+
+  const liveSampleRef = useRef({
+    hostSlotLevel,
+    partnerSlotLevel,
+    micStatus: audio.micStatus,
+    peerConnected: webrtc.peerConnected,
+    hasActiveDuetPartner,
+    buildSnapshot: buildCurrentScoreSnapshot,
+  });
+  liveSampleRef.current = {
+    hostSlotLevel,
+    partnerSlotLevel,
+    micStatus: audio.micStatus,
+    peerConnected: webrtc.peerConnected,
+    hasActiveDuetPartner,
+    buildSnapshot: buildCurrentScoreSnapshot,
+  };
+
+  // Real-time 250ms vocal & harmony sampler for live karaoke scoring
+  useEffect(() => {
+    if (!isSingingSessionActive) return;
+    const id = window.setInterval(() => {
+      const snap = liveSampleRef.current;
+      const m = sessionMetricsRef.current;
+      m.elapsedMs += 250;
+      if (snap.micStatus === 'active') {
+        m.hostMicWasActive = true;
+      }
+      if (snap.peerConnected) {
+        m.partnerConnected = true;
+      }
+      m.hostSamples.push(snap.hostSlotLevel);
+      if (m.hostSamples.length > 1800) m.hostSamples.shift();
+
+      if (snap.hasActiveDuetPartner) {
+        m.partnerSamples.push(snap.partnerSlotLevel);
+        if (m.partnerSamples.length > 1800) m.partnerSamples.shift();
+        if (snap.hostSlotLevel >= 7 && snap.partnerSlotLevel >= 7) {
+          m.overlapTicks++;
+        }
+      }
+
+      if (m.elapsedMs % 1000 === 0) {
+        const nextSec = Math.round(m.elapsedMs / 1000);
+        setSingingElapsedSec(nextSec);
+        if (nextSec >= 2) {
+          setLiveRunningScore(snap.buildSnapshot(nextSec));
+        }
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [isSingingSessionActive]);
+
+  // Animated count-up when finalScoreResult modal appears
+  useEffect(() => {
+    if (!finalScoreResult) {
+      setAnimatedScoreDisplay(0);
+      return;
+    }
+    const target = finalScoreResult.totalScore;
+    let rafId = 0;
+    const start = performance.now();
+    const duration = 680;
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setAnimatedScoreDisplay(Math.round(target * eased));
+      if (progress < 1) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [finalScoreResult]);
+
+  // Stage playback timer (for non-YouTube local backing tracks; auto-scores on song finish)
   useEffect(() => {
     if (!isPlayingStage || isYouTubeTrack || !activePlaylist) return;
     const id = window.setInterval(() => {
       setStageSeconds((prev) => {
-        if (prev + 1 >= activePlaylist.durationSec) return 0;
+        if (prev + 1 >= activePlaylist.durationSec) {
+          window.setTimeout(() => {
+            finishSingingWithScore();
+          }, 0);
+          return activePlaylist.durationSec;
+        }
         return prev + 1;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isPlayingStage, isYouTubeTrack, activePlaylist]);
+  }, [isPlayingStage, isYouTubeTrack, activePlaylist, finishSingingWithScore]);
 
   // Recording timer
   useEffect(() => {
@@ -421,9 +767,12 @@ export function KaraokeScreen({
   };
 
   const stopRecording = () => {
+    const hadEnoughSingTime = recSeconds >= 3 || singingElapsedSec >= 3;
     const duration = formatTime(Math.max(recSeconds, 5));
     const takeNum = takes.length + 1;
     const playlistName = activePlaylist?.name || 'Karaoke';
+    const snapshot = hadEnoughSingTime ? buildCurrentScoreSnapshot() : null;
+    const titleSuffix = snapshot ? ` (Skor ${snapshot.totalScore})` : '';
 
     let audioUrl: string | undefined;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -434,7 +783,7 @@ export function KaraokeScreen({
           const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
           const url = blob.size > 0 ? URL.createObjectURL(blob) : undefined;
           setTakes((prev) => [
-            { id: `take-${Date.now()}`, title: `Take #${takeNum} · ${playlistName}`, durationLabel: duration, audioUrl: url },
+            { id: `take-${Date.now()}`, title: `Take #${takeNum} · ${playlistName}${titleSuffix}`, durationLabel: duration, audioUrl: url },
             ...prev,
           ]);
         },
@@ -443,7 +792,7 @@ export function KaraokeScreen({
       recorder.stop();
     } else {
       setTakes((prev) => [
-        { id: `take-${Date.now()}`, title: `Take #${takeNum} · ${playlistName}`, durationLabel: duration, audioUrl },
+        { id: `take-${Date.now()}`, title: `Take #${takeNum} · ${playlistName}${titleSuffix}`, durationLabel: duration, audioUrl },
         ...prev,
       ]);
     }
@@ -451,6 +800,10 @@ export function KaraokeScreen({
     setIsRecording(false);
     setIsPaused(false);
     setRecSeconds(0);
+
+    if (hadEnoughSingTime) {
+      finishSingingWithScore({ skipRecordingStop: true, minSec: 2 });
+    }
   };
 
   const togglePauseRecording = () => {
@@ -546,6 +899,9 @@ export function KaraokeScreen({
 
   const handleEndActiveDuet = async () => {
     if (!activeRoom) return;
+    if (singingElapsedSec >= 3 || recSeconds >= 3) {
+      finishSingingWithScore({ minSec: 2 });
+    }
     if (approvedDuetRequest) {
       await onRespondDuetRequest(activeRoom.id, approvedDuetRequest.id, 'Selesai');
     } else if (myDuetRequest && myDuetRequest.status === 'Disetujui') {
@@ -572,22 +928,6 @@ export function KaraokeScreen({
     : 0;
   const lyricIndex = activePlaylist
     ? Math.floor((stageSeconds / 15) % activePlaylist.sampleLyrics.length)
-    : 0;
-
-  const hostSlotLevel = isRoomHost
-    ? audio.micStatus === 'active'
-      ? audio.micLevel
-      : 0
-    : webrtc.peerConnected
-    ? webrtc.remoteAudioLevel
-    : 0;
-
-  const partnerSlotLevel = !isRoomHost
-    ? audio.micStatus === 'active'
-      ? audio.micLevel
-      : 0
-    : webrtc.peerConnected
-    ? webrtc.remoteAudioLevel
     : 0;
 
   return (
@@ -728,6 +1068,14 @@ export function KaraokeScreen({
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                         allowFullScreen
                         onLoad={() => {
+                          try {
+                            ytIframeRef.current?.contentWindow?.postMessage(
+                              JSON.stringify({ event: 'listening', id: 1 }),
+                              'https://www.youtube.com'
+                            );
+                          } catch {
+                            // Ignore postMessage handshake errors
+                          }
                           sendYouTubeCommand(audio.speakerEnabled ? 'unMute' : 'mute');
                           sendYouTubeCommand('setVolume', [audio.speakerVolume]);
                         }}
@@ -778,6 +1126,9 @@ export function KaraokeScreen({
                         aria-label="Putar lagu karaoke"
                         onClick={() => {
                           const next = !isPlayingStage;
+                          if (next && stageSeconds >= activePlaylist.durationSec) {
+                            setStageSeconds(0);
+                          }
                           setIsPlayingStage(next);
                           void audio.setPlaybackActive(next);
                         }}
@@ -807,6 +1158,75 @@ export function KaraokeScreen({
                     </div>
                   </div>
                 )}
+
+                {/* Live Singing Score HUD & Finish Button (Single & Duet) */}
+                <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm shadow-xs">
+                  <div className="flex items-center gap-gutter-sm min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                        liveRunningScore
+                          ? 'bg-emerald-500/15 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-accent-container text-on-accent-container'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined material-symbols-filled text-title-md" aria-hidden="true">
+                        emoji_events
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface">
+                          {liveRunningScore
+                            ? `Live Score (${hasActiveDuetPartner ? 'Duet' : 'Single'})`
+                            : lastCompletedScore
+                            ? `Skor Terakhir (${lastCompletedScore.mode === 'duet' ? 'Duet' : 'Single'})`
+                            : `Live Score (${hasActiveDuetPartner ? 'Duet' : 'Single'})`}
+                        </span>
+                        <span className="font-mono text-title-md font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                          {liveRunningScore
+                            ? `${liveRunningScore.totalScore}/100 · ${liveRunningScore.grade}`
+                            : lastCompletedScore
+                            ? `${lastCompletedScore.totalScore}/100 · ${lastCompletedScore.grade}`
+                            : 'Siap'}
+                        </span>
+                      </div>
+                      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                        {liveRunningScore
+                          ? `Vokal ${liveRunningScore.vocalScore}% · Tempo ${liveRunningScore.rhythmScore}%${
+                              typeof liveRunningScore.harmonyScore === 'number'
+                                ? ` · Harmoni ${liveRunningScore.harmonyScore}%`
+                                : ''
+                            } · ${formatTime(singingElapsedSec)}`
+                          : lastCompletedScore
+                          ? `${lastCompletedScore.headline} · ${lastCompletedScore.songTitle}`
+                          : 'Putar lagu atau rekam, lalu tekan Selesai Bernyanyi untuk lihat skor'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-gutter-xs shrink-0">
+                    {lastCompletedScore && !liveRunningScore && (
+                      <button
+                        type="button"
+                        onClick={() => setFinalScoreResult(lastCompletedScore)}
+                        className="min-h-[40px] px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md whitespace-nowrap shrink-0"
+                      >
+                        Lihat Skor
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => finishSingingWithScore()}
+                      disabled={!isSingingSessionActive && singingElapsedSec < 1 && stageSeconds < 1 && !isYouTubeTrack}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap shrink-0 hover:bg-light-primary-container transition-colors disabled:opacity-45"
+                    >
+                      <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                        verified
+                      </span>
+                      <span>Selesai Bernyanyi</span>
+                    </button>
+                  </div>
+                </div>
 
                 {/* Live Mic & Sound System Status Bar */}
                 <CompactAudioStatusBar audio={audio} />
@@ -2430,6 +2850,155 @@ export function KaraokeScreen({
             >
               Simpan Playlist
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Karaoke Live Score Result Modal (Single & Duet) */}
+      {finalScoreResult && (
+        <div
+          className="fixed inset-0 z-50 bg-light-inverse-surface/60 backdrop-blur-xs flex items-center justify-center p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="karaoke-live-score-title"
+        >
+          <div className="lunea-score-reveal w-full max-w-md rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-xl flex flex-col gap-gutter-md max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-gutter-sm">
+              <div className="min-w-0">
+                <p className="font-label text-label-md text-emerald-700 dark:text-emerald-300">
+                  {finalScoreResult.mode === 'duet' ? 'Live Score Duet' : 'Live Score Single'} · {finalScoreResult.recordedAtLabel}
+                </p>
+                <h2
+                  id="karaoke-live-score-title"
+                  className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface truncate"
+                >
+                  {finalScoreResult.headline}
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {finalScoreResult.songTitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup skor karaoke"
+                onClick={() => setFinalScoreResult(null)}
+                className="w-10 h-10 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center shrink-0"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </div>
+
+            {/* Animated Total Live Score Ring */}
+            <div className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex items-center justify-between gap-gutter-md">
+              <div className="relative w-24 h-24 rounded-full flex flex-col items-center justify-center shrink-0 bg-light-surface-container-lowest dark:bg-dark-surface-container border-2 border-emerald-500 dark:border-emerald-400 lunea-speaker-frame-glow">
+                <span className="font-mono text-headline-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400 leading-none">
+                  {animatedScoreDisplay}
+                </span>
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">
+                  dari 100
+                </span>
+              </div>
+
+              <div className="flex-1 min-w-0 flex flex-col gap-gutter-xs">
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Predikat
+                  </span>
+                  <span className="font-headline text-title-lg font-bold text-light-primary dark:text-dark-primary">
+                    Grade {finalScoreResult.grade}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Ketepatan Vokal
+                  </span>
+                  <span className="font-mono text-mono-sm font-semibold tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                    {finalScoreResult.vocalScore}%
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Tempo &amp; Penghayatan
+                  </span>
+                  <span className="font-mono text-mono-sm font-semibold tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                    {finalScoreResult.rhythmScore}%
+                  </span>
+                </div>
+                {typeof finalScoreResult.harmonyScore === 'number' && (
+                  <div className="flex items-center justify-between gap-gutter-xs">
+                    <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Harmoni Duet
+                    </span>
+                    <span className="font-mono text-mono-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {finalScoreResult.harmonyScore}%
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Individual Singer Breakdown (1 card for Single, 2 cards for Duet) */}
+            <div
+              className={`grid gap-gutter-sm ${
+                finalScoreResult.singers.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
+              }`}
+            >
+              {finalScoreResult.singers.map((singer, idx) => (
+                <div
+                  key={`${singer.name}-${idx}`}
+                  className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex items-center gap-gutter-sm"
+                >
+                  <AvatarBadge avatarId={singer.avatarId} alt={singer.name} sizeClass="w-10 h-10" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate">
+                      {singer.name}
+                    </p>
+                    <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                      {singer.roleLabel}
+                    </p>
+                  </div>
+                  <span className="font-mono text-title-md font-bold tabular-nums text-light-primary dark:text-dark-primary shrink-0">
+                    {singer.score}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {finalScoreResult.feedback} · Durasi bernyanyi {formatTime(finalScoreResult.durationSec)}
+            </p>
+
+            <div className="flex items-center gap-gutter-sm pt-gutter-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setFinalScoreResult(null);
+                  setStageSeconds(0);
+                  resetSingingMetrics();
+                  setIsPlayingStage(!isYouTubeTrack);
+                  void audio.setPlaybackActive(!isYouTubeTrack);
+                  if (isYouTubeTrack) {
+                    sendYouTubeCommand('seekTo', [0, true]);
+                    sendYouTubeCommand('playVideo');
+                  }
+                }}
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                  replay
+                </span>
+                <span>Nyanyi Lagi</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFinalScoreResult(null)}
+                className="min-h-[44px] px-gutter-lg rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

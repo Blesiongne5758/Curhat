@@ -47,6 +47,7 @@ import {
   addPostCommentInFirestore,
   cancelKaraokeDuetRequestInFirestore,
   cancelPodcastJoinRequestInFirestore,
+  clearEloraMessagesInFirestore,
   createCommunityPollInFirestore,
   createCommunityPostInFirestore,
   createDiaryInFirestore,
@@ -153,7 +154,11 @@ import {
   type GlobalDeviceSettings,
 } from './lib/deviceSettings';
 import { pickRandomSpotlightOffer } from './lib/spotlightGenerator';
-import { useWakeLock } from './lib/useWakeLock';
+import {
+  primeWakeLockFromGesture,
+  releasePrimedWakeLockIfIdle,
+  useWakeLock,
+} from './lib/useWakeLock';
 import type { EloraMapCommandPayload } from './screens/PetaScreen';
 import type {
   EloraAppAction,
@@ -430,7 +435,7 @@ export default function App() {
     return Array.from(byId.values());
   }, [cloudJoinRequests, wsJoinRequests]);
   const [playlists, setPlaylists] = useState<KaraokePlaylist[]>(
-    () => initialSnapshot.playlists || INITIAL_KARAOKE_PLAYLISTS
+    () => mergeById(initialSnapshot.playlists || [], INITIAL_KARAOKE_PLAYLISTS)
   );
   const [activeKaraokePlaylistId, setActiveKaraokePlaylistId] = useState<string | null>(null);
   const [karaokeRooms, setKaraokeRooms] = useState<KaraokeRoom[]>(INITIAL_KARAOKE_ROOMS);
@@ -598,13 +603,15 @@ export default function App() {
     });
   }, [updateGlobalDeviceSettings]);
 
-  // Keep screen active globally when enabled, or whenever Elora standby/voice companion is active or speaking
-  useWakeLock(
-    globalDeviceSettings.globalWakeLock ||
-      companionSessionState !== 'idle' ||
-      companionSpeaking ||
-      currentScreen === 'elora'
-  );
+  // Keep screen active globally when enabled, or whenever Elora is active on Beranda or any page
+  const isEloraActiveAnywhere =
+    companionSessionState !== 'idle' ||
+    companionSpeaking ||
+    companionSoundscape !== null ||
+    currentScreen === 'elora' ||
+    eloraSending;
+
+  useWakeLock(globalDeviceSettings.globalWakeLock || isEloraActiveAnywhere);
 
   const eloraRichContext: EloraRichContextSnapshot = useMemo(() => {
     const recentDiaries = diaries
@@ -658,6 +665,16 @@ export default function App() {
       })),
     ];
 
+    const customKaraokePlaylists = playlists
+      .filter((pl) => !pl.id.startsWith('kar-pub-yt-'))
+      .slice(0, 80)
+      .map((pl) => ({
+        id: pl.id,
+        name: pl.name,
+        visibility: pl.visibility,
+        youtubeVideoId: pl.youtubeVideoId,
+      }));
+
     const peerMap = new Map<
       string,
       { displayName: string; roleHint: string; topicHint?: string; isOnline?: boolean }
@@ -708,6 +725,7 @@ export default function App() {
       petshopProducts: activeProducts,
       livePodcasts,
       karaokeOptions,
+      customKaraokePlaylists,
       communityPeers: Array.from(peerMap.values()).slice(0, 8),
     };
   }, [adminUsers, diaries, karaokeRooms, pets, petshopProducts, playlists, podcasts, posts, user.bio, user.displayName, user.uid]);
@@ -1609,6 +1627,16 @@ export default function App() {
     screen: ScreenId,
     options?: { tantanganTab?: 'tantangan' | 'polling' }
   ) => {
+    if (
+      isEloraActiveAnywhere ||
+      globalDeviceSettings.globalWakeLock ||
+      screen === 'elora' ||
+      screen === 'peta' ||
+      screen === 'karaoke' ||
+      screen === 'podcast'
+    ) {
+      primeWakeLockFromGesture();
+    }
     if (options?.tantanganTab) {
       setTantanganTab(options.tantanganTab);
     }
@@ -2116,6 +2144,19 @@ export default function App() {
     }
   }, []);
 
+  const handleClearEloraHistory = useCallback(async () => {
+    setEloraMessages([INITIAL_ELORA_GREETING]);
+    setCompanionTurns([]);
+    setEloraError(null);
+    if (auth?.currentUser) {
+      try {
+        await clearEloraMessagesInFirestore(auth.currentUser.uid);
+      } catch (err) {
+        console.error('Gagal menghapus riwayat chat Elora di Firestore:', err);
+      }
+    }
+  }, []);
+
   const handleToggleFavoriteDiary = (id: string) => {
     const target = diaries.find((d) => d.id === id);
     const nextFav = target ? !target.isFavorite : true;
@@ -2607,14 +2648,21 @@ export default function App() {
   const handleAddKaraokePlaylist = async (
     name: string,
     songsCountLabel: string,
-    options?: { visibility?: 'saya' | 'publik'; youtubeUrl?: string; youtubeVideoId?: string }
-  ) => {
+    options?: {
+      visibility?: 'saya' | 'publik';
+      youtubeUrl?: string;
+      youtubeVideoId?: string;
+      imageKey?: KaraokePlaylist['imageKey'];
+      onCreated?: (createdId: string) => void;
+    }
+  ): Promise<void> => {
     const visibility = options?.visibility || 'saya';
     if (!(await ensureSafePublicContent(`${name} ${songsCountLabel}`, 'karaoke'))) {
       return;
     }
     const youtubeUrl = options?.youtubeUrl;
     const youtubeVideoId = options?.youtubeVideoId;
+    const imageKey = options?.imageKey || 'stage';
     const karaokeOwnerLabel = user.karaokeAlias?.trim() || user.displayName;
 
     let id = `kar-local-${Date.now()}`;
@@ -2626,7 +2674,7 @@ export default function App() {
           name,
           songsCountLabel,
           visibility,
-          imageKey: 'stage',
+          imageKey,
           youtubeUrl,
           youtubeVideoId,
         });
@@ -2642,7 +2690,7 @@ export default function App() {
       name,
       songsCountLabel,
       visibility,
-      imageKey: 'stage',
+      imageKey,
       youtubeUrl,
       youtubeVideoId,
       durationSec: 210,
@@ -2658,7 +2706,16 @@ export default function App() {
             'Lunea selalu menjadi ruang aman untuk suaramu.',
           ],
     };
-    setPlaylists((prev) => [newPlaylist, ...prev]);
+    setPlaylists((prev) =>
+      prev.some(
+        (pl) =>
+          pl.id === newPlaylist.id ||
+          (youtubeVideoId && pl.youtubeVideoId === youtubeVideoId)
+      )
+        ? prev
+        : [newPlaylist, ...prev]
+    );
+    options?.onCreated?.(id);
   };
 
   const handleTogglePlaylistVisibility = async (
@@ -3720,6 +3777,7 @@ export default function App() {
       setCompanionMicMuted(false);
       companionMicMutedRef.current = false;
       setCompanionMicLevel(0);
+      releasePrimedWakeLockIfIdle();
 
       const flushed: EloraHomeChatTurn[] = [];
       const inText = companionLiveInBufRef.current.trim();
@@ -4050,6 +4108,36 @@ export default function App() {
                 args.saveForOthers !== false ? ' & menyimpannya untuk pengguna lain' : ''
               }`
         );
+      } else if (action.name === 'add_karaoke_playlist') {
+        const args = action.args;
+        const existing = playlists.find(
+          (pl) =>
+            (args.youtubeVideoId && pl.youtubeVideoId === args.youtubeVideoId) ||
+            pl.name.trim().toLowerCase() === args.name.trim().toLowerCase()
+        );
+        if (existing) {
+          setActiveKaraokePlaylistId(existing.id);
+          if (args.openKaraoke) {
+            handleNavigate('karaoke');
+          }
+          showCompanionNotice(`Lagu "${existing.name}" sudah ada di playlist Karaoke`);
+        } else {
+          void handleAddKaraokePlaylist(args.name, args.songsCountLabel, {
+            visibility: args.visibility,
+            youtubeUrl: args.youtubeUrl,
+            youtubeVideoId: args.youtubeVideoId,
+            imageKey: args.imageKey || 'stage',
+            onCreated: (createdId) => setActiveKaraokePlaylistId(createdId),
+          });
+          if (args.openKaraoke) {
+            handleNavigate('karaoke');
+          }
+          showCompanionNotice(
+            `Elora menambahkan "${args.name}" ke playlist ${
+              args.visibility === 'publik' ? 'Publik' : 'Saya'
+            }`
+          );
+        }
       }
     }
   };
@@ -4077,6 +4165,7 @@ export default function App() {
   }, [stopCompanionSession]);
 
   const primeCompanionAudioFromGesture = useCallback(() => {
+    primeWakeLockFromGesture();
     if (!companionPlayerRef.current) {
       companionPlayerRef.current = new Pcm24kPlayer({
         onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
@@ -4269,6 +4358,7 @@ export default function App() {
 
   const sendCompanionText = useCallback(
     (rawText: string) => {
+      primeWakeLockFromGesture();
       const trimmed = rawText.trim();
       if (!trimmed || companionWsRef.current?.readyState !== WebSocket.OPEN) return;
       const mod = moderateEloraText(trimmed, 'elora_chat');
@@ -5003,6 +5093,7 @@ export default function App() {
             onStopExternalCompanion={() => stopCompanionSession(false)}
             onSendMessage={handleSendEloraMessage}
             onAppendVoiceTurn={handleAppendEloraVoiceTurn}
+            onClearHistory={handleClearEloraHistory}
             onNavigate={handleNavigate}
             onMarkScheduleComplete={(scheduleId) => handleToggleScheduleComplete(scheduleId, true)}
             globalWakeLock={globalDeviceSettings.globalWakeLock}

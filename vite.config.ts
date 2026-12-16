@@ -47,9 +47,10 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
           navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/ws\//, /^\/__/],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

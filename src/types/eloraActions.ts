@@ -111,6 +111,19 @@ export type EloraAppAction =
         category?: FavoriteLocationCategory;
         description?: string;
       };
+    }
+  | {
+      name: 'add_karaoke_playlist';
+      args: {
+        id?: string;
+        name: string;
+        songsCountLabel: string;
+        visibility: 'saya' | 'publik';
+        youtubeUrl: string;
+        youtubeVideoId: string;
+        imageKey?: 'stage' | 'sunset' | 'lake' | 'flowers';
+        openKaraoke?: boolean;
+      };
     };
 
 export interface EloraRichContextSnapshot {
@@ -144,6 +157,12 @@ export interface EloraRichContextSnapshot {
     songsCountLabel: string;
     isRoom?: boolean;
     hostName?: string;
+  }>;
+  customKaraokePlaylists?: Array<{
+    id: string;
+    name: string;
+    visibility: 'saya' | 'publik';
+    youtubeVideoId?: string;
   }>;
   communityPeers?: Array<{
     displayName: string;

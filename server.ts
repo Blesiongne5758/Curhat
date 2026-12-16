@@ -23,6 +23,14 @@ import {
   type EloraModerationContext,
   type EloraModerationResult,
 } from './src/lib/eloraModeration.ts';
+import {
+  buildKaraokeCountLabel,
+  findMatchingKaraokePlaylists,
+  inferKaraokeCategoryLabel,
+  searchYouTubeKaraokeVideos,
+  verifyYouTubeKaraokeVideo,
+  type KaraokeCatalogEntry,
+} from './src/lib/eloraKaraokeSkill.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -397,8 +405,8 @@ async function generateEloraReplyWithGemini(
 
     const collectedSources = [...extractGroundingSources(lastResponse)];
 
-    // Handle up to 2 function-calling rounds so Elora executes app navigation/settings and confirms naturally
-    for (let round = 0; round < 2; round++) {
+    // Handle up to 3 function-calling rounds so Elora searches YouTube/OSM, adds items, and confirms naturally
+    for (let round = 0; round < 3; round++) {
       const fnCalls = lastResponse.functionCalls;
       const prevContent = lastResponse.candidates?.[0]?.content;
       if (!fnCalls || fnCalls.length === 0 || !prevContent) break;
@@ -532,6 +540,7 @@ interface ServerEloraRichContext {
     isRoom?: boolean;
     hostName?: string;
   }>;
+  customKaraokePlaylists?: KaraokeCatalogEntry[];
   communityPeers?: Array<{
     displayName: string;
     roleHint: string;
@@ -566,7 +575,8 @@ interface ServerEloraAppAction {
     | 'create_diary_entry'
     | 'control_calm_tools'
     | 'trigger_app_feature'
-    | 'map_navigate_or_save';
+    | 'map_navigate_or_save'
+    | 'add_karaoke_playlist';
   args: Record<string, unknown>;
 }
 
@@ -963,6 +973,71 @@ const ELORA_APP_TOOLS: FunctionDeclaration[] = [
         },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'search_karaoke_youtube',
+    description:
+      'Mencari link video YouTube kategori karaoke yang aktif dan terverifikasi berdasarkan judul lagu/artis (Indonesia, Barat, Mandarin, atau lainnya), sekaligus mengecek apakah lagu tersebut sudah ada atau belum di daftar playlist Karaoke Lunea.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description:
+            'Judul lagu dan/atau nama penyanyi yang ingin dicari versi karaokenya di YouTube (contoh: "Peterpan Menghapus Jejakmu", "Bruno Mars Locked Out Of Heaven", "Jay Chou Simple Love").',
+        },
+        category: {
+          type: Type.STRING,
+          description: 'Kategori lagu opsional: Indonesia | Barat | Mandarin | Lainnya',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'add_karaoke_song_to_playlist',
+    description:
+      'Menambahkan lagu YouTube kategori karaoke ke dalam playlist Karaoke Lunea apabila lagu tersebut belum ada di playlist. Jika youtubeUrl belum diberikan, alat ini akan otomatis mencari dan memverifikasi link YouTube karaoke terlebih dahulu.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description:
+            'Judul lagu karaoke yang rapi (contoh: "Peterpan - Menghapus Jejakmu (Karaoke)").',
+        },
+        songQuery: {
+          type: Type.STRING,
+          description:
+            'Kata kunci judul & artis untuk mencari video YouTube karaoke dan mengecek duplikat di playlist.',
+        },
+        youtubeUrl: {
+          type: Type.STRING,
+          description:
+            'URL YouTube valid hasil dari search_karaoke_youtube (opsional; jika kosong akan otomatis dicari di YouTube).',
+        },
+        visibility: {
+          type: Type.STRING,
+          description:
+            '"publik" (default agar tersedia di Playlist Publik Karaoke) atau "saya" jika pengguna meminta khusus dimasukkan ke playlist pribadinya.',
+        },
+        category: {
+          type: Type.STRING,
+          description: 'Kategori lagu opsional: Indonesia | Barat | Mandarin | Lainnya',
+        },
+        openKaraoke: {
+          type: Type.BOOLEAN,
+          description:
+            'true hanya jika pengguna juga meminta langsung membuka halaman Karaoke / memutar lagu tersebut sekarang.',
+        },
+        forceAddIfDuplicate: {
+          type: Type.BOOLEAN,
+          description:
+            'false (default). Set true hanya jika pengguna secara eksplisit tetap meminta menambah versi lain meski lagu sudah ada di playlist.',
+        },
+      },
+      required: ['title'],
     },
   },
 ];
@@ -1421,6 +1496,192 @@ async function executeEloraServerToolCall(
     };
   }
 
+  if (name === 'search_karaoke_youtube') {
+    const query = typeof args.query === 'string' ? args.query.trim().slice(0, 140) : '';
+    if (!query) {
+      return {
+        toolResult: { ok: false, error: 'Judul lagu atau nama artis yang dicari tidak boleh kosong.' },
+      };
+    }
+
+    const customList = appContext.richContext?.customKaraokePlaylists || [];
+    const existingMatches = findMatchingKaraokePlaylists(query, customList);
+    const ytResults = await searchYouTubeKaraokeVideos(query, 5);
+
+    if (ytResults.length === 0) {
+      return {
+        toolResult: {
+          ok: existingMatches.length > 0,
+          query,
+          alreadyExists: existingMatches.length > 0,
+          existingMatches,
+          results: [],
+          message:
+            existingMatches.length > 0
+              ? `Lagu "${existingMatches[0].name}" sebenarnya sudah ada di playlist ${existingMatches[0].visibility === 'publik' ? 'Publik' : 'Saya'} Lunea.`
+              : `Belum ditemukan video karaoke YouTube aktif untuk "${query}". Coba sebutkan judul lagu atau nama penyanyinya lebih spesifik.`,
+        },
+      };
+    }
+
+    const best = ytResults[0];
+    const videoMatches =
+      existingMatches.length > 0
+        ? existingMatches
+        : findMatchingKaraokePlaylists(best.title, customList, best.videoId);
+
+    return {
+      toolResult: {
+        ok: true,
+        query,
+        alreadyExists: videoMatches.length > 0,
+        existingMatches: videoMatches,
+        bestMatch: best,
+        results: ytResults,
+        message:
+          videoMatches.length > 0
+            ? `Lagu "${videoMatches[0].name}" sudah ada di playlist ${videoMatches[0].visibility === 'publik' ? 'Publik' : 'Saya'} Lunea, jadi tidak perlu ditambahkan lagi kecuali pengguna meminta versi berbeda. Link YouTube teratas: ${best.youtubeUrl}`
+            : `Ditemukan ${ytResults.length} video karaoke YouTube aktif untuk "${query}" dan belum ada di playlist Lunea. Pilihan terbaik: "${best.title}" (${best.youtubeUrl}). Panggil add_karaoke_song_to_playlist untuk menambahkannya ke playlist.`,
+      },
+    };
+  }
+
+  if (name === 'add_karaoke_song_to_playlist') {
+    const rawTitle = typeof args.title === 'string' ? args.title.trim().slice(0, 100) : '';
+    const rawSongQuery = typeof args.songQuery === 'string' ? args.songQuery.trim().slice(0, 140) : '';
+    const rawYtUrl = typeof args.youtubeUrl === 'string' ? args.youtubeUrl.trim().slice(0, 260) : '';
+    const visibility: 'saya' | 'publik' = args.visibility === 'saya' ? 'saya' : 'publik';
+    const openKaraoke = args.openKaraoke === true;
+    const forceAdd = args.forceAddIfDuplicate === true;
+    const searchTerm = (rawSongQuery || rawTitle).trim();
+
+    if (!searchTerm && !rawYtUrl) {
+      return {
+        toolResult: {
+          ok: false,
+          added: false,
+          error: 'Judul lagu atau link YouTube karaoke wajib diberikan.',
+        },
+      };
+    }
+
+    const customList = appContext.richContext?.customKaraokePlaylists || [];
+    if (!forceAdd && searchTerm) {
+      const existingMatches = findMatchingKaraokePlaylists(searchTerm, customList);
+      if (existingMatches.length > 0) {
+        const matched = existingMatches[0];
+        return {
+          toolResult: {
+            ok: true,
+            added: false,
+            alreadyExists: true,
+            existingPlaylist: matched,
+            message: `Lagu "${matched.name}" sudah ada di playlist ${matched.visibility === 'publik' ? 'Publik' : 'Saya'} Karaoke Lunea, sehingga tidak perlu ditambahkan ulang.`,
+          },
+        };
+      }
+    }
+
+    let verified = rawYtUrl ? await verifyYouTubeKaraokeVideo(rawYtUrl) : null;
+    if (!verified && searchTerm) {
+      const foundList = await searchYouTubeKaraokeVideos(searchTerm, 3);
+      verified = foundList[0] || null;
+    }
+
+    if (!verified) {
+      return {
+        toolResult: {
+          ok: false,
+          added: false,
+          message: `Maaf, Elora belum menemukan video karaoke YouTube yang valid dan bisa diputar untuk "${searchTerm || rawYtUrl}". Coba berikan judul dan artis yang lebih lengkap.`,
+        },
+      };
+    }
+
+    if (!forceAdd) {
+      const vidMatches = findMatchingKaraokePlaylists(verified.title, customList, verified.videoId);
+      if (vidMatches.length > 0) {
+        const matched = vidMatches[0];
+        return {
+          toolResult: {
+            ok: true,
+            added: false,
+            alreadyExists: true,
+            existingPlaylist: matched,
+            message: `Lagu "${matched.name}" sudah ada di playlist ${matched.visibility === 'publik' ? 'Publik' : 'Saya'} Karaoke Lunea, sehingga tidak ditambahkan ganda.`,
+          },
+        };
+      }
+    }
+
+    const modCheck = moderateEloraText(`${rawTitle} ${verified.title}`, 'karaoke');
+    const candidateName =
+      rawTitle &&
+      rawTitle.length >= 4 &&
+      /karaoke|ktv|akustik|acoustic|tanpa vokal|no vocal/i.test(rawTitle)
+        ? rawTitle
+        : verified.title;
+    const finalName = (modCheck.allowed ? candidateName : modCheck.sanitizedText).slice(0, 100);
+    const category = inferKaraokeCategoryLabel(
+      `${searchTerm} ${verified.title}`,
+      typeof args.category === 'string' ? args.category : undefined
+    );
+    const songsCountLabel = buildKaraokeCountLabel(category, verified.isDuet);
+    const imageKeys: Array<'stage' | 'sunset' | 'lake' | 'flowers'> = [
+      'stage',
+      'sunset',
+      'lake',
+      'flowers',
+    ];
+    const imageKey = imageKeys[verified.videoId.charCodeAt(0) % imageKeys.length];
+    const playlistId = `kar-elora-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (!appContext.richContext) {
+      appContext.richContext = {};
+    }
+    appContext.richContext.customKaraokePlaylists = [
+      {
+        id: playlistId,
+        name: finalName,
+        visibility,
+        youtubeVideoId: verified.videoId,
+      },
+      ...(appContext.richContext.customKaraokePlaylists || []),
+    ].slice(0, 80);
+
+    if (openKaraoke) {
+      appContext.currentScreen = 'karaoke';
+    }
+
+    return {
+      action: {
+        name: 'add_karaoke_playlist',
+        args: {
+          id: playlistId,
+          name: finalName,
+          songsCountLabel,
+          visibility,
+          youtubeUrl: verified.youtubeUrl,
+          youtubeVideoId: verified.videoId,
+          imageKey,
+          openKaraoke,
+        },
+      },
+      toolResult: {
+        ok: true,
+        added: true,
+        alreadyExists: false,
+        playlistId,
+        name: finalName,
+        songsCountLabel,
+        visibility,
+        youtubeUrl: verified.youtubeUrl,
+        youtubeVideoId: verified.videoId,
+        message: `Berhasil mencari link YouTube karaoke "${finalName}" (${verified.youtubeUrl}) dan menambahkannya ke playlist ${visibility === 'publik' ? 'Publik' : 'Saya'} Karaoke Lunea.`,
+      },
+    };
+  }
+
   return {
     toolResult: { ok: false, error: `Alat "${name}" tidak dikenali.` },
   };
@@ -1529,6 +1790,20 @@ function sanitizeRichContextForElora(
         .filter((k) => k.name)
     : undefined;
 
+  const customKaraokePlaylists = Array.isArray(src.customKaraokePlaylists)
+    ? src.customKaraokePlaylists
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .slice(0, 80)
+        .map((p) => ({
+          id: typeof p.id === 'string' ? p.id.trim().slice(0, 80) : '',
+          name: typeof p.name === 'string' ? p.name.trim().slice(0, 100) : '',
+          visibility: (p.visibility === 'publik' ? 'publik' : 'saya') as 'saya' | 'publik',
+          youtubeVideoId:
+            typeof p.youtubeVideoId === 'string' ? p.youtubeVideoId.trim().slice(0, 64) : undefined,
+        }))
+        .filter((p) => p.id && p.name)
+    : undefined;
+
   const peerMap = new Map<string, { displayName: string; roleHint: string; topicHint?: string; isOnline?: boolean }>();
   const lowerSelf = currentUserName.trim().toLowerCase();
 
@@ -1571,6 +1846,7 @@ function sanitizeRichContextForElora(
     !petshopProducts?.length &&
     !livePodcasts?.length &&
     !karaokeOptions?.length &&
+    !customKaraokePlaylists?.length &&
     communityPeers.length === 0
   ) {
     return undefined;
@@ -1583,6 +1859,7 @@ function sanitizeRichContextForElora(
     petshopProducts,
     livePodcasts,
     karaokeOptions,
+    customKaraokePlaylists,
     communityPeers: communityPeers.length > 0 ? communityPeers : undefined,
   };
 }
@@ -1716,10 +1993,13 @@ function buildEloraPersonaInstruction(
     `- Jika pengguna meminta membuka Pengaturan Global, Bluetooth, GPS, Kompas, tab Jurnal Ide, form lokasi favorit, atau tombol fitur spesifik -> WAJIB langsung panggil "trigger_app_feature".`,
     `- Jika pengguna meminta mengatur, menyesuaikan, mengganti tema gelap/terang, layar tetap aktif, jenis berkendara (Mobil/Motor/Sepeda/Jalan Kaki), notifikasi, nama/bio/avatar/alias/tanggal lahir, suara Elora (Zephyr/Kore), atau mode pendengar -> WAJIB langsung panggil "customize_app_settings".`,
     `- Jika pengguna meminta mencari alamat/tempat di luar aplikasi atau menambahkan koordinat tujuan pada Peta & Navigasi dan menyimpannya agar bisa digunakan pengguna lain -> WAJIB panggil "search_external_address" terlebih dahulu untuk mendapatkan alamat & koordinat nyata, lalu WAJIB panggil "set_map_destination_and_save" dengan koordinat tersebut (saveForOthers=true agar pengguna lain bisa melihat & memakainya).`,
+    `- Jika pengguna meminta mencarikan link YouTube kategori karaoke -> WAJIB langsung panggil "search_karaoke_youtube" untuk mendapatkan link YouTube karaoke aktif & mengecek apakah lagu sudah ada di playlist.`,
+    `- Jika pengguna meminta menambahkan lagu karaoke ke playlist (terutama lagu yang belum ada pada playlist) -> WAJIB cek/cari melalui "search_karaoke_youtube" atau langsung panggil "add_karaoke_song_to_playlist". Jika tool menyatakan lagu SUDAH ADA di playlist (alreadyExists=true), beri tahu pengguna bahwa lagu tersebut sudah tersedia di playlist beserta namanya; jika BELUM ADA, tool akan mencari link YouTube karaoke asli & menambahkannya ke playlist, lalu konfirmasikan judul dan link YouTube-nya dengan hangat.`,
     `- Jika pengguna meminta mencatat jadwal, pengingat, atau kegiatan baru ke kalender -> WAJIB langsung panggil "create_personal_schedule".`,
     `- Jika pengguna ingin curhatannya dicatat/disimpan ke Diary ATAU menyebutkan ide yang ingin dicatat ke Jurnal Ide -> WAJIB langsung panggil "create_diary_entry" (gunakan entryType="curhat" untuk curhat atau entryType="ide" untuk ide; default visibility="pribadi" kecuali ia minta publik).`,
     `- Jika pengguna meminta suara hujan/ombak/musik penenang atau latihan napas untuk menenangkan diri -> panggil "control_calm_tools".`,
-    `- Jangan pernah hanya berjanji atau berkata "sebentar ya" tanpa memanggil tool; setiap kali pengguna meminta berpindah halaman, menekan fitur, mengubah pengaturan, mencari alamat luar, mengatur tujuan navigasi & menyimpan lokasi, membuat jadwal, atau mencatat curhat/ide ke diary, WAJIB langsung panggil function tool terkait.`,
+    `- Jangan pernah mengarang URL YouTube dari ingatan; selalu gunakan URL terverifikasi dari tool "search_karaoke_youtube" / "add_karaoke_song_to_playlist".`,
+    `- Jangan pernah hanya berjanji atau berkata "sebentar ya" tanpa memanggil tool; setiap kali pengguna meminta berpindah halaman, menekan fitur, mengubah pengaturan, mencari alamat luar, mengatur tujuan navigasi & menyimpan lokasi, mencari atau menambah lagu karaoke YouTube ke playlist, membuat jadwal, atau mencatat curhat/ide ke diary, WAJIB langsung panggil function tool terkait.`,
     `- Jika pengguna bertanya cara menggunakan fitur atau kebingungan memilih fitur -> jelaskan secara santai, hangat, jelas, dan tawarkan untuk langsung membukakan atau mengaturnya sesuai kebutuhannya.`,
   ]
     .filter(Boolean)

@@ -13,6 +13,7 @@ import {
   getFirestore,
   initializeFirestore,
   type Firestore,
+  type FirestoreSettings,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -31,12 +32,15 @@ if (isFirebaseConfigured) {
   try {
     app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     try {
+      const firestoreSettings: FirestoreSettings & { useFetchStreams?: boolean } = {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 8 },
+        useFetchStreams: false,
+        ignoreUndefinedProperties: true,
+      };
       dbInstance = initializeFirestore(
         app,
-        {
-          experimentalForceLongPolling: true,
-          ignoreUndefinedProperties: true,
-        },
+        firestoreSettings,
         firebaseConfig.firestoreDatabaseId
       );
     } catch {
@@ -57,8 +61,27 @@ const googleProvider = new GoogleAuthProvider();
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'gupistar.qris@gmail.com';
 
+async function waitUntilVisible(): Promise<void> {
+  if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'hidden') {
+        document.removeEventListener('visibilitychange', onVisible);
+        resolve();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+  });
+}
+
 export async function testConnection(): Promise<void> {
   if (!db) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  await waitUntilVisible();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
@@ -68,7 +91,10 @@ export async function testConnection(): Promise<void> {
     await checkOnce();
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       try {
         await checkOnce();
       } catch (retryError) {

@@ -483,6 +483,25 @@ export async function saveEloraMessageInFirestore(
   }
 }
 
+export async function clearEloraMessagesInFirestore(uid: string): Promise<void> {
+  if (!db || !auth?.currentUser || !isValidDocId(uid)) return;
+  const path = `users/${uid}/eloraMessages`;
+  try {
+    while (true) {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'eloraMessages'), where('uid', '==', uid), limit(100))
+      );
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      if (snap.size < 100) break;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 2b. Personal Calendar Schedules (Private per User)
 // ---------------------------------------------------------------------------

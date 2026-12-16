@@ -8,7 +8,7 @@ import {
 } from '../data/luneaAssets';
 import { moderateTextViaServer } from '../lib/eloraModeration';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
-import { useWakeLock } from '../lib/useWakeLock';
+import { primeWakeLockFromGesture, useWakeLock } from '../lib/useWakeLock';
 import type { EloraFeatureCommandId } from '../types/eloraActions';
 import type {
   FavoriteLocationCategory,
@@ -338,8 +338,8 @@ export function PetaScreen({
   const [navVoiceMuted, setNavVoiceMuted] = useState(!mapSettings.voiceGuidanceEnabled);
   const [hasArrivedNotice, setHasArrivedNotice] = useState(false);
 
-  // Keep device screen awake & lit during full-screen driving navigation
-  useWakeLock(isDrivingNavOpen);
+  // Always keep device screen on with no screen timeout during driving navigation or active GPS tracking
+  useWakeLock(isDrivingNavOpen || Boolean(navTarget) || gpsStatus === 'granted');
 
   const exploreMapElRef = useRef<HTMLDivElement | null>(null);
   const exploreMapRef = useRef<L.Map | null>(null);
@@ -1197,6 +1197,7 @@ export function PetaScreen({
         onShowToast('Fitur navigasi berkendara sedang dinonaktifkan oleh Admin.');
         return;
       }
+      primeWakeLockFromGesture();
       const modeForRoute = modeOverride ?? activeTravelMode;
       if (modeOverride && modeOverride !== activeTravelMode) {
         setActiveTravelMode(modeOverride);
@@ -1226,6 +1227,7 @@ export function PetaScreen({
       } catch {
         // Fullscreen CSS overlay covers viewport cleanly either way
       }
+      primeWakeLockFromGesture();
 
       const livePos = await gpsFixPromise;
       const hasGpsOrigin = Boolean(livePos || gpsCoordsRef.current);

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
 import type { EloraCompanionController } from '../types/eloraActions';
+import { primeWakeLockFromGesture } from '../lib/useWakeLock';
 import { ResilientImage } from './ResilientImage';
 
 interface EloraFloatingCompanionProps {
@@ -41,7 +42,10 @@ export function EloraFloatingCompanion({
       <div className="flex items-center gap-3">
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => {
+            primeWakeLockFromGesture();
+            setExpanded((prev) => !prev);
+          }}
           aria-label={expanded ? 'Perkecil panel Elora' : 'Perluas panel Elora'}
           className={`relative w-12 h-12 rounded-full p-[2.5px] shrink-0 transition-all ${
             companion.isSpeaking
@@ -183,7 +187,10 @@ export function EloraFloatingCompanion({
           {companion.sessionState === 'active' && (
             <button
               type="button"
-              onClick={companion.toggleMicMute}
+              onClick={() => {
+                primeWakeLockFromGesture();
+                companion.toggleMicMute();
+              }}
               className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
             >
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
@@ -211,7 +218,10 @@ export function EloraFloatingCompanion({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={onOpenEloraRoom}
+            onClick={() => {
+              primeWakeLockFromGesture();
+              onOpenEloraRoom();
+            }}
             className="min-h-[34px] px-2.5 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm"
           >
             Ruang Elora

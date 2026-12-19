@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AdminChristmasSettingsPanel } from '../components/AdminChristmasSettingsPanel';
+import { AdminEloraPodcastPanel } from '../components/AdminEloraPodcastPanel';
 import { AdminMapSettingsPanel } from '../components/AdminMapSettingsPanel';
 import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { QrProductPrintModal } from '../components/QrProductPrintModal';
@@ -21,6 +22,7 @@ import type {
   AdoptionRequest,
   AdoptionSettings,
   ChristmasThemeSettings,
+  EloraPodcastSettings,
   FavoriteLocationPost,
   MapSettings,
   ModerationReport,
@@ -127,6 +129,16 @@ interface AdminScreenProps {
   favoriteLocations: FavoriteLocationPost[];
   onSaveMapSettings: (settings: MapSettings) => Promise<void>;
   onDeleteFavoriteLocation: (locationId: string) => void;
+  eloraPodcastSettings: EloraPodcastSettings;
+  onSaveEloraPodcastSettings: (settings: EloraPodcastSettings) => Promise<void>;
+  onStartEloraPodcastNow: (payload: {
+    title: string;
+    theme: string;
+    durationMinutes: number;
+    maxGuests: number;
+    autoAcceptGuests: boolean;
+  }) => Promise<void>;
+  onStopEloraPodcastNow: () => Promise<void>;
   eloraFeatureCommand?: {
     id: number;
     feature: EloraFeatureCommandId;
@@ -194,10 +206,22 @@ export function AdminScreen({
   favoriteLocations,
   onSaveMapSettings,
   onDeleteFavoriteLocation,
+  eloraPodcastSettings,
+  onSaveEloraPodcastSettings,
+  onStartEloraPodcastNow,
+  onStopEloraPodcastNow,
   eloraFeatureCommand,
 }: AdminScreenProps) {
   const [activeTab, setActiveTab] = useState<
-    'analytics' | 'pets' | 'petshop' | 'mitra' | 'pengguna' | 'laporan' | 'natal' | 'peta'
+    | 'analytics'
+    | 'pets'
+    | 'petshop'
+    | 'mitra'
+    | 'pengguna'
+    | 'laporan'
+    | 'natal'
+    | 'peta'
+    | 'elora_podcast'
   >('analytics');
   const lastFeatureCmdIdRef = useRef<number | null>(null);
   const [adminFeeLabel, setAdminFeeLabel] = useState(adoptionSettings.adminFeeLabel);
@@ -613,9 +637,10 @@ export function AdminScreen({
 
       <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         {/* Admin Tabs */}
-        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-gutter-xs p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-6xl">
+        <div role="tablist" aria-label="Kategori Admin" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-gutter-xs p-gutter-xs rounded-2xl xl:rounded-full bg-light-surface-container dark:bg-dark-surface-container max-w-6xl">
           {([
             { id: 'analytics', label: 'Analytics' },
+            { id: 'elora_podcast', label: 'Siaran Elora' },
             { id: 'pets', label: 'Pets Adoption' },
             { id: 'petshop', label: 'Petshop' },
             { id: 'mitra', label: 'Mitra & Staf' },
@@ -1934,6 +1959,16 @@ export function AdminScreen({
             onSave={onSaveMapSettings}
             onDeleteFavoriteLocation={onDeleteFavoriteLocation}
             onOpenMapScreen={() => onNavigate('peta')}
+          />
+        )}
+
+        {activeTab === 'elora_podcast' && (
+          <AdminEloraPodcastPanel
+            settings={eloraPodcastSettings}
+            onSave={onSaveEloraPodcastSettings}
+            onStartLiveNow={onStartEloraPodcastNow}
+            onStopLiveNow={onStopEloraPodcastNow}
+            onOpenPodcastScreen={() => onNavigate('podcast')}
           />
         )}
       </main>

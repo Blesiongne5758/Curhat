@@ -1321,6 +1321,47 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EloraPodcastSettings": {
+      "title": "EloraPodcastSettings",
+      "description": "Admin-managed schedule, duration, guest capacity, and AI host interaction settings for Elora's podcast room stored at /appSettings/eloraPodcast.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hostDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "timezone": {
+          "type": "string",
+          "enum": ["Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura"]
+        },
+        "defaultDurationMinutes": { "type": "number" },
+        "defaultMaxGuests": { "type": "number" },
+        "autoAcceptGuests": { "type": "boolean" },
+        "autoReplyChat": { "type": "boolean" },
+        "autoSpeakVoice": { "type": "boolean" },
+        "voiceName": { "type": "string", "enum": ["Zephyr", "Kore"] },
+        "welcomeGreeting": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "slots": { "type": "array" },
+        "manualOverrideLive": { "type": "boolean" },
+        "manualOverrideStartedAtMs": { "type": "number" },
+        "manualOverrideEndsAtMs": { "type": "number" },
+        "activeManualTitle": { "type": "string", "maxLength": 120 },
+        "activeManualTheme": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enabled",
+        "hostDisplayName",
+        "timezone",
+        "defaultDurationMinutes",
+        "defaultMaxGuests",
+        "autoAcceptGuests",
+        "autoReplyChat",
+        "autoSpeakVoice",
+        "voiceName",
+        "welcomeGreeting",
+        "slots",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1398,7 +1439,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AdoptionSettings" },
-      "description": "Application-wide adoption, petshop, christmas, and open-source map configuration."
+      "description": "Application-wide adoption, petshop, christmas, open-source map, and Elora podcast schedule configuration."
     },
     "/petshopProducts/{productId}": {
       "schema": { "$ref": "#/entities/PetshopProduct" },

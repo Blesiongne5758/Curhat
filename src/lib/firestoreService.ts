@@ -20,6 +20,7 @@ import {
 } from 'firebase/firestore';
 import { auth, BOOTSTRAP_ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
 import { isValidMoodId } from '../data/moodOptions';
+import { sanitizeEloraPodcastSettings } from './eloraPodcastHelper';
 import type {
   AdminUserEntry,
   AdoptionRequest,
@@ -32,6 +33,7 @@ import type {
   CommunityPost,
   DiaryEntry,
   EloraMessage,
+  EloraPodcastSettings,
   FavoriteLocationCategory,
   FavoriteLocationPost,
   KaraokeDuetRequest,
@@ -863,6 +865,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
   settings: AdoptionSettings | null;
   christmasSettings: ChristmasThemeSettings | null;
   mapSettings: MapSettings | null;
+  eloraPodcastSettings: EloraPodcastSettings | null;
   favoriteLocations: FavoriteLocationPost[];
   petshopProducts: PetshopProduct[];
   petshopSettings: PetshopSettings | null;
@@ -881,6 +884,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       settings: null,
       christmasSettings: null,
       mapSettings: null,
+      eloraPodcastSettings: null,
       favoriteLocations: [],
       petshopProducts: [],
       petshopSettings: null,
@@ -899,6 +903,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       settingsSnap,
       christmasSnap,
       mapSettingsSnap,
+      eloraPodcastSnap,
       favoriteLocationsSnap,
       shopSnap,
       shopSettingsSnap,
@@ -915,6 +920,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       getDoc(doc(db, 'appSettings', 'adoption')).catch(() => null),
       getDoc(doc(db, 'appSettings', 'christmas')).catch(() => null),
       getDoc(doc(db, 'appSettings', 'map')).catch(() => null),
+      getDoc(doc(db, 'appSettings', 'eloraPodcast')).catch(() => null),
       getDocs(
         query(collection(db, 'favoriteLocations'), orderBy('createdAt', 'desc'), limit(60))
       ).catch(() => null),
@@ -1241,6 +1247,11 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
         })
       : [];
 
+    const eloraPodcastSettings: EloraPodcastSettings | null =
+      eloraPodcastSnap && eloraPodcastSnap.exists()
+        ? sanitizeEloraPodcastSettings(eloraPodcastSnap.data())
+        : null;
+
     return {
       posts,
       poll,
@@ -1252,6 +1263,7 @@ export async function loadCommunityDataFromFirestore(uid: string, isAdmin: boole
       settings,
       christmasSettings,
       mapSettings,
+      eloraPodcastSettings,
       favoriteLocations,
       petshopProducts,
       petshopSettings,
@@ -2704,6 +2716,37 @@ export async function saveMapSettingsInFirestore(settings: MapSettings): Promise
       moderationNotice:
         settings.moderationNotice.trim().slice(0, 220) ||
         'Bagikan hanya lokasi publik yang ramah, aman, dan bermanfaat untuk sesama sahabat Lunea.',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function saveEloraPodcastSettingsInFirestore(
+  settings: EloraPodcastSettings
+): Promise<void> {
+  if (!db || !auth?.currentUser) return;
+  const path = 'appSettings/eloraPodcast';
+  try {
+    const clean = sanitizeEloraPodcastSettings(settings);
+    await setDoc(doc(db, 'appSettings', 'eloraPodcast'), {
+      enabled: clean.enabled,
+      hostDisplayName: clean.hostDisplayName,
+      timezone: clean.timezone,
+      defaultDurationMinutes: clean.defaultDurationMinutes,
+      defaultMaxGuests: clean.defaultMaxGuests,
+      autoAcceptGuests: clean.autoAcceptGuests,
+      autoReplyChat: clean.autoReplyChat,
+      autoSpeakVoice: clean.autoSpeakVoice,
+      voiceName: clean.voiceName,
+      welcomeGreeting: clean.welcomeGreeting,
+      slots: clean.slots,
+      manualOverrideLive: Boolean(clean.manualOverrideLive),
+      manualOverrideStartedAtMs: clean.manualOverrideStartedAtMs || 0,
+      manualOverrideEndsAtMs: clean.manualOverrideEndsAtMs || 0,
+      activeManualTitle: clean.activeManualTitle || '',
+      activeManualTheme: clean.activeManualTheme || '',
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

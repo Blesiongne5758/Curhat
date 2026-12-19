@@ -232,6 +232,12 @@ export interface PodcastBroadcast {
   invitedGuests?: string[];
   linkedPlaylistId?: string;
   imageKey: 'studio' | 'elora' | 'sunset';
+  isEloraHost?: boolean;
+  autoAcceptGuests?: boolean;
+  durationMinutes?: number;
+  startedAtMs?: number;
+  endsAtMs?: number;
+  slotId?: string;
 }
 
 export interface PodcastRoomConfig {
@@ -524,4 +530,59 @@ export interface RoomPresenceSnapshot {
   totalActive: number;
   members: RoomPresenceMember[];
 }
+
+export type EloraPodcastTimeZone = 'Asia/Jakarta' | 'Asia/Makassar' | 'Asia/Jayapura';
+
+export interface EloraPodcastScheduleSlot {
+  id: string;
+  title: string;
+  theme: string;
+  daysOfWeek: number[]; // 0 = Minggu, 1 = Senin, ..., 6 = Sabtu
+  startTime: string; // HH:MM (24h)
+  durationMinutes: number; // 10..240
+  maxGuests: number; // 0..5
+  autoAcceptGuests: boolean;
+  enabled: boolean;
+  openingMessage?: string;
+  imageKey: 'elora' | 'studio' | 'sunset';
+}
+
+export interface EloraPodcastSettings {
+  enabled: boolean;
+  hostDisplayName: string;
+  timezone: EloraPodcastTimeZone;
+  defaultDurationMinutes: number;
+  defaultMaxGuests: number;
+  autoAcceptGuests: boolean;
+  autoReplyChat: boolean;
+  autoSpeakVoice: boolean;
+  voiceName: 'Zephyr' | 'Kore';
+  welcomeGreeting: string;
+  slots: EloraPodcastScheduleSlot[];
+  manualOverrideLive?: boolean;
+  manualOverrideStartedAtMs?: number;
+  manualOverrideEndsAtMs?: number;
+  activeManualTitle?: string;
+  activeManualTheme?: string;
+}
+
+export interface EloraPodcastScheduleEvaluation {
+  isLive: boolean;
+  source: 'manual' | 'schedule' | 'none';
+  activeSlotId?: string;
+  activeTitle: string;
+  activeTheme: string;
+  durationMinutes: number;
+  maxGuests: number;
+  autoAcceptGuests: boolean;
+  imageKey: 'elora' | 'studio' | 'sunset';
+  openingMessage: string;
+  startedAtMs: number;
+  endsAtMs: number;
+  remainingMs: number;
+  nextSlot?: EloraPodcastScheduleSlot;
+  nextStartMs?: number;
+  statusLabel: string;
+}
+
 

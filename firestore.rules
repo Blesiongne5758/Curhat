@@ -149,11 +149,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidEloraPodcastSettings(data) {
+      return data.keys().hasAll(['enabled', 'hostDisplayName', 'timezone', 'defaultDurationMinutes', 'defaultMaxGuests', 'autoAcceptGuests', 'autoReplyChat', 'autoSpeakVoice', 'voiceName', 'welcomeGreeting', 'slots', 'updatedAt'])
+        && data.keys().hasOnly(['enabled', 'hostDisplayName', 'timezone', 'defaultDurationMinutes', 'defaultMaxGuests', 'autoAcceptGuests', 'autoReplyChat', 'autoSpeakVoice', 'voiceName', 'welcomeGreeting', 'slots', 'manualOverrideLive', 'manualOverrideStartedAtMs', 'manualOverrideEndsAtMs', 'activeManualTitle', 'activeManualTheme', 'updatedAt'])
+        && data.enabled is bool
+        && data.hostDisplayName is string && data.hostDisplayName.size() >= 1 && data.hostDisplayName.size() <= 60
+        && data.timezone in ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura']
+        && data.defaultDurationMinutes is number && data.defaultDurationMinutes >= 10 && data.defaultDurationMinutes <= 240
+        && data.defaultMaxGuests is number && data.defaultMaxGuests >= 0 && data.defaultMaxGuests <= 5
+        && data.autoAcceptGuests is bool
+        && data.autoReplyChat is bool
+        && data.autoSpeakVoice is bool
+        && data.voiceName in ['Zephyr', 'Kore']
+        && data.welcomeGreeting is string && data.welcomeGreeting.size() >= 1 && data.welcomeGreeting.size() <= 260
+        && data.slots is list && data.slots.size() <= 12 && (data.slots.size() == 0 || data.slots[0] is map)
+        && (!('manualOverrideLive' in data) || data.manualOverrideLive is bool)
+        && (!('manualOverrideStartedAtMs' in data) || (data.manualOverrideStartedAtMs is number && data.manualOverrideStartedAtMs >= 0))
+        && (!('manualOverrideEndsAtMs' in data) || (data.manualOverrideEndsAtMs is number && data.manualOverrideEndsAtMs >= 0))
+        && (!('activeManualTitle' in data) || (data.activeManualTitle is string && data.activeManualTitle.size() <= 120))
+        && (!('activeManualTheme' in data) || (data.activeManualTheme is string && data.activeManualTheme.size() <= 60))
+        && data.updatedAt is timestamp;
+    }
+
     function isValidAppSetting(settingId, data) {
       return (settingId == 'adoption' && isValidAdoptionSettings(data))
         || (settingId == 'petshop' && isValidPetshopSettings(data))
         || (settingId == 'christmas' && isValidChristmasThemeSettings(data))
-        || (settingId == 'map' && isValidMapSettings(data));
+        || (settingId == 'map' && isValidMapSettings(data))
+        || (settingId == 'eloraPodcast' && isValidEloraPodcastSettings(data));
     }
 
     function isValidPetshopOrder(data) {

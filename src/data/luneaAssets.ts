@@ -194,6 +194,8 @@ export const INITIAL_MAP_SETTINGS: MapSettings = {
     'Bagikan hanya lokasi publik yang ramah, aman, dan bermanfaat untuk sesama sahabat Lunea.',
 };
 
+export { DEFAULT_ELORA_PODCAST_SETTINGS as INITIAL_ELORA_PODCAST_SETTINGS } from '../lib/eloraPodcastHelper';
+
 export const FAVORITE_LOCATION_CATEGORIES: {
   id: FavoriteLocationCategory;
   label: string;

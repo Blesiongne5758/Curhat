@@ -31,6 +31,16 @@ import {
   verifyYouTubeKaraokeVideo,
   type KaraokeCatalogEntry,
 } from './src/lib/eloraKaraokeSkill.ts';
+import {
+  DEFAULT_ELORA_PODCAST_SETTINGS,
+  ELORA_HOST_ID,
+  ELORA_LIVE_ROOM_ID,
+  ELORA_NEXT_ROOM_ID,
+  evaluateEloraBroadcastSchedule,
+  formatDurationLabel,
+  isEloraOwnedPodcast,
+  sanitizeEloraPodcastSettings,
+} from './src/lib/eloraPodcastHelper.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2319,6 +2329,7 @@ interface StaffCommerceStore {
   adoptionSettings?: Record<string, unknown>;
   christmasSettings?: Record<string, unknown>;
   mapSettings?: Record<string, unknown>;
+  eloraPodcastSettings?: Record<string, unknown>;
   favoriteLocations?: Record<string, unknown>[];
 }
 
@@ -2339,6 +2350,7 @@ function loadStaffCommerceStore(): StaffCommerceStore {
           adoptionSettings: raw.adoptionSettings,
           christmasSettings: raw.christmasSettings,
           mapSettings: raw.mapSettings,
+          eloraPodcastSettings: raw.eloraPodcastSettings,
           favoriteLocations: Array.isArray(raw.favoriteLocations) ? raw.favoriteLocations : [],
         };
       }
@@ -2785,6 +2797,9 @@ app.get('/api/payment-qris', (_req, res) => {
     adoptionSettings: staffCommerceStore.adoptionSettings || null,
     christmasSettings: staffCommerceStore.christmasSettings || null,
     mapSettings: staffCommerceStore.mapSettings || null,
+    eloraPodcastSettings: sanitizeEloraPodcastSettings(
+      staffCommerceStore.eloraPodcastSettings || DEFAULT_ELORA_PODCAST_SETTINGS
+    ),
   });
 });
 
@@ -2870,6 +2885,7 @@ app.post('/api/petshop/sync-catalog', (req, res) => {
     adoptionSettings?: Record<string, unknown>;
     christmasSettings?: Record<string, unknown>;
     mapSettings?: Record<string, unknown>;
+    eloraPodcastSettings?: Record<string, unknown>;
   };
   if (Array.isArray(body.products)) {
     staffCommerceStore.products = body.products.slice(0, 80);
@@ -2917,6 +2933,11 @@ app.post('/api/petshop/sync-catalog', (req, res) => {
   }
   if (body.mapSettings && typeof body.mapSettings === 'object') {
     staffCommerceStore.mapSettings = sanitizeMapSettingsInput(body.mapSettings);
+  }
+  if (body.eloraPodcastSettings && typeof body.eloraPodcastSettings === 'object') {
+    const cleanElora = sanitizeEloraPodcastSettings(body.eloraPodcastSettings);
+    staffCommerceStore.eloraPodcastSettings = cleanElora as unknown as Record<string, unknown>;
+    reconcileEloraPodcastRooms();
   }
   persistStaffCommerceStore();
   res.json({ ok: true });
@@ -3379,6 +3400,12 @@ interface ServerPodcastRoom {
   linkedPlaylistId?: string;
   imageKey: 'studio' | 'elora' | 'sunset';
   createdAtMs: number;
+  isEloraHost?: boolean;
+  autoAcceptGuests?: boolean;
+  durationMinutes?: number;
+  startedAtMs?: number;
+  endsAtMs?: number;
+  slotId?: string;
 }
 
 interface ServerPodcastJoinRequest {
@@ -3394,6 +3421,17 @@ interface ServerPodcastJoinRequest {
   createdAtMs: number;
 }
 
+interface ServerPodcastChatMessage {
+  id: string;
+  podcastId: string;
+  authorId: string;
+  authorName: string;
+  avatarId: 'cat' | 'calico' | 'paw' | 'milo';
+  text: string;
+  isHeart: boolean;
+  createdAtMs: number;
+}
+
 interface ServerRoomPresenceEntry {
   userId: string;
   displayName: string;
@@ -3404,9 +3442,304 @@ interface ServerRoomPresenceEntry {
 
 const serverPodcastRoomsMap = new Map<string, ServerPodcastRoom>();
 const podcastJoinRequestsMap = new Map<string, ServerPodcastJoinRequest[]>();
+const podcastChatMessagesMap = new Map<string, ServerPodcastChatMessage[]>();
 const podcastRoomClients = new Map<string, Set<WebSocket>>();
 const podcastRoomSpeakers = new Map<string, Map<string, { speaking: boolean; level: number }>>();
 const podcastRoomPresence = new Map<string, Map<WebSocket, ServerRoomPresenceEntry>>();
+let lastEloraLiveStateKey = '';
+
+function getEloraPodcastSettings() {
+  return sanitizeEloraPodcastSettings(
+    staffCommerceStore.eloraPodcastSettings || DEFAULT_ELORA_PODCAST_SETTINGS
+  );
+}
+
+function getPodcastChatMessages(podcastId: string): ServerPodcastChatMessage[] {
+  return podcastChatMessagesMap.get(podcastId) || [];
+}
+
+function appendAndBroadcastPodcastChatMessage(
+  podcastId: string,
+  msg: Omit<ServerPodcastChatMessage, 'id' | 'podcastId' | 'createdAtMs'> & {
+    id?: string;
+    createdAtMs?: number;
+  }
+): ServerPodcastChatMessage {
+  const full: ServerPodcastChatMessage = {
+    id: msg.id || `pm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    podcastId,
+    authorId: sanitizeRoomId(msg.authorId) || 'user',
+    authorName: String(msg.authorName || 'Pendengar').trim().slice(0, 60) || 'Pendengar',
+    avatarId: sanitizeAvatarId(msg.avatarId),
+    text: String(msg.text || '').trim().slice(0, 400),
+    isHeart: Boolean(msg.isHeart),
+    createdAtMs: msg.createdAtMs || Date.now(),
+  };
+  const current = getPodcastChatMessages(podcastId);
+  if (!current.some((m) => m.id === full.id)) {
+    podcastChatMessagesMap.set(podcastId, [...current.slice(-79), full]);
+  }
+  const clients = podcastRoomClients.get(podcastId);
+  if (clients && clients.size > 0) {
+    const payload = JSON.stringify({
+      type: 'chat:message',
+      podcastId,
+      message: full,
+    });
+    for (const client of clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+  return full;
+}
+
+function reconcileEloraPodcastRooms() {
+  const settings = getEloraPodcastSettings();
+  const evalResult = evaluateEloraBroadcastSchedule(settings, Date.now());
+
+  // Automatically clear expired manual override so schedule returns cleanly
+  if (
+    settings.manualOverrideLive &&
+    settings.manualOverrideEndsAtMs &&
+    Date.now() >= settings.manualOverrideEndsAtMs
+  ) {
+    const cleared = {
+      ...settings,
+      manualOverrideLive: false,
+      manualOverrideStartedAtMs: 0,
+      manualOverrideEndsAtMs: 0,
+    };
+    staffCommerceStore.eloraPodcastSettings = cleared as unknown as Record<string, unknown>;
+    persistStaffCommerceStore();
+  }
+
+  let changed = false;
+
+  if (evalResult.isLive) {
+    // Remove upcoming placeholder while live
+    if (serverPodcastRoomsMap.has(ELORA_NEXT_ROOM_ID)) {
+      serverPodcastRoomsMap.delete(ELORA_NEXT_ROOM_ID);
+      changed = true;
+    }
+
+    const sessionKey = `${evalResult.source}:${evalResult.activeSlotId || 'manual'}:${Math.round(
+      evalResult.startedAtMs / 60000
+    )}`;
+    const prev = serverPodcastRoomsMap.get(ELORA_LIVE_ROOM_ID);
+    const nextRoom: ServerPodcastRoom = {
+      id: ELORA_LIVE_ROOM_ID,
+      hostId: ELORA_HOST_ID,
+      hostName: settings.hostDisplayName,
+      title: evalResult.activeTitle,
+      theme: evalResult.activeTheme,
+      category: evalResult.activeTheme,
+      durationLabel: formatDurationLabel(evalResult.durationMinutes),
+      scheduleLabel: evalResult.statusLabel,
+      listenersCount: Math.max(prev?.listenersCount || 1, getPodcastPresenceSnapshot(ELORA_LIVE_ROOM_ID).totalActive || 1),
+      isLive: true,
+      maxGuests: evalResult.maxGuests,
+      allowGuestRequests: true,
+      invitedGuests: [],
+      imageKey: evalResult.imageKey,
+      createdAtMs: prev?.createdAtMs || Date.now(),
+      isEloraHost: true,
+      autoAcceptGuests: evalResult.autoAcceptGuests,
+      durationMinutes: evalResult.durationMinutes,
+      startedAtMs: evalResult.startedAtMs,
+      endsAtMs: evalResult.endsAtMs,
+      slotId: evalResult.activeSlotId,
+    };
+
+    const isMeaningfulDiff =
+      !prev ||
+      prev.title !== nextRoom.title ||
+      prev.theme !== nextRoom.theme ||
+      prev.hostName !== nextRoom.hostName ||
+      prev.isLive !== nextRoom.isLive ||
+      prev.maxGuests !== nextRoom.maxGuests ||
+      prev.autoAcceptGuests !== nextRoom.autoAcceptGuests ||
+      prev.scheduleLabel !== nextRoom.scheduleLabel ||
+      prev.endsAtMs !== nextRoom.endsAtMs;
+
+    serverPodcastRoomsMap.set(ELORA_LIVE_ROOM_ID, nextRoom);
+    if (isMeaningfulDiff) changed = true;
+
+    if (lastEloraLiveStateKey !== sessionKey) {
+      lastEloraLiveStateKey = sessionKey;
+      appendAndBroadcastPodcastChatMessage(ELORA_LIVE_ROOM_ID, {
+        authorId: ELORA_HOST_ID,
+        authorName: settings.hostDisplayName,
+        avatarId: 'cat',
+        text: evalResult.openingMessage,
+        isHeart: false,
+      });
+    }
+  } else {
+    // If Elora was live and her scheduled duration just finished, close gracefully
+    const livePrev = serverPodcastRoomsMap.get(ELORA_LIVE_ROOM_ID);
+    if (livePrev && livePrev.isLive) {
+      lastEloraLiveStateKey = '';
+      appendAndBroadcastPodcastChatMessage(ELORA_LIVE_ROOM_ID, {
+        authorId: ELORA_HOST_ID,
+        authorName: settings.hostDisplayName,
+        avatarId: 'cat',
+        text: 'Waktu siaran Elora sudah selesai. Terima kasih banyak untuk semua tamu dan pendengar yang sudah berbagi cerita hari ini! Sampai jumpa di jadwal berikutnya ya.',
+        isHeart: false,
+      });
+      // Release approved guests back to finished
+      const jrs = getPodcastJoinRequests(ELORA_LIVE_ROOM_ID);
+      if (jrs.length > 0) {
+        podcastJoinRequestsMap.set(
+          ELORA_LIVE_ROOM_ID,
+          jrs.map((r) => (r.status === 'Disetujui' || r.status === 'Menunggu' ? { ...r, status: 'Selesai' } : r))
+        );
+        broadcastPodcastJoinRequests(ELORA_LIVE_ROOM_ID);
+      }
+      serverPodcastRoomsMap.delete(ELORA_LIVE_ROOM_ID);
+      changed = true;
+    }
+
+    if (settings.enabled && evalResult.nextSlot) {
+      const prevNext = serverPodcastRoomsMap.get(ELORA_NEXT_ROOM_ID);
+      const nextRoom: ServerPodcastRoom = {
+        id: ELORA_NEXT_ROOM_ID,
+        hostId: ELORA_HOST_ID,
+        hostName: settings.hostDisplayName,
+        title: evalResult.activeTitle,
+        theme: evalResult.activeTheme,
+        category: 'Jadwal',
+        durationLabel: formatDurationLabel(evalResult.durationMinutes),
+        scheduleLabel: evalResult.statusLabel,
+        listenersCount: 0,
+        isLive: false,
+        maxGuests: evalResult.maxGuests,
+        allowGuestRequests: true,
+        invitedGuests: [],
+        imageKey: evalResult.imageKey,
+        createdAtMs: prevNext?.createdAtMs || Date.now() - 1000,
+        isEloraHost: true,
+        autoAcceptGuests: evalResult.autoAcceptGuests,
+        durationMinutes: evalResult.durationMinutes,
+        slotId: evalResult.nextSlot.id,
+      };
+      if (
+        !prevNext ||
+        prevNext.title !== nextRoom.title ||
+        prevNext.scheduleLabel !== nextRoom.scheduleLabel ||
+        prevNext.hostName !== nextRoom.hostName ||
+        prevNext.durationLabel !== nextRoom.durationLabel
+      ) {
+        serverPodcastRoomsMap.set(ELORA_NEXT_ROOM_ID, nextRoom);
+        changed = true;
+      }
+    } else if (serverPodcastRoomsMap.has(ELORA_NEXT_ROOM_ID)) {
+      serverPodcastRoomsMap.delete(ELORA_NEXT_ROOM_ID);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    broadcastPodcasts();
+  }
+}
+
+async function generateEloraPodcastHostReply(params: {
+  room: ServerPodcastRoom;
+  settings: ReturnType<typeof getEloraPodcastSettings>;
+  speakerName: string;
+  speakerRole: 'guest' | 'viewer' | 'host';
+  eventType: 'chat' | 'guest_joined' | 'greet' | 'topic' | 'love';
+  messageText?: string;
+  approvedGuestNames: string[];
+}): Promise<string> {
+  const { room, settings, speakerName, speakerRole, eventType, messageText, approvedGuestNames } = params;
+  const remainingMin =
+    room.endsAtMs && room.endsAtMs > Date.now()
+      ? Math.max(1, Math.round((room.endsAtMs - Date.now()) / 60000))
+      : room.durationMinutes || settings.defaultDurationMinutes;
+
+  const fallbackReply = () => {
+    if (eventType === 'guest_joined') {
+      return `Halo ${speakerName}! Selamat datang di panggung podcast Elora. Senang banget kamu sudah bergabung! Gimana kabarmu hari ini?`;
+    }
+    if (eventType === 'love') {
+      return `Makasih banyak buat cintanya, ${speakerName}! Kehangatan kalian bikin studio ini makin nyaman.`;
+    }
+    if (eventType === 'topic') {
+      return `Topik seru buat kita bahas sekarang: hal kecil apa minggu ini yang paling bikin hati kamu terasa lega? Yuk cerita, ${speakerName}!`;
+    }
+    if (eventType === 'greet') {
+      return `Hai ${speakerName}! Senang banget bisa ngobrol bareng di sesi "${room.title}". Masih ada sekitar ${remainingMin} menit ke depan, yuk berbagi cerita!`;
+    }
+    return `Terima kasih sudah berbagi ya, ${speakerName}. Elora senang sekali mendengarmu di sesi ini! Gimana menurut teman-teman lain di room?`;
+  };
+
+  const hasOpenRouter = Boolean(getOpenRouterApiKey());
+  const hasGemini = Boolean(getGeminiApiKey());
+  if (!hasOpenRouter && !hasGemini) {
+    return fallbackReply();
+  }
+
+  const recentHistory = getPodcastChatMessages(room.id)
+    .slice(-8)
+    .map((m) => `${m.authorName}: ${m.text}`)
+    .join('\n');
+
+  const guestsSummary =
+    approvedGuestNames.length > 0 ? approvedGuestNames.join(', ') : 'Belum ada tamu di panggung';
+
+  const systemInstruction = [
+    `Kamu adalah ${settings.hostDisplayName}, pembawa acara sekaligus pemilik room podcast komunitas Lunea.`,
+    `Acara sedang berlangsung: "${room.title}" (tema: ${room.theme || room.category}). Sisa waktu siaran sekitar ${remainingMin} menit.`,
+    `Tamu yang sedang berada di panggung bersamamu: ${guestsSummary}.`,
+    'Gaya bicaramu: sangat hangat, akrab, ceria bila suasananya ringan (boleh tertawa kecil alami seperti "haha" jika memang lucu), tenang dan empatik bila tamu sedang curhat.',
+    'Jawab singkat dan hidup untuk dibacakan langsung saat siaran live podcast: 1–3 kalimat alami dalam bahasa Indonesia (maksimal 260 karakter). Jangan pakai format markdown atau daftar bullet.',
+    'Sapa nama pembicara secara personal. Jika tamu baru naik panggung, sambut dengan antusias dan ajukan satu pertanyaan ringan untuk membuka obrolan.',
+  ].join('\n');
+
+  const userPrompt =
+    eventType === 'guest_joined'
+      ? `Tamu bernama ${speakerName} baru saja naik ke panggung podcast bersama Elora. Sambut ia dengan hangat dan ajak mengobrol.`
+      : eventType === 'topic'
+      ? `${speakerName} meminta satu topik obrolan seru dan hangat sesuai tema "${room.theme || room.category}".`
+      : eventType === 'love'
+      ? `${speakerName} baru saja mengirimkan reaksi hati/dukungan hangat ke siaran. Beri ucapan terima kasih singkat yang manis.`
+      : eventType === 'greet'
+      ? `${speakerName} (${speakerRole === 'guest' ? 'tamu di panggung' : 'pendengar'}) menyapa Elora di ruang podcast.`
+      : `Konteks obrolan terakhir:\n${recentHistory || '(belum ada)'}\n\n${speakerName} (${
+          speakerRole === 'guest' ? 'tamu di panggung' : 'pendengar'
+        }) berkata: "${messageText || ''}"\n\nBalas langsung sebagai host Elora di siaran live.`;
+
+  try {
+    if (hasOpenRouter) {
+      const reply = await generateEloraReplyWithOpenRouter(systemInstruction, [], userPrompt);
+      if (reply && reply.trim()) {
+        return reply.trim().slice(0, 320);
+      }
+    }
+    if (hasGemini) {
+      const client = requireAi();
+      const response = await withGeminiRetry(() =>
+        client.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          config: {
+            systemInstruction,
+            temperature: 0.8,
+            maxOutputTokens: 200,
+          },
+        })
+      );
+      const text = (response.text || '').trim();
+      if (text) return text.slice(0, 320);
+    }
+  } catch {
+    // Graceful fallback keeps podcast host responsive
+  }
+  return fallbackReply();
+}
 
 function sanitizeRoomId(raw: string): string {
   return raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
@@ -3686,7 +4019,7 @@ app.get('/api/podcasts/:podcastId/join-requests', (req, res) => {
   res.json({ items: getPodcastJoinRequests(podcastId) });
 });
 
-app.post('/api/podcasts/:podcastId/join-requests', (req, res) => {
+app.post('/api/podcasts/:podcastId/join-requests', async (req, res) => {
   const podcastId = sanitizeRoomId(req.params.podcastId || '');
   const body = (req.body || {}) as {
     hostId?: string;
@@ -3725,6 +4058,18 @@ app.post('/api/podcasts/:podcastId/join-requests', (req, res) => {
     return;
   }
 
+  const targetRoom = serverPodcastRoomsMap.get(podcastId);
+  const isEloraRoom = isEloraOwnedPodcast(targetRoom) || podcastId.startsWith('pod-elora-');
+  const eloraSettings = getEloraPodcastSettings();
+  const maxGuests = Math.max(0, Math.min(5, targetRoom?.maxGuests ?? eloraSettings.defaultMaxGuests));
+  const approvedCount = list.filter(
+    (item) => item.status === 'Disetujui' && item.requesterId !== requesterId
+  ).length;
+  const shouldAutoAccept =
+    isEloraRoom &&
+    (targetRoom?.autoAcceptGuests ?? eloraSettings.autoAcceptGuests) &&
+    approvedCount < maxGuests;
+
   const now = new Date();
   const newItem: ServerPodcastJoinRequest = {
     id: `pjr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3734,7 +4079,7 @@ app.post('/api/podcasts/:podcastId/join-requests', (req, res) => {
     requesterName,
     avatarId,
     note,
-    status: 'Menunggu',
+    status: shouldAutoAccept ? 'Disetujui' : 'Menunggu',
     createdAtLabel: now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
     createdAtMs: Date.now(),
   };
@@ -3742,7 +4087,250 @@ app.post('/api/podcasts/:podcastId/join-requests', (req, res) => {
   const filtered = list.filter((item) => item.requesterId !== requesterId);
   podcastJoinRequestsMap.set(podcastId, [newItem, ...filtered].slice(0, 40));
   broadcastPodcastJoinRequests(podcastId);
-  res.status(201).json({ item: newItem });
+
+  let eloraWelcome: ServerPodcastChatMessage | undefined;
+  if (isEloraRoom && targetRoom) {
+    if (shouldAutoAccept && eloraSettings.autoReplyChat) {
+      const approvedNames = [newItem, ...filtered]
+        .filter((i) => i.status === 'Disetujui')
+        .map((i) => i.requesterName);
+      const replyText = await generateEloraPodcastHostReply({
+        room: targetRoom,
+        settings: eloraSettings,
+        speakerName: requesterName,
+        speakerRole: 'guest',
+        eventType: 'guest_joined',
+        approvedGuestNames: approvedNames,
+      });
+      eloraWelcome = appendAndBroadcastPodcastChatMessage(podcastId, {
+        authorId: ELORA_HOST_ID,
+        authorName: eloraSettings.hostDisplayName,
+        avatarId: 'cat',
+        text: replyText,
+        isHeart: false,
+      });
+    } else if (!shouldAutoAccept && approvedCount >= maxGuests) {
+      eloraWelcome = appendAndBroadcastPodcastChatMessage(podcastId, {
+        authorId: ELORA_HOST_ID,
+        authorName: eloraSettings.hostDisplayName,
+        avatarId: 'cat',
+        text: `Maaf ya ${requesterName}, kursi tamu panggung sedang penuh (${maxGuests}/${maxGuests}). Kamu tetap bisa ngobrol bareng Elora lewat obrolan langsung di sini!`,
+        isHeart: false,
+      });
+    }
+  }
+
+  res.status(201).json({ item: newItem, autoAccepted: shouldAutoAccept, eloraWelcome });
+});
+
+app.get('/api/podcasts/:podcastId/messages', (req, res) => {
+  const podcastId = sanitizeRoomId(req.params.podcastId || '');
+  if (!podcastId) {
+    res.status(400).json({ error: 'ID podcast tidak valid.' });
+    return;
+  }
+  res.json({ items: getPodcastChatMessages(podcastId) });
+});
+
+app.post('/api/podcasts/:podcastId/messages', (req, res) => {
+  const podcastId = sanitizeRoomId(req.params.podcastId || '');
+  const body = (req.body || {}) as Partial<ServerPodcastChatMessage>;
+  const text = String(body.text || '').trim().slice(0, 320);
+  if (!podcastId || !text) {
+    res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+    return;
+  }
+  if (!body.isHeart) {
+    const mod = moderateEloraText(text, 'podcast');
+    if (!mod.allowed) {
+      res.status(400).json({ error: mod.reason });
+      return;
+    }
+  }
+  const saved = appendAndBroadcastPodcastChatMessage(podcastId, {
+    id: typeof body.id === 'string' && body.id.trim() ? sanitizeRoomId(body.id) : undefined,
+    authorId: String(body.authorId || 'user'),
+    authorName: String(body.authorName || 'Pendengar'),
+    avatarId: sanitizeAvatarId(body.avatarId),
+    text,
+    isHeart: Boolean(body.isHeart),
+  });
+  res.status(201).json({ item: saved });
+});
+
+// Admin & Public Endpoints for Elora Podcast Host Schedule
+app.get('/api/elora-podcast/settings', (_req, res) => {
+  const settings = getEloraPodcastSettings();
+  reconcileEloraPodcastRooms();
+  const evaluation = evaluateEloraBroadcastSchedule(settings, Date.now());
+  res.json({
+    settings,
+    evaluation,
+    liveRoom: serverPodcastRoomsMap.get(ELORA_LIVE_ROOM_ID) || null,
+    upcomingRoom: serverPodcastRoomsMap.get(ELORA_NEXT_ROOM_ID) || null,
+  });
+});
+
+app.post('/api/elora-podcast/settings', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat mengubah jadwal siaran Elora.' });
+    return;
+  }
+  const next = sanitizeEloraPodcastSettings(req.body || {});
+  staffCommerceStore.eloraPodcastSettings = next as unknown as Record<string, unknown>;
+  persistStaffCommerceStore();
+  reconcileEloraPodcastRooms();
+  res.json({
+    ok: true,
+    settings: next,
+    evaluation: evaluateEloraBroadcastSchedule(next, Date.now()),
+  });
+});
+
+app.post('/api/elora-podcast/start-now', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat memulai siaran Elora sekarang.' });
+    return;
+  }
+  const current = getEloraPodcastSettings();
+  const body = (req.body || {}) as {
+    title?: string;
+    theme?: string;
+    durationMinutes?: number;
+    maxGuests?: number;
+    autoAcceptGuests?: boolean;
+  };
+  const durationMinutes =
+    typeof body.durationMinutes === 'number' && Number.isFinite(body.durationMinutes)
+      ? Math.max(10, Math.min(240, Math.round(body.durationMinutes)))
+      : current.defaultDurationMinutes;
+  const maxGuests =
+    typeof body.maxGuests === 'number' && Number.isFinite(body.maxGuests)
+      ? Math.max(0, Math.min(5, Math.round(body.maxGuests)))
+      : current.defaultMaxGuests;
+  const nowMs = Date.now();
+  const updated = sanitizeEloraPodcastSettings({
+    ...current,
+    defaultMaxGuests: maxGuests,
+    autoAcceptGuests:
+      typeof body.autoAcceptGuests === 'boolean' ? body.autoAcceptGuests : current.autoAcceptGuests,
+    manualOverrideLive: true,
+    manualOverrideStartedAtMs: nowMs,
+    manualOverrideEndsAtMs: nowMs + durationMinutes * 60000,
+    activeManualTitle:
+      typeof body.title === 'string' && body.title.trim()
+        ? body.title.trim().slice(0, 120)
+        : 'Siaran Spesial Langsung Bersama Elora',
+    activeManualTheme:
+      typeof body.theme === 'string' && body.theme.trim()
+        ? body.theme.trim().slice(0, 60)
+        : 'Self-Care & Ketenangan',
+  });
+  staffCommerceStore.eloraPodcastSettings = updated as unknown as Record<string, unknown>;
+  persistStaffCommerceStore();
+  lastEloraLiveStateKey = '';
+  reconcileEloraPodcastRooms();
+  res.json({
+    ok: true,
+    settings: updated,
+    evaluation: evaluateEloraBroadcastSchedule(updated, Date.now()),
+    liveRoom: serverPodcastRoomsMap.get(ELORA_LIVE_ROOM_ID) || null,
+  });
+});
+
+app.post('/api/elora-podcast/stop-now', (req, res) => {
+  const session = getAuthenticatedSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Admin yang dapat menghentikan siaran Elora.' });
+    return;
+  }
+  const current = getEloraPodcastSettings();
+  const updated = sanitizeEloraPodcastSettings({
+    ...current,
+    manualOverrideLive: false,
+    manualOverrideStartedAtMs: 0,
+    manualOverrideEndsAtMs: 0,
+  });
+  staffCommerceStore.eloraPodcastSettings = updated as unknown as Record<string, unknown>;
+  persistStaffCommerceStore();
+  reconcileEloraPodcastRooms();
+  res.json({
+    ok: true,
+    settings: updated,
+    evaluation: evaluateEloraBroadcastSchedule(updated, Date.now()),
+  });
+});
+
+app.post('/api/elora-podcast/interact', async (req, res) => {
+  const body = (req.body || {}) as {
+    podcastId?: string;
+    speakerName?: string;
+    speakerRole?: 'guest' | 'viewer' | 'host';
+    eventType?: 'chat' | 'guest_joined' | 'greet' | 'topic' | 'love';
+    messageText?: string;
+  };
+  const podcastId = sanitizeRoomId(String(body.podcastId || ELORA_LIVE_ROOM_ID));
+  const settings = getEloraPodcastSettings();
+  const room = serverPodcastRoomsMap.get(podcastId);
+  if (!room || !isEloraOwnedPodcast(room)) {
+    res.status(404).json({ error: 'Room siaran Elora sedang tidak aktif.' });
+    return;
+  }
+  const eventType =
+    body.eventType === 'guest_joined' ||
+    body.eventType === 'greet' ||
+    body.eventType === 'topic' ||
+    body.eventType === 'love'
+      ? body.eventType
+      : 'chat';
+  if (eventType === 'chat' && !settings.autoReplyChat) {
+    res.json({ ok: true, skipped: true });
+    return;
+  }
+  const rawMessage = String(body.messageText || '').trim().slice(0, 320);
+  if (eventType === 'chat' && rawMessage) {
+    const mod = moderateEloraText(rawMessage, 'podcast');
+    if (!mod.allowed) {
+      res.status(400).json({ error: mod.reason });
+      return;
+    }
+  }
+  const speakerName = String(body.speakerName || 'Sahabat').trim().slice(0, 60) || 'Sahabat';
+  const speakerRole =
+    body.speakerRole === 'guest' || body.speakerRole === 'host' ? body.speakerRole : 'viewer';
+  const approvedGuestNames = getPodcastJoinRequests(podcastId)
+    .filter((r) => r.status === 'Disetujui')
+    .map((r) => r.requesterName);
+
+  const replyText = await generateEloraPodcastHostReply({
+    room,
+    settings,
+    speakerName,
+    speakerRole,
+    eventType,
+    messageText: rawMessage,
+    approvedGuestNames,
+  });
+
+  const saved = appendAndBroadcastPodcastChatMessage(podcastId, {
+    authorId: ELORA_HOST_ID,
+    authorName: settings.hostDisplayName,
+    avatarId: 'cat',
+    text: replyText,
+    isHeart: false,
+  });
+  const isLaughing = /(haha|hehe|hihi|wkwk|tertawa|ketawa|lucu|😄|😂|🤣)/i.test(replyText);
+
+  res.json({
+    ok: true,
+    message: saved,
+    reply: replyText,
+    isLaughing,
+    voiceName: settings.voiceName,
+    autoSpeakVoice: settings.autoSpeakVoice,
+  });
 });
 
 app.patch('/api/podcasts/:podcastId/join-requests/:requestId', (req, res) => {
@@ -5401,6 +5989,11 @@ async function startServer() {
         podcastId,
         speakers,
       });
+      sendWsJson(clientWs, {
+        type: 'chat:sync',
+        podcastId,
+        items: getPodcastChatMessages(podcastId),
+      });
 
       if (userId) {
         let presenceMap = podcastRoomPresence.get(podcastId);
@@ -5744,6 +6337,15 @@ async function startServer() {
       socket.destroy();
     }
   });
+
+  reconcileEloraPodcastRooms();
+  setInterval(() => {
+    try {
+      reconcileEloraPodcastRooms();
+    } catch {
+      // Non-fatal schedule check error
+    }
+  }, 30_000);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Lunea server listening on http://0.0.0.0:${PORT}`);

@@ -11,11 +11,20 @@ import {
 } from '../components/PlaylistSearchFilterBar';
 import { PreBroadcastSoundCheck } from '../components/PreBroadcastSoundCheck';
 import { ResilientImage } from '../components/ResilientImage';
+import { EloraLivingAvatar } from '../components/EloraLivingAvatar';
+import { createAudioElementLipSync, IDLE_VOICE_FRAME, type EloraVoiceFrame } from '../lib/eloraLipSync';
+import {
+  ELORA_HOST_ID,
+  formatCountdownMmSs,
+  formatDurationLabel,
+  isEloraOwnedPodcast,
+} from '../lib/eloraPodcastHelper';
 import { CalmingSoundscapeEngine, SOUNDSCAPE_PRESETS } from '../lib/soundscapeEngine';
 import { useAudioSystem } from '../lib/useAudioSystem';
 import { useWakeLock } from '../lib/useWakeLock';
 import { getYouTubeEmbedUrl, getYouTubeThumbnailUrl, parseYouTubeLink } from '../lib/youtube';
 import type {
+  EloraPodcastSettings,
   KaraokePlaylist,
   PodcastBroadcast,
   PodcastJoinRequest,
@@ -74,6 +83,10 @@ interface PodcastScreenProps {
     status: 'Disetujui' | 'Ditolak' | 'Selesai'
   ) => Promise<void>;
   onCancelJoinRequest: (podcastId: string, requestId: string) => Promise<void>;
+  eloraPodcastSettings?: EloraPodcastSettings;
+  onReceiveLiveChatMessage?: (msg: PodcastMessage) => void;
+  onSyncLiveChatMessages?: (podcastId: string, msgs: PodcastMessage[]) => void;
+  onOpenAdminEloraSchedule?: () => void;
 }
 
 type PodcastTabId = 'siaran' | 'jadwal' | 'siaran-saya' | 'mixer' | 'pengaturan';
@@ -96,6 +109,10 @@ export function PodcastScreen({
   onRequestJoinPodcast,
   onRespondJoinRequest,
   onCancelJoinRequest,
+  eloraPodcastSettings,
+  onReceiveLiveChatMessage,
+  onSyncLiveChatMessages,
+  onOpenAdminEloraSchedule,
 }: PodcastScreenProps) {
   useWakeLock(true);
   const [activeTab, setActiveTab] = useState<PodcastTabId | null>(null);
@@ -187,6 +204,30 @@ export function PodcastScreen({
   const seenLoveIdsRef = useRef<Set<string>>(new Set());
   const lastLoveChatSentAtRef = useRef<number>(0);
   const [simulatedSpeakerIdx, setSimulatedSpeakerIdx] = useState(0);
+
+  // Elora live AI podcast host voice, word-by-word lip-sync & countdown state
+  const eloraVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const eloraStopLipSyncRef = useRef<(() => void) | null>(null);
+  const eloraVoiceFrameRef = useRef<EloraVoiceFrame>(IDLE_VOICE_FRAME);
+  const eloraSpeakFallbackTimerRef = useRef<number | null>(null);
+  const lastSpokenEloraMsgIdsRef = useRef<Set<string>>(new Set());
+  const lastEloraLoveReplyAtRef = useRef<number>(0);
+  const [eloraSpokenText, setEloraSpokenText] = useState('');
+  const [eloraIsSpeaking, setEloraIsSpeaking] = useState(false);
+  const [eloraIsLaughing, setEloraIsLaughing] = useState(false);
+  const [eloraReplyPending, setEloraReplyPending] = useState(false);
+  const [eloraVoiceEnabled, setEloraVoiceEnabled] = useState<boolean>(
+    eloraPodcastSettings?.autoSpeakVoice !== false
+  );
+  const [nowClockMs, setNowClockMs] = useState<number>(() => Date.now());
+  const onReceiveLiveChatMessageRef = useRef(onReceiveLiveChatMessage);
+  const onSyncLiveChatMessagesRef = useRef(onSyncLiveChatMessages);
+  useEffect(() => {
+    onReceiveLiveChatMessageRef.current = onReceiveLiveChatMessage;
+  }, [onReceiveLiveChatMessage]);
+  useEffect(() => {
+    onSyncLiveChatMessagesRef.current = onSyncLiveChatMessages;
+  }, [onSyncLiveChatMessages]);
 
   useEffect(() => {
     if (rawLocalSpeaking) {
@@ -325,10 +366,145 @@ export function PodcastScreen({
   ).length;
   const roomMessages = nowPlaying ? messages.filter((m) => m.podcastId === nowPlaying.id) : [];
 
+  const isEloraHostRoom = isEloraOwnedPodcast(nowPlaying);
   const isRoomOwner = Boolean(
     nowPlaying && (nowPlaying.hostId === user.uid || nowPlaying.isMine)
   );
+  const canManageRoom = Boolean(
+    isRoomOwner || (isEloraHostRoom && user.role === 'admin')
+  );
   const canAccessCreatorMenus = isRoomOwner || hasTriggeredCreateBroadcast;
+
+  const stopEloraVoicePlayback = useCallback(() => {
+    if (eloraSpeakFallbackTimerRef.current !== null) {
+      window.clearTimeout(eloraSpeakFallbackTimerRef.current);
+      eloraSpeakFallbackTimerRef.current = null;
+    }
+    eloraStopLipSyncRef.current?.();
+    eloraStopLipSyncRef.current = null;
+    if (eloraVoiceAudioRef.current) {
+      eloraVoiceAudioRef.current.onended = null;
+      eloraVoiceAudioRef.current.onerror = null;
+      eloraVoiceAudioRef.current.pause();
+      eloraVoiceAudioRef.current = null;
+    }
+    eloraVoiceFrameRef.current = IDLE_VOICE_FRAME;
+    setEloraIsSpeaking(false);
+    setEloraIsLaughing(false);
+    setEloraSpokenText('');
+  }, []);
+
+  const speakAsElora = useCallback(
+    async (text: string, isLaughingHint = false) => {
+      const clean = text.trim();
+      if (!clean) return;
+      stopEloraVoicePlayback();
+      const laughing =
+        isLaughingHint || /(haha|hehe|hihi|wkwk|tertawa|ketawa|lucu|😄|😂|🤣)/i.test(clean);
+      setEloraSpokenText(clean);
+      setEloraIsLaughing(laughing);
+      setEloraIsSpeaking(true);
+
+      const startSilentFallback = () => {
+        const estimatedMs = Math.max(2200, Math.min(9000, clean.length * 68));
+        eloraSpeakFallbackTimerRef.current = window.setTimeout(() => {
+          eloraSpeakFallbackTimerRef.current = null;
+          eloraVoiceFrameRef.current = IDLE_VOICE_FRAME;
+          setEloraIsSpeaking(false);
+          setEloraIsLaughing(false);
+          setEloraSpokenText('');
+        }, estimatedMs);
+      };
+
+      const canSpeakAudio =
+        eloraVoiceEnabled && eloraPodcastSettings?.autoSpeakVoice !== false;
+      if (!canSpeakAudio) {
+        startSilentFallback();
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/elora/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: clean,
+            voiceName: eloraPodcastSettings?.voiceName || 'Zephyr',
+            mood: 'Tenang',
+          }),
+        });
+        const payload = (await res.json()) as {
+          audioBase64?: string;
+          mimeType?: string;
+        };
+        if (!res.ok || !payload.audioBase64) {
+          startSilentFallback();
+          return;
+        }
+        const audioEl = new Audio(
+          `data:${payload.mimeType || 'audio/wav'};base64,${payload.audioBase64}`
+        );
+        eloraVoiceAudioRef.current = audioEl;
+        const stopLipSync = createAudioElementLipSync(
+          audioEl,
+          (frame) => {
+            eloraVoiceFrameRef.current = frame;
+          },
+          clean
+        );
+        eloraStopLipSyncRef.current = stopLipSync;
+        const finish = () => {
+          if (eloraStopLipSyncRef.current === stopLipSync) {
+            stopLipSync();
+            eloraStopLipSyncRef.current = null;
+          }
+          if (eloraVoiceAudioRef.current === audioEl) {
+            eloraVoiceAudioRef.current = null;
+          }
+          eloraVoiceFrameRef.current = IDLE_VOICE_FRAME;
+          setEloraIsSpeaking(false);
+          setEloraIsLaughing(false);
+          setEloraSpokenText('');
+        };
+        audioEl.onended = finish;
+        audioEl.onerror = finish;
+        await audioEl.play();
+      } catch {
+        startSilentFallback();
+      }
+    },
+    [eloraVoiceEnabled, eloraPodcastSettings?.autoSpeakVoice, eloraPodcastSettings?.voiceName, stopEloraVoicePlayback]
+  );
+
+  const speakAsEloraRef = useRef(speakAsElora);
+  useEffect(() => {
+    speakAsEloraRef.current = speakAsElora;
+  }, [speakAsElora]);
+
+  // Cleanup Elora voice on room switch or unmount
+  useEffect(() => {
+    stopEloraVoicePlayback();
+    return () => {
+      stopEloraVoicePlayback();
+    };
+  }, [nowPlaying?.id, stopEloraVoicePlayback]);
+
+  // Sync voice toggle when admin changes autoSpeakVoice
+  useEffect(() => {
+    if (typeof eloraPodcastSettings?.autoSpeakVoice === 'boolean') {
+      setEloraVoiceEnabled(eloraPodcastSettings.autoSpeakVoice);
+    }
+  }, [eloraPodcastSettings?.autoSpeakVoice]);
+
+  // Live countdown timer for Elora's scheduled/manual broadcast room
+  useEffect(() => {
+    if (!isEloraHostRoom || !nowPlaying?.isLive || !nowPlaying?.endsAtMs) return;
+    setNowClockMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowClockMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isEloraHostRoom, nowPlaying?.isLive, nowPlaying?.endsAtMs]);
 
   useEffect(() => {
     if (canAccessCreatorMenus) return;
@@ -448,6 +624,8 @@ export function PodcastScreen({
             members?: RoomPresenceMember[];
             reactionId?: string;
             userId?: string;
+            items?: PodcastMessage[];
+            item?: PodcastMessage;
           };
           if (msg.type === 'speaking:sync' && msg.podcastId === roomId && msg.speakers) {
             const incoming = msg.speakers;
@@ -481,6 +659,29 @@ export function PodcastScreen({
               }
               setLoveReactionCount((prev) => prev + 1);
               spawnFlyingHearts(2);
+            }
+          } else if (
+            msg.type === 'chat:sync' &&
+            msg.podcastId === roomId &&
+            Array.isArray(msg.items)
+          ) {
+            // Seed already-seen Elora message IDs so historical messages don't auto-speak on enter
+            for (const existing of msg.items) {
+              if (existing.authorId === ELORA_HOST_ID && existing.id) {
+                lastSpokenEloraMsgIdsRef.current.add(existing.id);
+              }
+            }
+            onSyncLiveChatMessagesRef.current?.(roomId, msg.items);
+          } else if (msg.type === 'chat:message' && msg.podcastId === roomId && msg.item) {
+            const incomingMsg = msg.item;
+            onReceiveLiveChatMessageRef.current?.(incomingMsg);
+            if (
+              incomingMsg.authorId === ELORA_HOST_ID &&
+              incomingMsg.id &&
+              !lastSpokenEloraMsgIdsRef.current.has(incomingMsg.id)
+            ) {
+              lastSpokenEloraMsgIdsRef.current.add(incomingMsg.id);
+              void speakAsEloraRef.current(incomingMsg.text);
             }
           }
         } catch {
@@ -586,7 +787,9 @@ export function PodcastScreen({
       ? remoteStageParticipantIds[simulatedSpeakerIdx % remoteStageParticipantIds.length]
       : null;
 
-  const isHostSpeaking = isRoomOwner
+  const isHostSpeaking = isEloraHostRoom
+    ? eloraIsSpeaking
+    : isRoomOwner
     ? localSpeaking
     : Boolean(nowPlaying && (remoteSpeakingMap[nowPlaying.hostId] || simulatedActiveSpeakerId === nowPlaying.hostId));
 
@@ -814,6 +1017,50 @@ export function PodcastScreen({
     selectPodcastTab('siaran-saya');
   };
 
+  const triggerEloraInteraction = useCallback(
+    async (
+      eventType: 'chat' | 'guest_joined' | 'greet' | 'topic' | 'love',
+      messageText?: string
+    ) => {
+      if (!nowPlaying || !isEloraOwnedPodcast(nowPlaying) || !nowPlaying.isLive) return;
+      if (eventType === 'chat' && eloraPodcastSettings?.autoReplyChat === false) return;
+      setEloraReplyPending(true);
+      try {
+        const res = await fetch('/api/elora-podcast/interact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            podcastId: nowPlaying.id,
+            speakerName: myPresenceName,
+            speakerRole: myPresenceRole,
+            eventType,
+            messageText: messageText || '',
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          message?: PodcastMessage;
+          reply?: string;
+          isLaughing?: boolean;
+          skipped?: boolean;
+        };
+        if (data.skipped) return;
+        if (data.message?.id) {
+          lastSpokenEloraMsgIdsRef.current.add(data.message.id);
+          onReceiveLiveChatMessage?.(data.message);
+        }
+        if (data.reply) {
+          void speakAsElora(data.reply, Boolean(data.isLaughing));
+        }
+      } catch {
+        // Non-fatal AI host interaction failure
+      } finally {
+        setEloraReplyPending(false);
+      }
+    },
+    [nowPlaying, eloraPodcastSettings?.autoReplyChat, myPresenceName, myPresenceRole, onReceiveLiveChatMessage, speakAsElora]
+  );
+
   const handleSendChat = async (isHeart: boolean) => {
     if (!nowPlaying) return;
     if (isHeart) {
@@ -838,7 +1085,33 @@ export function PodcastScreen({
       const now = Date.now();
       if (now - lastLoveChatSentAtRef.current > 15000) {
         lastLoveChatSentAtRef.current = now;
-        await onSendLiveMessage(nowPlaying.id, 'Mengirim dukungan hangat untuk siaran ini', true);
+        if (isEloraHostRoom) {
+          try {
+            const res = await fetch(`/api/podcasts/${encodeURIComponent(nowPlaying.id)}/messages`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                authorId: user.uid,
+                authorName: myPresenceName,
+                avatarId: user.avatarId,
+                text: 'Mengirim dukungan hangat untuk siaran ini',
+                isHeart: true,
+              }),
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { item?: PodcastMessage };
+              if (data.item) onReceiveLiveChatMessage?.(data.item);
+            }
+          } catch {
+            // Non-fatal
+          }
+          if (now - lastEloraLoveReplyAtRef.current > 30000) {
+            lastEloraLoveReplyAtRef.current = now;
+            void triggerEloraInteraction('love', 'Mengirim dukungan hati');
+          }
+        } else {
+          await onSendLiveMessage(nowPlaying.id, 'Mengirim dukungan hangat untuk siaran ini', true);
+        }
       }
       return;
     }
@@ -846,6 +1119,30 @@ export function PodcastScreen({
     const text = chatInput.trim();
     if (!text) return;
     setChatInput('');
+    if (isEloraHostRoom) {
+      try {
+        const res = await fetch(`/api/podcasts/${encodeURIComponent(nowPlaying.id)}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authorId: user.uid,
+            authorName: myPresenceName,
+            avatarId: user.avatarId,
+            text,
+            isHeart: false,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { item?: PodcastMessage };
+        if (data.item) onReceiveLiveChatMessage?.(data.item);
+        if (nowPlaying.isLive && eloraPodcastSettings?.autoReplyChat !== false) {
+          void triggerEloraInteraction('chat', text);
+        }
+      } catch {
+        // Non-fatal
+      }
+      return;
+    }
     await onSendLiveMessage(nowPlaying.id, text, false);
   };
 
@@ -866,8 +1163,31 @@ export function PodcastScreen({
   const activeGuestPresenceCount = livePresenceMembers.filter((m) => m.role === 'guest').length;
   const activeListenerOnlyCount = livePresenceMembers.filter((m) => m.role === 'viewer').length;
 
-  const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
-  const ss = String(elapsedSec % 60).padStart(2, '0');
+  const eloraDurationMs =
+    isEloraHostRoom && nowPlaying?.endsAtMs && nowPlaying?.startedAtMs
+      ? Math.max(60000, nowPlaying.endsAtMs - nowPlaying.startedAtMs)
+      : (nowPlaying?.durationMinutes || 24) * 60000;
+  const eloraElapsedMs =
+    isEloraHostRoom && nowPlaying?.isLive && nowPlaying?.startedAtMs
+      ? Math.max(0, Math.min(eloraDurationMs, nowClockMs - nowPlaying.startedAtMs))
+      : 0;
+  const eloraRemainingMs =
+    isEloraHostRoom && nowPlaying?.isLive && nowPlaying?.endsAtMs
+      ? Math.max(0, nowPlaying.endsAtMs - nowClockMs)
+      : 0;
+  const progressElapsedSec =
+    isEloraHostRoom && nowPlaying?.isLive && nowPlaying?.startedAtMs
+      ? Math.floor(eloraElapsedMs / 1000)
+      : elapsedSec;
+  const progressTotalSec =
+    isEloraHostRoom && nowPlaying?.endsAtMs && nowPlaying?.startedAtMs
+      ? Math.max(60, Math.floor(eloraDurationMs / 1000))
+      : 1440;
+
+  const mm = String(Math.floor(progressElapsedSec / 60)).padStart(2, '0');
+  const ss = String(progressElapsedSec % 60).padStart(2, '0');
+  const totalMm = String(Math.floor(progressTotalSec / 60)).padStart(2, '0');
+  const totalSs = String(progressTotalSec % 60).padStart(2, '0');
 
   return (
     <div className="w-full flex flex-col">
@@ -996,6 +1316,14 @@ export function PodcastScreen({
                         </span>
                         {totalActiveScreens}/{MAX_STAGE_SCREENS} Layar · {visibleStageGuests.length}/{maxGuestsAllowed} Tamu
                       </span>
+                      {isEloraHostRoom && nowPlaying.isLive && nowPlaying.endsAtMs && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 dark:bg-amber-400/20 text-amber-800 dark:text-amber-200 border border-amber-500/30 font-label text-label-sm tabular-nums whitespace-nowrap">
+                          <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                            schedule
+                          </span>
+                          Sisa {formatCountdownMmSs(eloraRemainingMs)}
+                        </span>
+                      )}
                     </div>
                     <span
                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-light-surface-container-lowest/95 text-light-on-surface shadow-sm shrink-0 whitespace-nowrap"
@@ -1028,29 +1356,75 @@ export function PodcastScreen({
                           className="lunea-speaker-frame-aura pointer-events-none absolute inset-0 rounded-lg bg-[radial-gradient(circle_at_50%_38%,rgba(16,185,129,0.28),transparent_72%)] dark:bg-[radial-gradient(circle_at_50%_38%,rgba(52,211,153,0.32),transparent_72%)]"
                         />
                       )}
-                      <div className="relative z-10 inline-flex items-center justify-center rounded-full p-[3px]">
-                        {isHostSpeaking && (
-                          <span
-                            aria-hidden="true"
-                            className="lunea-speaker-avatar-rim pointer-events-none absolute inset-0 rounded-full"
-                          />
-                        )}
-                        <div className="relative rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container p-0.5">
-                          <AvatarBadge
-                            avatarId={isRoomOwner ? user.avatarId : 'cat'}
-                            alt={nowPlaying.hostName}
-                            sizeClass="w-12 h-12"
+                      {isEloraHostRoom ? (
+                        <div className="relative z-10 w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden shadow-md ring-2 ring-light-primary/30 bg-light-surface-container-lowest dark:bg-dark-surface-container">
+                          <EloraLivingAvatar
+                            variant="card"
+                            interactive
+                            isSpeaking={eloraIsSpeaking}
+                            isThinking={eloraReplyPending}
+                            isLaughing={eloraIsLaughing}
+                            spokenText={eloraSpokenText}
+                            voiceFrameRef={eloraVoiceFrameRef}
+                            onInteract={(whisper) => void triggerEloraInteraction('greet', whisper)}
+                            className="w-full h-full"
                           />
                         </div>
-                      </div>
+                      ) : (
+                        <div className="relative z-10 inline-flex items-center justify-center rounded-full p-[3px]">
+                          {isHostSpeaking && (
+                            <span
+                              aria-hidden="true"
+                              className="lunea-speaker-avatar-rim pointer-events-none absolute inset-0 rounded-full"
+                            />
+                          )}
+                          <div className="relative rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container p-0.5">
+                            <AvatarBadge
+                              avatarId={isRoomOwner ? user.avatarId : 'cat'}
+                              alt={nowPlaying.hostName}
+                              sizeClass="w-12 h-12"
+                            />
+                          </div>
+                        </div>
+                      )}
                       <p className="relative z-10 font-title text-body-md text-light-on-surface dark:text-dark-on-surface truncate max-w-full">
                         {nowPlaying.hostName}
                       </p>
                       <div className="relative z-10 flex flex-wrap items-center justify-center gap-1">
                         <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
-                          Pemilik Room
+                          {isEloraHostRoom ? 'Pemilik Room · Host AI' : 'Pemilik Room'}
                         </span>
-                        {isRoomOwner ? (
+                        {isEloraHostRoom ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = !eloraVoiceEnabled;
+                              setEloraVoiceEnabled(next);
+                              if (!next) stopEloraVoicePlayback();
+                            }}
+                            aria-label={eloraVoiceEnabled ? 'Bisukan suara Elora' : 'Aktifkan suara Elora'}
+                            className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors ${
+                              eloraIsSpeaking
+                                ? 'bg-emerald-600 text-white shadow-sm'
+                                : eloraVoiceEnabled
+                                ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                                : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                            }`}
+                          >
+                            {eloraIsSpeaking ? (
+                              <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                                <span className="lunea-eq-bar w-0.5 h-3 rounded-full bg-white" />
+                                <span className="lunea-eq-bar lunea-eq-bar-delay-1 w-0.5 h-3 rounded-full bg-white" />
+                                <span className="lunea-eq-bar lunea-eq-bar-delay-2 w-0.5 h-3 rounded-full bg-white" />
+                              </span>
+                            ) : (
+                              <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                                {eloraVoiceEnabled ? 'volume_up' : 'volume_off'}
+                              </span>
+                            )}
+                            {eloraIsSpeaking ? 'Berbicara' : eloraVoiceEnabled ? 'Suara Elora' : 'Mute'}
+                          </button>
+                        ) : isRoomOwner ? (
                           <button
                             type="button"
                             onClick={() => void audio.toggleMic()}
@@ -1121,7 +1495,7 @@ export function PodcastScreen({
                               className="lunea-speaker-frame-aura pointer-events-none absolute inset-0 rounded-lg bg-[radial-gradient(circle_at_50%_38%,rgba(16,185,129,0.28),transparent_72%)] dark:bg-[radial-gradient(circle_at_50%_38%,rgba(52,211,153,0.32),transparent_72%)]"
                             />
                           )}
-                          {isRoomOwner && (
+                          {canManageRoom && (
                             <button
                               type="button"
                               aria-label={`Turunkan ${guest.requesterName} dari layar`}
@@ -1224,6 +1598,30 @@ export function PodcastScreen({
                           Tamu diundang: {nowPlaying.invitedGuests.join(', ')}
                         </p>
                       )}
+                      {isEloraHostRoom && (
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-primary/12 text-light-primary dark:text-dark-primary font-label text-label-sm">
+                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                              auto_awesome
+                            </span>
+                            {nowPlaying.autoAcceptGuests !== false
+                              ? 'Terima tamu otomatis aktif'
+                              : 'Persetujuan tamu oleh Admin'}
+                          </span>
+                          {user.role === 'admin' && onOpenAdminEloraSchedule && (
+                            <button
+                              type="button"
+                              onClick={onOpenAdminEloraSchedule}
+                              className="inline-flex items-center gap-1 min-h-[32px] px-3 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm hover:opacity-90"
+                            >
+                              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                                edit_calendar
+                              </span>
+                              Atur Jadwal Elora
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1311,10 +1709,10 @@ export function PodcastScreen({
                     )}
                   </div>
 
-                  {/* Host Live Actions: Start Broadcast or Accept/Decline Incoming Guest Requests */}
-                  {isRoomOwner && (!nowPlaying.isLive || pendingJoinRequests.length > 0) && (
+                  {/* Host / Admin Live Actions: Start Broadcast or Accept/Decline Incoming Guest Requests */}
+                  {canManageRoom && ((!nowPlaying.isLive && isRoomOwner) || pendingJoinRequests.length > 0) && (
                     <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-3 sm:p-gutter-md flex flex-col gap-gutter-sm">
-                      {!nowPlaying.isLive && (
+                      {!nowPlaying.isLive && isRoomOwner && (
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm">
                           <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                             Room siap mengudara. Uji suara &amp; konfigurasi room tersedia di menu Pengaturan.
@@ -1409,11 +1807,13 @@ export function PodcastScreen({
                     <div className="flex-1 h-1.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
                       <div
                         className="h-full bg-light-primary dark:bg-dark-primary rounded-full transition-all"
-                        style={{ width: `${Math.min(100, Math.round((elapsedSec / 1440) * 100))}%` }}
+                        style={{
+                          width: `${Math.min(100, Math.round((progressElapsedSec / progressTotalSec) * 100))}%`,
+                        }}
                       />
                     </div>
                     <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                      24:00
+                      {totalMm}:{totalSs}
                     </span>
                   </div>
                 </div>
@@ -1470,6 +1870,38 @@ export function PodcastScreen({
                   ))
                 )}
               </div>
+
+              {isEloraHostRoom && nowPlaying?.isLive && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={eloraReplyPending}
+                    onClick={() => void triggerEloraInteraction('greet')}
+                    className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm hover:opacity-90 disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                      waving_hand
+                    </span>
+                    Sapa Elora
+                  </button>
+                  <button
+                    type="button"
+                    disabled={eloraReplyPending}
+                    onClick={() => void triggerEloraInteraction('topic')}
+                    className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm hover:opacity-90 disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                      forum
+                    </span>
+                    Minta Topik
+                  </button>
+                  {eloraReplyPending && (
+                    <span className="font-body text-label-sm text-light-primary dark:text-dark-primary italic">
+                      Elora sedang membalas...
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center gap-2 sm:gap-gutter-sm pt-gutter-xs">
                 <input
@@ -1782,18 +2214,24 @@ export function PodcastScreen({
                                 </span>
                                 LIVE
                               </span>
-                              {pod.theme && (
-                                <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                                  · {pod.theme}
-                                </span>
-                              )}
-                            </div>
-                            <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                              {pod.title}
-                            </h3>
-                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                              {pod.hostName} · {pod.listenersCount} pendengar · {roomGuestCount}/{Math.min(MAX_PODCAST_GUESTS, pod.maxGuests ?? 3)} tamu
-                            </p>
+                                {isEloraOwnedPodcast(pod) && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm">
+                                    Elora Host
+                                  </span>
+                                )}
+                                {pod.theme && (
+                                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                    · {pod.theme}
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                                {pod.title}
+                              </h3>
+                              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                {pod.hostName} · {pod.listenersCount} pendengar · {roomGuestCount}/{Math.min(MAX_PODCAST_GUESTS, pod.maxGuests ?? 3)} tamu
+                                {pod.durationMinutes ? ` · ${formatDurationLabel(pod.durationMinutes)}` : ''}
+                              </p>
                           </div>
                         </div>
                         <button
@@ -1826,14 +2264,22 @@ export function PodcastScreen({
                     className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-3.5 sm:p-gutter-md shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm"
                   >
                     <div className="flex flex-col gap-gutter-xs min-w-0">
-                      <span className="inline-block self-start px-gutter-sm py-gutter-xs rounded-full bg-accent-container text-on-accent-container">
-                        <span className="font-label text-label-md tabular-nums">{pod.scheduleLabel}</span>
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-block px-gutter-sm py-gutter-xs rounded-full bg-accent-container text-on-accent-container">
+                          <span className="font-label text-label-md tabular-nums">{pod.scheduleLabel}</span>
+                        </span>
+                        {isEloraOwnedPodcast(pod) && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm">
+                            Elora Host
+                          </span>
+                        )}
+                      </div>
                       <h3 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
                         {pod.title}
                       </h3>
                       <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                         Host: {pod.hostName}
+                        {pod.durationMinutes ? ` · Durasi ${formatDurationLabel(pod.durationMinutes)}` : ''}
                       </p>
                     </div>
                     <button

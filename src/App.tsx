@@ -21,6 +21,7 @@ import {
   INITIAL_ADOPTION_SETTINGS,
   INITIAL_CHRISTMAS_SETTINGS,
   INITIAL_DIARIES,
+  INITIAL_ELORA_PODCAST_SETTINGS,
   INITIAL_FAVORITE_LOCATIONS,
   INITIAL_KARAOKE_PLAYLISTS,
   INITIAL_KARAOKE_ROOMS,
@@ -81,6 +82,7 @@ import {
   saveAdoptionSettingsInFirestore,
   saveChristmasSettingsInFirestore,
   saveEloraMessageInFirestore,
+  saveEloraPodcastSettingsInFirestore,
   saveMapSettingsInFirestore,
   savePetshopSettingsInFirestore,
   seedStarterDatabaseInFirestore,
@@ -136,6 +138,7 @@ import {
   updateAccountPassword,
   verifyLocalAccountPassword,
 } from './lib/localAccounts';
+import { isEloraOwnedPodcast } from './lib/eloraPodcastHelper';
 import {
   moderateEloraText,
   moderateTextViaServer,
@@ -224,6 +227,7 @@ import type {
   DiaryEntry,
   DiaryEntryType,
   EloraMessage,
+  EloraPodcastSettings,
   FavoriteLocationPost,
   KaraokeDuetRequest,
   KaraokePlaylist,
@@ -326,6 +330,7 @@ interface PersistedLocalSnapshot {
   personalSchedules: PersonalScheduleItem[];
   christmasSettings?: ChristmasThemeSettings;
   mapSettings?: MapSettings;
+  eloraPodcastSettings?: EloraPodcastSettings;
   favoriteLocations?: FavoriteLocationPost[];
 }
 
@@ -472,6 +477,9 @@ export default function App() {
   );
   const [mapSettings, setMapSettings] = useState<MapSettings>(
     () => initialSnapshot.mapSettings || INITIAL_MAP_SETTINGS
+  );
+  const [eloraPodcastSettings, setEloraPodcastSettings] = useState<EloraPodcastSettings>(
+    () => initialSnapshot.eloraPodcastSettings || INITIAL_ELORA_PODCAST_SETTINGS
   );
   const [favoriteLocations, setFavoriteLocations] = useState<FavoriteLocationPost[]>(
     () => initialSnapshot.favoriteLocations || INITIAL_FAVORITE_LOCATIONS
@@ -890,6 +898,7 @@ export default function App() {
       personalSchedules,
       christmasSettings,
       mapSettings,
+      eloraPodcastSettings,
       favoriteLocations,
     };
     latestSnapshotRef.current = snapshot;
@@ -925,6 +934,7 @@ export default function App() {
     personalSchedules,
     christmasSettings,
     mapSettings,
+    eloraPodcastSettings,
     favoriteLocations,
   ]);
 
@@ -965,6 +975,7 @@ export default function App() {
             adoptionSettings?: Partial<AdoptionSettings> | null;
             christmasSettings?: Partial<ChristmasThemeSettings> | null;
             mapSettings?: Partial<MapSettings> | null;
+            eloraPodcastSettings?: Partial<EloraPodcastSettings> | null;
           } | null
         ) => {
           if (!data || cancelled) return;
@@ -998,12 +1009,43 @@ export default function App() {
               ...data.mapSettings,
             }));
           }
+          if (data.eloraPodcastSettings) {
+            setEloraPodcastSettings((prev) => ({
+              ...prev,
+              ...data.eloraPodcastSettings,
+            }));
+          }
           if (Array.isArray(data.products) && data.products.length > 0) {
             setPetshopProducts((prev) => mergeById(data.products!, prev));
           }
           if (Array.isArray(data.orders) && data.orders.length > 0) {
             setPetshopOrders((prev) => mergeById(data.orders!, prev));
           }
+        }
+      )
+      .catch(() => {});
+
+    fetch('/api/elora-podcast/settings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            settings?: EloraPodcastSettings;
+            liveRoom?: PodcastBroadcast | null;
+            upcomingRoom?: PodcastBroadcast | null;
+          } | null
+        ) => {
+          if (!data || cancelled) return;
+          if (data.settings) {
+            setEloraPodcastSettings(data.settings);
+          }
+          const incomingEloraRooms = [data.liveRoom, data.upcomingRoom].filter(
+            Boolean
+          ) as PodcastBroadcast[];
+          setPodcasts((prev) => {
+            const withoutStaleElora = prev.filter((p) => !p.id.startsWith('pod-elora-'));
+            return [...incomingEloraRooms, ...withoutStaleElora];
+          });
         }
       )
       .catch(() => {});
@@ -1233,6 +1275,9 @@ export default function App() {
     if (communityData.mapSettings) {
       setMapSettings(communityData.mapSettings);
     }
+    if (communityData.eloraPodcastSettings) {
+      setEloraPodcastSettings(communityData.eloraPodcastSettings);
+    }
     if (communityData.favoriteLocations.length > 0) {
       setFavoriteLocations((prev) => mergeById(communityData.favoriteLocations, prev));
     }
@@ -1329,7 +1374,15 @@ export default function App() {
               ...item,
               isMine: item.hostId === user.uid,
             }));
-            setPodcasts((prev) => mergeById(serverRooms, prev));
+            const activeEloraIds = new Set(
+              serverRooms.filter((r) => r.id.startsWith('pod-elora-')).map((r) => r.id)
+            );
+            setPodcasts((prev) => {
+              const filtered = prev.filter(
+                (p) => !p.id.startsWith('pod-elora-') || activeEloraIds.has(p.id)
+              );
+              return mergeById(serverRooms, filtered);
+            });
           } else if (msg.type === 'joinRequests:syncAll' && Array.isArray(msg.items)) {
             setWsJoinRequests(msg.items as PodcastJoinRequest[]);
           }
@@ -1369,6 +1422,7 @@ export default function App() {
             !p.id.startsWith('pod-seed') &&
             !p.id.startsWith('pod-sched') &&
             !p.id.startsWith('pod-mine') &&
+            !p.id.startsWith('pod-elora-') &&
             !p.id.includes('-local-')
         )
         .map((p) => p.id)
@@ -3280,9 +3334,14 @@ export default function App() {
       text,
       isHeart,
     };
-    setPodcastMessages((prev) => [...prev, newMsg]);
+    const targetPod = podcasts.find((p) => p.id === podcastId);
+    const isEloraRoom = isEloraOwnedPodcast(targetPod) || podcastId.startsWith('pod-elora-');
 
-    if (auth?.currentUser) {
+    setPodcastMessages((prev) =>
+      prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]
+    );
+
+    if (auth?.currentUser && !isEloraRoom) {
       void sendPodcastMessageInFirestore({
         podcastId,
         authorId: auth?.currentUser.uid,
@@ -3293,6 +3352,29 @@ export default function App() {
       });
     }
   };
+
+  const handleReceivePodcastChatMessage = useCallback((msg: PodcastMessage) => {
+    setPodcastMessages((prev) =>
+      prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+    );
+  }, []);
+
+  const handleSyncPodcastChatMessages = useCallback(
+    (podcastId: string, msgs: PodcastMessage[]) => {
+      setPodcastMessages((prev) => {
+        const others = prev.filter((m) => m.podcastId !== podcastId);
+        const deduped: PodcastMessage[] = [];
+        const seen = new Set<string>();
+        for (const m of msgs) {
+          if (seen.has(m.id)) continue;
+          seen.add(m.id);
+          deduped.push(m);
+        }
+        return [...others, ...deduped];
+      });
+    },
+    []
+  );
 
   const handleRequestJoinPodcast = async (podcast: PodcastBroadcast, note?: string) => {
     const requesterName = user.podcastAlias?.trim() || user.displayName;
@@ -3305,6 +3387,8 @@ export default function App() {
       podcast.id.startsWith('pod-seed') ||
       podcast.id.startsWith('pod-sched') ||
       podcast.id.startsWith('pod-mine') ||
+      podcast.id.startsWith('pod-elora-') ||
+      isEloraOwnedPodcast(podcast) ||
       podcast.id.includes('-local-');
 
     const fbUser = auth?.currentUser;
@@ -3347,12 +3431,19 @@ export default function App() {
         }),
       });
       if (res.ok) {
-        const data = (await res.json()) as { item?: PodcastJoinRequest };
+        const data = (await res.json()) as {
+          item?: PodcastJoinRequest;
+          autoAccepted?: boolean;
+          eloraWelcome?: PodcastMessage;
+        };
         if (data.item) {
           setWsJoinRequests((prev) => [
             data.item!,
             ...prev.filter((r) => !(r.podcastId === podcast.id && r.requesterId === requesterId)),
           ]);
+        }
+        if (data.eloraWelcome) {
+          handleReceivePodcastChatMessage(data.eloraWelcome);
         }
       }
     } catch {
@@ -4617,6 +4708,114 @@ export default function App() {
     await syncCatalogToBackend(undefined, undefined, undefined, undefined, settings);
   };
 
+  const refreshEloraPodcastRooms = useCallback(async () => {
+    try {
+      const res = await fetch('/api/elora-podcast/settings');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        settings?: EloraPodcastSettings;
+        liveRoom?: PodcastBroadcast | null;
+        upcomingRoom?: PodcastBroadcast | null;
+      };
+      if (data.settings) setEloraPodcastSettings(data.settings);
+      const incoming = [data.liveRoom, data.upcomingRoom].filter(Boolean) as PodcastBroadcast[];
+      setPodcasts((prev) => {
+        const withoutElora = prev.filter((p) => !p.id.startsWith('pod-elora-'));
+        return [...incoming, ...withoutElora];
+      });
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const handleSaveEloraPodcastSettings = async (settings: EloraPodcastSettings) => {
+    setEloraPodcastSettings(settings);
+    if (auth?.currentUser) {
+      try {
+        await saveEloraPodcastSettingsInFirestore(settings);
+      } catch (err) {
+        console.error('Firestore save eloraPodcastSettings failed:', err);
+      }
+    }
+    const token = await ensureAdminOrStaffToken();
+    if (token) {
+      const res = await fetch('/api/elora-podcast/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(settings),
+      }).catch(() => null);
+      if (res?.ok) {
+        const data = (await res.json()) as { settings?: EloraPodcastSettings };
+        if (data.settings) setEloraPodcastSettings(data.settings);
+      }
+    }
+    await refreshEloraPodcastRooms();
+  };
+
+  const handleStartEloraPodcastNow = async (payload: {
+    title: string;
+    theme: string;
+    durationMinutes: number;
+    maxGuests: number;
+    autoAcceptGuests: boolean;
+  }) => {
+    const token = await ensureAdminOrStaffToken();
+    if (!token) return;
+    const res = await fetch('/api/elora-podcast/start-now', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    if (res?.ok) {
+      const data = (await res.json()) as {
+        settings?: EloraPodcastSettings;
+        liveRoom?: PodcastBroadcast | null;
+      };
+      if (data.settings) {
+        setEloraPodcastSettings(data.settings);
+        if (auth?.currentUser) {
+          void saveEloraPodcastSettingsInFirestore(data.settings).catch(() => {});
+        }
+      }
+      if (data.liveRoom) {
+        setPodcasts((prev) => [
+          data.liveRoom!,
+          ...prev.filter((p) => p.id !== data.liveRoom!.id),
+        ]);
+        setActivePodcastId(data.liveRoom.id);
+      }
+    }
+    await refreshEloraPodcastRooms();
+  };
+
+  const handleStopEloraPodcastNow = async () => {
+    const token = await ensureAdminOrStaffToken();
+    if (!token) return;
+    const res = await fetch('/api/elora-podcast/stop-now', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    }).catch(() => null);
+    if (res?.ok) {
+      const data = (await res.json()) as { settings?: EloraPodcastSettings };
+      if (data.settings) {
+        setEloraPodcastSettings(data.settings);
+        if (auth?.currentUser) {
+          void saveEloraPodcastSettingsInFirestore(data.settings).catch(() => {});
+        }
+      }
+    }
+    await refreshEloraPodcastRooms();
+  };
+
   const handleCreateFavoriteLocation = async (
     loc: Omit<
       FavoriteLocationPost,
@@ -5245,6 +5444,12 @@ export default function App() {
             onRequestJoinPodcast={handleRequestJoinPodcast}
             onRespondJoinRequest={handleRespondJoinRequest}
             onCancelJoinRequest={handleCancelJoinRequest}
+            eloraPodcastSettings={eloraPodcastSettings}
+            onReceiveLiveChatMessage={handleReceivePodcastChatMessage}
+            onSyncLiveChatMessages={handleSyncPodcastChatMessages}
+            onOpenAdminEloraSchedule={
+              user.role === 'admin' ? () => handleNavigate('admin') : undefined
+            }
           />
         )}
 
@@ -5405,6 +5610,10 @@ export default function App() {
             favoriteLocations={favoriteLocations}
             onSaveMapSettings={handleSaveMapSettings}
             onDeleteFavoriteLocation={handleDeleteFavoriteLocation}
+            eloraPodcastSettings={eloraPodcastSettings}
+            onSaveEloraPodcastSettings={handleSaveEloraPodcastSettings}
+            onStartEloraPodcastNow={handleStartEloraPodcastNow}
+            onStopEloraPodcastNow={handleStopEloraPodcastNow}
             eloraFeatureCommand={eloraFeatureCommand}
           />
         )}

@@ -9,6 +9,8 @@ import type {
   StaffRole,
   TravelMode,
 } from './lunea';
+import type { MutableRefObject } from 'react';
+import type { EloraVoiceFrame } from '../lib/eloraLipSync';
 import type { SoundscapePresetId } from '../lib/soundscapeEngine';
 
 export type EloraVoiceName = 'Zephyr' | 'Kore';
@@ -199,6 +201,7 @@ export interface EloraCompanionController {
   sessionState: 'idle' | 'connecting' | 'active';
   isSpeaking: boolean;
   voiceLevel: number;
+  voiceFrameRef?: MutableRefObject<EloraVoiceFrame>;
   micReady: boolean;
   micDeniedNotice: string | null;
   isMicMuted: boolean;

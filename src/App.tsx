@@ -142,6 +142,7 @@ import {
   type EloraModerationContext,
 } from './lib/eloraModeration';
 import { buildWsUrl, Pcm24kPlayer, startMic16kCapture } from './lib/liveAudioClient';
+import { IDLE_VOICE_FRAME, type EloraVoiceFrame } from './lib/eloraLipSync';
 import {
   CalmingSoundscapeEngine,
   SOUNDSCAPE_PRESETS,
@@ -545,6 +546,8 @@ export default function App() {
   const companionWsRef = useRef<WebSocket | null>(null);
   const companionStopMicRef = useRef<(() => void) | null>(null);
   const companionPlayerRef = useRef<Pcm24kPlayer | null>(null);
+  const companionVoiceFrameRef = useRef<EloraVoiceFrame>(IDLE_VOICE_FRAME);
+  const companionLevelLastEmitRef = useRef(0);
   const companionSoundscapeRef = useRef<CalmingSoundscapeEngine | null>(null);
   const companionMicMutedRef = useRef(false);
   const companionLiveInBufRef = useRef('');
@@ -2297,21 +2300,25 @@ export default function App() {
     }
   };
 
+  const spotlightOfferRef = useRef<RandomSpotlightOffer | null>(spotlightOffer);
+  spotlightOfferRef.current = spotlightOffer;
+
   // Automatically pick a random eligible curhat/diary spotlight proposal if none active
   useEffect(() => {
     if (!isSignedInLocally) return;
-    if (spotlightOffer) {
+    const currentOffer = spotlightOfferRef.current;
+    if (currentOffer) {
       const stillExists =
-        spotlightOffer.sourceType === 'diary'
+        currentOffer.sourceType === 'diary'
           ? diaries.some(
               (d) =>
-                d.id === spotlightOffer.sourceId &&
+                d.id === currentOffer.sourceId &&
                 d.randomSpotlightStatus !== 'rejected' &&
                 d.randomSpotlightStatus !== 'accepted'
             )
           : posts.some(
               (p) =>
-                p.id === spotlightOffer.sourceId &&
+                p.id === currentOffer.sourceId &&
                 p.randomSpotlightStatus !== 'rejected' &&
                 p.randomSpotlightStatus !== 'accepted'
             );
@@ -2323,8 +2330,17 @@ export default function App() {
       posts,
       userUid: user.uid,
     });
+    if (!currentOffer && !nextOffer) return;
+    if (
+      currentOffer &&
+      nextOffer &&
+      currentOffer.sourceType === nextOffer.sourceType &&
+      currentOffer.sourceId === nextOffer.sourceId
+    ) {
+      return;
+    }
     setSpotlightOffer(nextOffer);
-  }, [isSignedInLocally, diaries, posts, user.uid, spotlightOffer]);
+  }, [isSignedInLocally, diaries, posts, user.uid]);
 
   const handleRerollSpotlightOffer = useCallback(
     (preferredSource?: 'diary' | 'post') => {
@@ -4164,17 +4180,30 @@ export default function App() {
     };
   }, [stopCompanionSession]);
 
+  const handleCompanionOutputLevel = useCallback((lvl: number) => {
+    const now = performance.now();
+    if (lvl === 0 || now - companionLevelLastEmitRef.current >= 95) {
+      companionLevelLastEmitRef.current = now;
+      setCompanionVoiceLevel(lvl);
+    }
+  }, []);
+
+  const handleCompanionOutputSpectrum = useCallback((frame: EloraVoiceFrame) => {
+    companionVoiceFrameRef.current = frame;
+  }, []);
+
   const primeCompanionAudioFromGesture = useCallback(() => {
     primeWakeLockFromGesture();
     if (!companionPlayerRef.current) {
       companionPlayerRef.current = new Pcm24kPlayer({
         onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
-        onOutputLevel: (lvl) => setCompanionVoiceLevel(lvl),
+        onOutputLevel: handleCompanionOutputLevel,
+        onOutputSpectrum: handleCompanionOutputSpectrum,
       });
     }
     companionPlayerRef.current.setVolume(0.95);
     companionPlayerRef.current.unlock();
-  }, []);
+  }, [handleCompanionOutputLevel, handleCompanionOutputSpectrum]);
 
   const activateCompanionFromHome = useCallback(() => {
     stopCompanionSession(false);
@@ -4190,11 +4219,13 @@ export default function App() {
       companionPlayerRef.current ||
       new Pcm24kPlayer({
         onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
-        onOutputLevel: (lvl) => setCompanionVoiceLevel(lvl),
+        onOutputLevel: handleCompanionOutputLevel,
+        onOutputSpectrum: handleCompanionOutputSpectrum,
       });
     player.setCallbacks({
       onSpeakingChange: (speaking) => setCompanionSpeaking(speaking),
-      onOutputLevel: (lvl) => setCompanionVoiceLevel(lvl),
+      onOutputLevel: handleCompanionOutputLevel,
+      onOutputSpectrum: handleCompanionOutputSpectrum,
     });
     player.setVolume(0.95);
     player.unlock();
@@ -4340,6 +4371,8 @@ export default function App() {
     eloraPatientMode,
     eloraVoiceName,
     handleAppendEloraVoiceTurn,
+    handleCompanionOutputLevel,
+    handleCompanionOutputSpectrum,
     isDark,
     stopCompanionSession,
     user.displayName,
@@ -4377,6 +4410,7 @@ export default function App() {
       sessionState: companionSessionState,
       isSpeaking: companionSpeaking,
       voiceLevel: companionVoiceLevel,
+      voiceFrameRef: companionVoiceFrameRef,
       micReady: companionMicReady,
       micDeniedNotice: companionMicDeniedNotice,
       isMicMuted: companionMicMuted,
@@ -4942,6 +4976,28 @@ export default function App() {
     [posts]
   );
 
+  const handleClearDeepLinkProduct = useCallback(() => {
+    setDeepLinkProductId(null);
+  }, []);
+
+  const handleChangePreferredTravelMode = useCallback(
+    (mode: GlobalDeviceSettings['preferredTravelMode']) => {
+      updateGlobalDeviceSettings({ preferredTravelMode: mode });
+    },
+    [updateGlobalDeviceSettings]
+  );
+
+  const handleShowCompanionToast = useCallback(
+    (msg: string) => {
+      showCompanionNotice(msg);
+    },
+    [showCompanionNotice]
+  );
+
+  const handleStopExternalCompanion = useCallback(() => {
+    stopCompanionSession(false);
+  }, [stopCompanionSession]);
+
   const isAuthScreen = currentScreen === 'welcome' || currentScreen === 'register';
   const isGuestMapScreen = currentScreen === 'peta' && !isSignedInLocally;
   const showMobileBottomNav =
@@ -5090,7 +5146,7 @@ export default function App() {
             onChangeVoice={setEloraVoiceName}
             onChangePatientListeningMode={setEloraPatientMode}
             onExecuteAppActions={executeEloraAppActions}
-            onStopExternalCompanion={() => stopCompanionSession(false)}
+            onStopExternalCompanion={handleStopExternalCompanion}
             onSendMessage={handleSendEloraMessage}
             onAppendVoiceTurn={handleAppendEloraVoiceTurn}
             onClearHistory={handleClearEloraHistory}
@@ -5214,7 +5270,7 @@ export default function App() {
             settings={petshopSettings}
             orders={petshopOrders}
             initialProductId={deepLinkProductId}
-            onClearInitialProduct={() => setDeepLinkProductId(null)}
+            onClearInitialProduct={handleClearDeepLinkProduct}
             onNavigate={handleNavigate}
             onPlaceOrder={handlePlacePetshopOrder}
           />
@@ -5293,7 +5349,7 @@ export default function App() {
             mapSettings={mapSettings}
             favoriteLocations={favoriteLocations}
             travelMode={globalDeviceSettings.preferredTravelMode}
-            onChangeTravelMode={(mode) => updateGlobalDeviceSettings({ preferredTravelMode: mode })}
+            onChangeTravelMode={handleChangePreferredTravelMode}
             autoGpsOnMount={globalDeviceSettings.autoGpsOnMap}
             onOpenGlobalSettings={openGlobalSettingsModal}
             eloraMapCommand={eloraMapCommand}
@@ -5305,7 +5361,7 @@ export default function App() {
             onCreateFavoriteLocation={handleCreateFavoriteLocation}
             onToggleFavoriteLocationLike={handleToggleFavoriteLocationLike}
             onDeleteFavoriteLocation={handleDeleteFavoriteLocation}
-            onShowToast={(msg) => showCompanionNotice(msg)}
+            onShowToast={handleShowCompanionToast}
           />
         )}
 

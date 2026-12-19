@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { EloraLivingAvatar } from '../components/EloraLivingAvatar';
 import { NeonHeartLoader } from '../components/NeonHeartLoader';
 import { ResilientImage } from '../components/ResilientImage';
 import { LUNEA_IMAGES } from '../data/luneaAssets';
+import {
+  createAudioElementLipSync,
+  IDLE_VOICE_FRAME,
+  type EloraVoiceFrame,
+} from '../lib/eloraLipSync';
 import { buildWsUrl, Pcm24kPlayer, startMic16kCapture } from '../lib/liveAudioClient';
 import { moderateEloraText } from '../lib/eloraModeration';
 import { formatScheduleCategoryLabel, type ActiveEloraReminder } from '../lib/indonesianCalendar';
@@ -148,8 +154,12 @@ export function EloraScreen({
   const [isClearingHistory, setIsClearingHistory] = useState(false);
   const [clearSuccessNotice, setClearSuccessNotice] = useState<string | null>(null);
 
-  // TTS message readout state
+  // TTS message readout state & living avatar lip-sync state
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [activeTtsText, setActiveTtsText] = useState('');
+  const [isLiveSpeaking, setIsLiveSpeaking] = useState(false);
+  const [eloraWhisper, setEloraWhisper] = useState<string | null>(null);
+  const [eloraHappyTrigger, setEloraHappyTrigger] = useState(0);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const clearBannerRef = useRef<HTMLDivElement | null>(null);
@@ -157,8 +167,11 @@ export function EloraScreen({
   const stopMicRef = useRef<(() => void) | null>(null);
   const playerRef = useRef<Pcm24kPlayer | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const stopTtsLipSyncRef = useRef<(() => void) | null>(null);
+  const liveVoiceFrameRef = useRef<EloraVoiceFrame>(IDLE_VOICE_FRAME);
   const soundscapeRef = useRef<CalmingSoundscapeEngine | null>(null);
   const clearNoticeTimerRef = useRef<number | null>(null);
+  const whisperTimerRef = useRef<number | null>(null);
 
   const liveInputBufferRef = useRef('');
   const liveOutputBufferRef = useRef('');
@@ -216,6 +229,8 @@ export function EloraScreen({
     }
     playerRef.current?.dispose();
     playerRef.current = null;
+    liveVoiceFrameRef.current = IDLE_VOICE_FRAME;
+    setIsLiveSpeaking(false);
     setIsLiveActive(false);
     setIsLiveConnecting(false);
     setMicLevel(0);
@@ -250,17 +265,36 @@ export function EloraScreen({
   useEffect(() => {
     return () => {
       stopLiveSession();
+      stopTtsLipSyncRef.current?.();
+      stopTtsLipSyncRef.current = null;
       ttsAudioRef.current?.pause();
       soundscapeRef.current?.stop();
       if (clearNoticeTimerRef.current !== null) {
         window.clearTimeout(clearNoticeTimerRef.current);
       }
+      if (whisperTimerRef.current !== null) {
+        window.clearTimeout(whisperTimerRef.current);
+      }
     };
   }, [stopLiveSession]);
+
+  const showEloraWhisper = useCallback((text: string) => {
+    setEloraWhisper(text);
+    if (whisperTimerRef.current !== null) {
+      window.clearTimeout(whisperTimerRef.current);
+    }
+    whisperTimerRef.current = window.setTimeout(() => {
+      setEloraWhisper(null);
+    }, 3400);
+  }, []);
 
   const startLiveSession = async (sessionKind: 'live' | 'translate') => {
     primeWakeLockFromGesture();
     onStopExternalCompanion?.();
+    stopTtsLipSyncRef.current?.();
+    stopTtsLipSyncRef.current = null;
+    ttsAudioRef.current?.pause();
+    setSpeakingMessageId(null);
     stopLiveSession();
     setLiveError(null);
     setIsLiveConnecting(true);
@@ -269,7 +303,12 @@ export function EloraScreen({
     setLiveInputTranscript('');
     setLiveOutputTranscript('');
 
-    const player = new Pcm24kPlayer();
+    const player = new Pcm24kPlayer({
+      onSpeakingChange: (speaking) => setIsLiveSpeaking(speaking),
+      onOutputSpectrum: (frame) => {
+        liveVoiceFrameRef.current = frame;
+      },
+    });
     player.setVolume(0.95);
     playerRef.current = player;
 
@@ -454,12 +493,19 @@ export function EloraScreen({
 
   const handleSpeakMessage = async (msg: EloraMessage) => {
     if (speakingMessageId === msg.id) {
+      stopTtsLipSyncRef.current?.();
+      stopTtsLipSyncRef.current = null;
       ttsAudioRef.current?.pause();
+      liveVoiceFrameRef.current = IDLE_VOICE_FRAME;
       setSpeakingMessageId(null);
+      setActiveTtsText('');
       return;
     }
+    stopTtsLipSyncRef.current?.();
+    stopTtsLipSyncRef.current = null;
     ttsAudioRef.current?.pause();
     setSpeakingMessageId(msg.id);
+    setActiveTtsText(msg.text);
     setLiveError(null);
 
     try {
@@ -474,11 +520,32 @@ export function EloraScreen({
       }
       const audio = new Audio(`data:${payload.mimeType || 'audio/wav'};base64,${payload.audioBase64}`);
       ttsAudioRef.current = audio;
-      audio.onended = () => setSpeakingMessageId(null);
-      audio.onerror = () => setSpeakingMessageId(null);
+      const stopLipSync = createAudioElementLipSync(
+        audio,
+        (frame) => {
+          liveVoiceFrameRef.current = frame;
+        },
+        msg.text
+      );
+      stopTtsLipSyncRef.current = stopLipSync;
+      const cleanup = () => {
+        if (stopTtsLipSyncRef.current === stopLipSync) {
+          stopLipSync();
+          stopTtsLipSyncRef.current = null;
+        }
+        liveVoiceFrameRef.current = IDLE_VOICE_FRAME;
+        setSpeakingMessageId(null);
+        setActiveTtsText('');
+      };
+      audio.onended = cleanup;
+      audio.onerror = cleanup;
       await audio.play();
     } catch (err) {
+      stopTtsLipSyncRef.current?.();
+      stopTtsLipSyncRef.current = null;
+      liveVoiceFrameRef.current = IDLE_VOICE_FRAME;
       setSpeakingMessageId(null);
+      setActiveTtsText('');
       setLiveError(err instanceof Error ? err.message : 'Gagal membacakan pesan.');
     }
   };
@@ -501,7 +568,10 @@ export function EloraScreen({
     if (isClearingHistory) return;
     setIsClearingHistory(true);
     try {
+      stopTtsLipSyncRef.current?.();
+      stopTtsLipSyncRef.current = null;
       ttsAudioRef.current?.pause();
+      liveVoiceFrameRef.current = IDLE_VOICE_FRAME;
       setSpeakingMessageId(null);
       if (isLiveActive || isLiveConnecting) {
         stopLiveSession();
@@ -534,6 +604,17 @@ export function EloraScreen({
   ];
 
   const isCalmActive = showCalmTools || isBreathingActive || Boolean(playingPreset);
+  const isEloraSpeaking = isLiveSpeaking || Boolean(speakingMessageId);
+  const isEloraThinking = isSending || isLiveConnecting;
+  const eloraLiveStateLabel = isEloraSpeaking
+    ? 'Sedang berbicara'
+    : isLiveConnecting
+    ? 'Menghubungkan suara'
+    : isSending
+    ? 'Menyiapkan jawaban'
+    : isLiveActive
+    ? 'Mendengarkan dengan tenang'
+    : 'Siap menemani';
 
   return (
     <div className="w-full min-h-screen md:min-h-[calc(100vh-1rem)] flex flex-col justify-between bg-light-surface dark:bg-dark-surface">
@@ -803,6 +884,126 @@ export function EloraScreen({
               </div>
             </section>
           )}
+
+          {/* Interactive Living Elora Companion Stage */}
+          <section
+            aria-label="Animasi Hidup Elora"
+            className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant p-4 sm:p-5 shadow-sm grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 items-center"
+          >
+            <div className="md:col-span-5 flex justify-center">
+              <div
+                className={`relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl p-[3px] transition-shadow duration-200 ${
+                  isEloraSpeaking
+                    ? 'lunea-elora-neon-green-frame'
+                    : isLiveActive
+                    ? 'lunea-elora-standby-aura bg-gradient-to-br from-[#22C55E]/75 via-[#10B981]/60 to-[#4ADE80]/75'
+                    : 'bg-light-outline-variant/60 dark:bg-dark-outline-variant'
+                }`}
+              >
+                {isEloraSpeaking && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-2xl overflow-hidden pointer-events-none"
+                  >
+                    <span className="lunea-elora-neon-green-rim absolute -inset-[45%] block" />
+                  </span>
+                )}
+                <div className="relative z-10 w-full h-full rounded-[13px] overflow-hidden">
+                  <EloraLivingAvatar
+                    variant="hero"
+                    interactive
+                    happyTrigger={eloraHappyTrigger}
+                    isSpeaking={isEloraSpeaking}
+                    isListening={isLiveActive && !isEloraSpeaking}
+                    isThinking={isEloraThinking && !isEloraSpeaking}
+                    micLevel={micLevel}
+                    spokenText={isLiveSpeaking ? liveOutputTranscript : speakingMessageId ? activeTtsText : ''}
+                    voiceFrameRef={liveVoiceFrameRef}
+                    onInteract={(whisper) => showEloraWhisper(whisper)}
+                    alt="Elora dengan animasi kedipan mata dan gerakan bibir mengikuti kata demi kata"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="md:col-span-7 flex flex-col items-center md:items-start text-center md:text-left gap-3 min-w-0">
+              <div className="flex flex-col gap-1 min-w-0 w-full">
+                <div className="flex items-center justify-center md:justify-start gap-2.5 flex-wrap">
+                  <h2 className="font-headline text-headline-sm sm:text-headline-md text-light-on-surface dark:text-dark-on-surface leading-tight">
+                    Elora
+                  </h2>
+                  <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    · {eloraLiveStateLabel}
+                  </span>
+                </div>
+                <p className="font-body text-body-sm sm:text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty max-w-md mx-auto md:mx-0">
+                  {eloraWhisper
+                    ? `“${eloraWhisper}”`
+                    : isEloraSpeaking
+                    ? 'Elora sedang berbicara denganmu. Mata dan gerakan mulutnya menyesuaikan suara secara langsung.'
+                    : isLiveActive
+                    ? 'Aku sedang mendengarkan suaramu secara langsung. Berceritalah dengan nyaman.'
+                    : 'Ketuk wajah Elora untuk menyapa dan melihat senyumnya, atau mulai panggilan suara agar Elora berbicara langsung.'}
+                </p>
+              </div>
+
+              {(isEloraSpeaking || isLiveActive) && (
+                <div className="inline-flex items-center gap-1 h-5" aria-hidden="true">
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <span
+                      key={idx}
+                      className={`w-1 rounded-full ${
+                        isEloraSpeaking ? 'bg-[#10B981] lunea-eq-bar' : 'bg-light-primary/70 dark:bg-dark-primary/70'
+                      } ${idx % 3 === 1 ? 'lunea-eq-bar-delay-1' : idx % 3 === 2 ? 'lunea-eq-bar-delay-2' : ''}`}
+                      style={{
+                        height: isEloraSpeaking
+                          ? '18px'
+                          : `${Math.max(5, Math.min(18, 5 + Math.round((micLevel / 100) * 14 * (idx % 2 === 0 ? 1 : 0.7))))}px`,
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEloraHappyTrigger((n) => n + 1);
+                    showEloraWhisper('Senang sekali melihatmu menyapa! Ada cerita apa hari ini?');
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/80 dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md inline-flex items-center gap-2 hover:bg-light-surface-container transition-colors whitespace-nowrap"
+                >
+                  <span className="material-symbols-outlined text-[18px] leading-none text-accent" aria-hidden="true">
+                    sentiment_very_satisfied
+                  </span>
+                  Sapa Elora
+                </button>
+                <button
+                  type="button"
+                  disabled={isLiveConnecting}
+                  onClick={() => {
+                    if (isLiveActive) {
+                      stopLiveSession();
+                    } else {
+                      setMode('live');
+                      void startLiveSession('live');
+                    }
+                  }}
+                  className={`min-h-[44px] px-4 rounded-xl font-label text-label-md inline-flex items-center gap-2 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                    isLiveActive
+                      ? 'bg-accent text-on-accent shadow-sm'
+                      : 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-sm hover:opacity-95'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[18px] leading-none" aria-hidden="true">
+                    {isLiveActive ? 'call_end' : 'record_voice_over'}
+                  </span>
+                  {isLiveConnecting ? 'Menghubungkan...' : isLiveActive ? 'Akhiri Suara' : 'Bicara Langsung'}
+                </button>
+              </div>
+            </div>
+          </section>
 
           {/* Emotional Check-in Mood Card */}
           <section

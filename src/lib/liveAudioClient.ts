@@ -2,6 +2,12 @@
  * Manual 16-bit PCM encoding (16kHz input) & gapless 24kHz PCM playback helper
  * for Gemini Live API WebSocket sessions.
  */
+import {
+  analyzeFrequencyBins,
+  createAdaptiveSpeechMeter,
+  IDLE_VOICE_FRAME,
+  type EloraVoiceFrame,
+} from './eloraLipSync';
 
 export function float32ToPcm16Base64(float32: Float32Array): string {
   const len = float32.length;
@@ -44,6 +50,7 @@ export function buildWsUrl(pathWithQuery: string): string {
 export interface Pcm24kPlayerCallbacks {
   onSpeakingChange?: (speaking: boolean) => void;
   onOutputLevel?: (level: number) => void;
+  onOutputSpectrum?: (frame: EloraVoiceFrame) => void;
 }
 
 export class Pcm24kPlayer {
@@ -58,6 +65,7 @@ export class Pcm24kPlayer {
   private isSpeaking = false;
   private idleTimer: number | null = null;
   private meterRaf: number | null = null;
+  private speechMeter = createAdaptiveSpeechMeter();
 
   constructor(callbacks?: Pcm24kPlayerCallbacks) {
     if (callbacks) {
@@ -79,8 +87,8 @@ export class Pcm24kPlayer {
       this.gainNode.gain.value = this.volume;
 
       this.analyser = this.ctx.createAnalyser();
-      this.analyser.fftSize = 64;
-      this.analyser.smoothingTimeConstant = 0.72;
+      this.analyser.fftSize = 256;
+      this.analyser.smoothingTimeConstant = 0.34;
       this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
       this.gainNode.connect(this.analyser);
@@ -100,17 +108,19 @@ export class Pcm24kPlayer {
   private startMeter() {
     if (this.meterRaf !== null) return;
     const tick = () => {
-      if (!this.isSpeaking || !this.analyser || !this.freqData) {
+      if (!this.isSpeaking || !this.analyser || !this.freqData || !this.ctx) {
         this.meterRaf = null;
         return;
       }
       this.analyser.getByteFrequencyData(this.freqData);
-      let sum = 0;
-      for (let i = 0; i < this.freqData.length; i++) {
-        sum += this.freqData[i];
-      }
-      const avg = sum / (this.freqData.length * 255);
-      this.callbacks.onOutputLevel?.(Math.min(1, avg * 2.4));
+      const frame = analyzeFrequencyBins(
+        this.freqData,
+        this.ctx.sampleRate,
+        this.analyser.fftSize,
+        this.speechMeter
+      );
+      this.callbacks.onOutputSpectrum?.(frame);
+      this.callbacks.onOutputLevel?.(frame.level);
       this.meterRaf = window.requestAnimationFrame(tick);
     };
     this.meterRaf = window.requestAnimationFrame(tick);
@@ -121,6 +131,8 @@ export class Pcm24kPlayer {
       window.cancelAnimationFrame(this.meterRaf);
       this.meterRaf = null;
     }
+    this.speechMeter = createAdaptiveSpeechMeter();
+    this.callbacks.onOutputSpectrum?.(IDLE_VOICE_FRAME);
     this.callbacks.onOutputLevel?.(0);
   }
 

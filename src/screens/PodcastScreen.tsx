@@ -21,6 +21,8 @@ import type {
   PodcastJoinRequest,
   PodcastMessage,
   PodcastRoomConfig,
+  RoomPresenceMember,
+  RoomPresenceSnapshot,
   ScreenId,
   UserProfile,
 } from '../types/lunea';
@@ -173,6 +175,17 @@ export function PodcastScreen({
   const [localSpeaking, setLocalSpeaking] = useState(false);
   const localSpeakingHoldRef = useRef<number | null>(null);
   const [remoteSpeakingMap, setRemoteSpeakingMap] = useState<Record<string, boolean>>({});
+  const [roomPresence, setRoomPresence] = useState<RoomPresenceSnapshot>({
+    totalActive: 0,
+    members: [],
+  });
+  const [showPresenceMonitor, setShowPresenceMonitor] = useState(true);
+  const [flyingHearts, setFlyingHearts] = useState<
+    Array<{ id: string; variant: 0 | 1 | 2; offsetPx: number }>
+  >([]);
+  const [loveReactionCount, setLoveReactionCount] = useState(0);
+  const seenLoveIdsRef = useRef<Set<string>>(new Set());
+  const lastLoveChatSentAtRef = useRef<number>(0);
   const [simulatedSpeakerIdx, setSimulatedSpeakerIdx] = useState(0);
 
   useEffect(() => {
@@ -181,7 +194,7 @@ export function PodcastScreen({
         window.clearTimeout(localSpeakingHoldRef.current);
         localSpeakingHoldRef.current = null;
       }
-      setLocalSpeaking(true);
+      setLocalSpeaking((prev) => (prev ? prev : true));
     } else if (localSpeaking) {
       localSpeakingHoldRef.current = window.setTimeout(() => {
         setLocalSpeaking(false);
@@ -363,16 +376,45 @@ export function PodcastScreen({
     return '';
   };
 
-  // Real-time multi-user speaking status WebSocket for the active room
+  const myPresenceName = user.podcastAlias?.trim() || user.displayName;
+  const myPresenceRole: 'host' | 'guest' | 'viewer' = isRoomOwner
+    ? 'host'
+    : myJoinRequest?.status === 'Disetujui'
+    ? 'guest'
+    : 'viewer';
+
+  const spawnFlyingHearts = useCallback((burstCount = 2) => {
+    const batch: Array<{ id: string; variant: 0 | 1 | 2; offsetPx: number }> = [];
+    for (let i = 0; i < burstCount; i += 1) {
+      batch.push({
+        id: `fh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
+        variant: ((Math.floor(Math.random() * 3) + i) % 3) as 0 | 1 | 2,
+        offsetPx: Math.round((Math.random() - 0.5) * 26),
+      });
+    }
+    setFlyingHearts((prev) => [...prev.slice(-24), ...batch]);
+    const batchIds = new Set(batch.map((item) => item.id));
+    window.setTimeout(() => {
+      setFlyingHearts((prev) => prev.filter((item) => !batchIds.has(item.id)));
+    }, 1800);
+  }, []);
+
+  // Real-time multi-user speaking status, viewer/listener presence & love reactions WebSocket
   useEffect(() => {
     const roomId = nowPlaying?.id;
     if (!roomId || typeof window === 'undefined') return;
 
     setRemoteSpeakingMap({});
+    setRoomPresence({ totalActive: 0, members: [] });
+    setLoveReactionCount(0);
+    seenLoveIdsRef.current.clear();
+
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/podcast-room?podcastId=${encodeURIComponent(
       roomId
-    )}&userId=${encodeURIComponent(user.uid)}`;
+    )}&userId=${encodeURIComponent(user.uid)}&displayName=${encodeURIComponent(
+      myPresenceName
+    )}&avatarId=${encodeURIComponent(user.avatarId)}&role=${encodeURIComponent(myPresenceRole)}`;
     let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(wsUrl);
@@ -386,6 +428,15 @@ export function PodcastScreen({
             level: audio.micLevel,
           })
         );
+        ws?.send(
+          JSON.stringify({
+            type: 'presence:identify',
+            userId: user.uid,
+            displayName: myPresenceName,
+            avatarId: user.avatarId,
+            role: myPresenceRole,
+          })
+        );
       };
       ws.onmessage = (event) => {
         try {
@@ -393,9 +444,44 @@ export function PodcastScreen({
             type?: string;
             podcastId?: string;
             speakers?: Record<string, boolean>;
+            totalActive?: number;
+            members?: RoomPresenceMember[];
+            reactionId?: string;
+            userId?: string;
           };
           if (msg.type === 'speaking:sync' && msg.podcastId === roomId && msg.speakers) {
-            setRemoteSpeakingMap(msg.speakers);
+            const incoming = msg.speakers;
+            setRemoteSpeakingMap((prev) => {
+              const prevKeys = Object.keys(prev);
+              const nextKeys = Object.keys(incoming);
+              if (
+                prevKeys.length === nextKeys.length &&
+                nextKeys.every((k) => Boolean(prev[k]) === Boolean(incoming[k]))
+              ) {
+                return prev;
+              }
+              return incoming;
+            });
+          } else if (
+            msg.type === 'presence:sync' &&
+            msg.podcastId === roomId &&
+            Array.isArray(msg.members)
+          ) {
+            setRoomPresence({
+              totalActive:
+                typeof msg.totalActive === 'number' ? msg.totalActive : msg.members.length,
+              members: msg.members,
+            });
+          } else if (msg.type === 'reaction:love' && msg.podcastId === roomId) {
+            const rId = msg.reactionId || `ws-love-${Date.now()}`;
+            if (!seenLoveIdsRef.current.has(rId)) {
+              seenLoveIdsRef.current.add(rId);
+              if (seenLoveIdsRef.current.size > 120) {
+                seenLoveIdsRef.current.clear();
+              }
+              setLoveReactionCount((prev) => prev + 1);
+              spawnFlyingHearts(2);
+            }
           }
         } catch {
           // Ignore malformed WS payloads
@@ -419,7 +505,32 @@ export function PodcastScreen({
 
   useEffect(() => {
     const ws = roomWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !nowPlaying?.id) return;
+    ws.send(
+      JSON.stringify({
+        type: 'presence:identify',
+        userId: user.uid,
+        displayName: myPresenceName,
+        avatarId: user.avatarId,
+        role: myPresenceRole,
+      })
+    );
+  }, [nowPlaying?.id, user.uid, myPresenceName, user.avatarId, myPresenceRole]);
+
+  const lastWsSpeakingSentRef = useRef<{ speaking: boolean; time: number }>({
+    speaking: false,
+    time: 0,
+  });
+
+  useEffect(() => {
+    const ws = roomWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    const stateChanged = lastWsSpeakingSentRef.current.speaking !== localSpeaking;
+    if (!stateChanged && (!localSpeaking || now - lastWsSpeakingSentRef.current.time < 250)) {
+      return;
+    }
+    lastWsSpeakingSentRef.current = { speaking: localSpeaking, time: now };
     ws.send(
       JSON.stringify({
         type: 'speaking:update',
@@ -705,11 +816,55 @@ export function PodcastScreen({
 
   const handleSendChat = async (isHeart: boolean) => {
     if (!nowPlaying) return;
-    const text = isHeart ? 'Mengirim dukungan hangat untuk siaran ini' : chatInput.trim();
+    if (isHeart) {
+      const reactionId = `love-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      seenLoveIdsRef.current.add(reactionId);
+      setLoveReactionCount((prev) => prev + 1);
+      spawnFlyingHearts(3);
+
+      const ws = roomWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'reaction:love',
+            podcastId: nowPlaying.id,
+            reactionId,
+            userId: user.uid,
+            senderName: myPresenceName,
+          })
+        );
+      }
+
+      const now = Date.now();
+      if (now - lastLoveChatSentAtRef.current > 15000) {
+        lastLoveChatSentAtRef.current = now;
+        await onSendLiveMessage(nowPlaying.id, 'Mengirim dukungan hangat untuk siaran ini', true);
+      }
+      return;
+    }
+
+    const text = chatInput.trim();
     if (!text) return;
     setChatInput('');
-    await onSendLiveMessage(nowPlaying.id, text, isHeart);
+    await onSendLiveMessage(nowPlaying.id, text, false);
   };
+
+  const livePresenceMembers: RoomPresenceMember[] = useMemo(() => {
+    if (roomPresence.members.length > 0) return roomPresence.members;
+    return [
+      {
+        userId: user.uid,
+        displayName: myPresenceName,
+        avatarId: user.avatarId,
+        role: myPresenceRole,
+        joinedAtMs: Date.now(),
+      },
+    ];
+  }, [roomPresence.members, user.uid, myPresenceName, user.avatarId, myPresenceRole]);
+
+  const liveViewerCount = Math.max(roomPresence.totalActive, livePresenceMembers.length);
+  const activeGuestPresenceCount = livePresenceMembers.filter((m) => m.role === 'guest').length;
+  const activeListenerOnlyCount = livePresenceMembers.filter((m) => m.role === 'viewer').length;
 
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const ss = String(elapsedSec % 60).padStart(2, '0');
@@ -717,19 +872,19 @@ export function PodcastScreen({
   return (
     <div className="w-full flex flex-col">
       {/* Top Header */}
-      <header className="flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
-        <div className="flex items-center gap-gutter-sm">
+      <header className="flex items-center justify-between gap-2 px-4 sm:px-gutter-lg md:px-gutter-xl py-gutter-md">
+        <div className="flex items-center gap-gutter-sm min-w-0">
           <button
             type="button"
             onClick={() => onNavigate('beranda')}
             aria-label="Kembali ke Beranda"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low"
+            className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container-low shrink-0"
           >
             <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
               arrow_back
             </span>
           </button>
-          <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+          <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface truncate">
             Podcast Lunea
           </h1>
         </div>
@@ -796,10 +951,10 @@ export function PodcastScreen({
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
+      <main className="flex-1 flex flex-col gap-gutter-lg px-4 sm:px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
           {/* Left Column: Featured Live Player + Obrolan Langsung */}
-          <div className="lg:col-span-7 flex flex-col gap-gutter-lg">
+          <div className="lg:col-span-7 flex flex-col gap-gutter-lg min-w-0">
             {/* Featured Live Card with Dynamic Split-Screen Stage */}
             {nowPlaying && (
               <section
@@ -807,17 +962,17 @@ export function PodcastScreen({
                 aria-label="Sedang Diputar"
                 className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden flex flex-col"
               >
-                <div className="relative min-h-[280px] sm:min-h-[340px] bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden flex flex-col">
+                <div className="relative min-h-[260px] sm:min-h-[340px] bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden flex flex-col">
                   <ResilientImage
                     src={getPodcastImage(nowPlaying.imageKey)}
                     alt="Studio podcast hangat dengan mikrofon dan headphone"
                     fallbackIcon="podcasts"
                     className="absolute inset-0 w-full h-full object-cover opacity-35"
                   />
-                  <div className="relative z-10 flex items-center justify-between gap-gutter-xs p-3">
-                    <div className="flex flex-wrap items-center gap-gutter-xs">
+                  <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 p-2.5 sm:p-3">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-gutter-xs min-w-0">
                       <span
-                        className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-primary text-light-on-primary shadow-sm ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-light-primary text-light-on-primary shadow-sm whitespace-nowrap ${
                           nowPlaying.isLive ? 'lunea-live-badge-glow' : ''
                         }`}
                       >
@@ -831,23 +986,27 @@ export function PodcastScreen({
                         ) : (
                           <span className="w-2 h-2 rounded-full bg-accent-container" />
                         )}
-                        <span className="font-label text-label-md">
+                        <span className="font-label text-label-sm sm:text-label-md">
                           {nowPlaying.isLive ? 'Sedang Mengudara' : 'Siaran Terjadwal'}
                         </span>
                       </span>
-                      <span className="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-lowest/90 text-light-on-surface shadow-sm font-label text-label-md tabular-nums">
-                        <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-lowest/90 text-light-on-surface shadow-sm font-label text-label-sm sm:text-label-md tabular-nums whitespace-nowrap">
+                        <span className="material-symbols-outlined text-title-sm text-light-primary" aria-hidden="true">
                           splitscreen
                         </span>
                         {totalActiveScreens}/{MAX_STAGE_SCREENS} Layar · {visibleStageGuests.length}/{maxGuestsAllowed} Tamu
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest/90 text-light-on-surface shadow-sm shrink-0">
-                      <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
-                        headphones
+                    <span
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-light-surface-container-lowest/95 text-light-on-surface shadow-sm shrink-0 whitespace-nowrap"
+                      title="Penonton & pendengar aktif real-time"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                      <span className="material-symbols-outlined text-title-sm text-light-primary" aria-hidden="true">
+                        visibility
                       </span>
-                      <span className="font-label text-label-md tabular-nums">
-                        {nowPlaying.listenersCount + visibleStageGuests.length}
+                      <span className="font-label text-label-sm sm:text-label-md tabular-nums">
+                        {liveViewerCount} aktif
                       </span>
                     </span>
                   </div>
@@ -896,7 +1055,7 @@ export function PodcastScreen({
                             type="button"
                             onClick={() => void audio.toggleMic()}
                             aria-label={audio.micStatus === 'active' ? 'Matikan mikrofon host' : 'Aktifkan mikrofon host'}
-                            className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-0.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors ${
+                            className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-full font-label text-label-sm sm:text-label-md whitespace-nowrap shrink-0 transition-colors ${
                               isHostSpeaking
                                 ? 'bg-emerald-600 text-white shadow-sm'
                                 : audio.micStatus === 'active'
@@ -950,7 +1109,7 @@ export function PodcastScreen({
                         <div
                           key={guest.id}
                           data-speaking={guestSpeaking ? 'true' : 'false'}
-                          className={`${getTileSpanClass(idx + 1)} relative overflow-hidden rounded-lg backdrop-blur-xs p-3 flex flex-col items-center justify-center gap-1.5 text-center min-h-[120px] transition-all duration-200 ${
+                          className={`${getTileSpanClass(idx + 1)} relative overflow-hidden rounded-lg backdrop-blur-xs p-2.5 sm:p-3 flex flex-col items-center justify-center gap-1.5 text-center min-h-[120px] transition-all duration-200 ${
                             guestSpeaking
                               ? 'lunea-speaker-frame-glow border-2 border-emerald-400 dark:border-emerald-300 bg-emerald-50/95 dark:bg-emerald-950/70'
                               : 'border-2 border-light-outline-variant/80 dark:border-dark-outline-variant bg-light-surface-container-lowest/85 dark:bg-dark-surface-container/85'
@@ -967,9 +1126,9 @@ export function PodcastScreen({
                               type="button"
                               aria-label={`Turunkan ${guest.requesterName} dari layar`}
                               onClick={() => void onRespondJoinRequest(nowPlaying.id, guest.id, 'Selesai')}
-                              className="absolute top-2 right-2 z-20 w-7 h-7 rounded-full bg-light-error-container text-light-on-error-container flex items-center justify-center"
+                              className="absolute top-1.5 right-1.5 z-20 w-9 h-9 rounded-full bg-light-error-container text-light-on-error-container flex items-center justify-center shadow-xs"
                             >
-                              <span className="material-symbols-outlined text-label-md" aria-hidden="true">
+                              <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                                 close
                               </span>
                             </button>
@@ -1001,7 +1160,7 @@ export function PodcastScreen({
                                 type="button"
                                 onClick={() => void audio.toggleMic()}
                                 aria-label={audio.micStatus === 'active' ? 'Matikan mikrofon kamu' : 'Aktifkan mikrofon kamu'}
-                                className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-0.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors ${
+                                className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-full font-label text-label-sm sm:text-label-md whitespace-nowrap shrink-0 transition-colors ${
                                   guestSpeaking
                                     ? 'bg-emerald-600 text-white shadow-sm'
                                     : audio.micStatus === 'active'
@@ -1051,7 +1210,7 @@ export function PodcastScreen({
                   </div>
                 </div>
 
-                <div className="p-gutter-lg flex flex-col gap-gutter-md">
+                <div className="p-4 sm:p-gutter-lg flex flex-col gap-gutter-md">
                   <div className="flex items-start justify-between gap-gutter-md">
                     <div className="min-w-0">
                       <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface text-pretty">
@@ -1082,19 +1241,89 @@ export function PodcastScreen({
                     </button>
                   </div>
 
+                  {/* Real-Time Monitor Viewer & Guest Listener Aktif */}
+                  <div
+                    aria-label="Monitor Viewer dan Guest Listener Aktif"
+                    className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-3 sm:p-gutter-sm flex flex-col gap-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <p className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                            Monitor Viewer &amp; Guest Aktif ({liveViewerCount})
+                          </p>
+                          <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                            {activeGuestPresenceCount} tamu panggung · {activeListenerOnlyCount} guest listener
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowPresenceMonitor((prev) => !prev)}
+                        className="min-h-[36px] px-3 py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap shrink-0"
+                      >
+                        {showPresenceMonitor ? 'Sembunyikan' : 'Lihat Daftar'}
+                      </button>
+                    </div>
+
+                    {showPresenceMonitor && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                        {livePresenceMembers.map((member) => {
+                          const isSelf = member.userId === user.uid;
+                          const roleLabel =
+                            member.role === 'host'
+                              ? 'Host'
+                              : member.role === 'guest'
+                              ? 'Tamu'
+                              : 'Pendengar';
+                          return (
+                            <div
+                              key={`${member.userId}-${member.role}`}
+                              className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 px-2.5 py-2 flex items-center justify-between gap-2 min-w-0"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <AvatarBadge
+                                  avatarId={member.avatarId}
+                                  alt={member.displayName}
+                                  sizeClass="w-7 h-7"
+                                />
+                                <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                                  {member.displayName}
+                                  {isSelf ? ' (Kamu)' : ''}
+                                </span>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-label text-label-sm whitespace-nowrap shrink-0 ${
+                                  member.role === 'host'
+                                    ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                                    : member.role === 'guest'
+                                    ? 'bg-success-container text-on-success-container'
+                                    : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                                }`}
+                              >
+                                {roleLabel}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Host Live Actions: Start Broadcast or Accept/Decline Incoming Guest Requests */}
                   {isRoomOwner && (!nowPlaying.isLive || pendingJoinRequests.length > 0) && (
-                    <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
+                    <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-3 sm:p-gutter-md flex flex-col gap-gutter-sm">
                       {!nowPlaying.isLive && (
-                        <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm">
                           <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                             Room siap mengudara. Uji suara &amp; konfigurasi room tersedia di menu Pengaturan.
                           </p>
-                          <div className="flex items-center gap-gutter-xs shrink-0">
+                          <div className="flex items-center gap-gutter-xs w-full sm:w-auto shrink-0">
                             <button
                               type="button"
                               onClick={handleOpenSettingsMenu}
-                              className="min-h-[40px] px-gutter-md py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md whitespace-nowrap"
+                              className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md whitespace-nowrap"
                             >
                               Pengaturan
                             </button>
@@ -1107,7 +1336,7 @@ export function PodcastScreen({
                                 void audio.enableMic();
                                 void onTogglePodcastLive(nowPlaying.id, true);
                               }}
-                              className="min-h-[40px] px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap"
+                              className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap"
                             >
                               Mulai Live
                             </button>
@@ -1117,14 +1346,14 @@ export function PodcastScreen({
 
                       {nowPlaying.isLive && pendingJoinRequests.length > 0 && (
                         <div className="flex flex-col gap-gutter-xs">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="font-title text-label-lg text-light-on-surface dark:text-dark-on-surface">
                               Permintaan Tamu Masuk ({pendingJoinRequests.length})
                             </span>
                             <button
                               type="button"
                               onClick={handleOpenSettingsMenu}
-                              className="font-label text-label-md text-light-primary dark:text-dark-primary underline"
+                              className="min-h-[36px] font-label text-label-md text-light-primary dark:text-dark-primary underline whitespace-nowrap"
                             >
                               Atur Tamu
                             </button>
@@ -1132,7 +1361,7 @@ export function PodcastScreen({
                           {pendingJoinRequests.map((req) => (
                             <div
                               key={req.id}
-                              className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-primary/40 p-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm"
+                              className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-primary/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm"
                             >
                               <div className="flex items-center gap-gutter-xs min-w-0">
                                 <AvatarBadge avatarId={req.avatarId} alt={req.requesterName} sizeClass="w-8 h-8" />
@@ -1147,11 +1376,11 @@ export function PodcastScreen({
                                   )}
                                 </div>
                               </div>
-                              <div className="flex items-center gap-gutter-xs shrink-0">
+                              <div className="flex items-center gap-gutter-xs w-full sm:w-auto shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => void handleAcceptGuestWithCapacity(nowPlaying, req.id)}
-                                  className="min-h-[36px] inline-flex items-center gap-1 px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md shadow-xs"
+                                  className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md shadow-xs whitespace-nowrap"
                                 >
                                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                                     how_to_reg
@@ -1161,7 +1390,7 @@ export function PodcastScreen({
                                 <button
                                   type="button"
                                   onClick={() => void onRespondJoinRequest(nowPlaying.id, req.id, 'Ditolak')}
-                                  className="min-h-[36px] px-gutter-md py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                                  className="min-h-[44px] px-gutter-md py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md whitespace-nowrap"
                                 >
                                   Tolak
                                 </button>
@@ -1191,24 +1420,36 @@ export function PodcastScreen({
               </section>
             )}
 
-            {/* Live Chat Room */}
+            {/* Live Chat Room with Flying Love Hearts */}
             <section
               aria-label="Obrolan Langsung"
-              className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+              className="relative overflow-hidden rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-4 sm:p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
             >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-gutter-xs">
-                  <span className="w-2 h-2 rounded-full bg-success" />
-                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-gutter-xs min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
                     Obrolan Langsung
                   </h2>
                 </div>
-                <span className="px-gutter-sm py-gutter-xs rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
-                  <span className="font-label text-label-md tabular-nums">32 aktif</span>
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {loveReactionCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/12 dark:bg-rose-400/15 text-rose-600 dark:text-rose-300 font-label text-label-sm tabular-nums whitespace-nowrap">
+                      <span className="material-symbols-outlined material-symbols-filled text-[15px]" aria-hidden="true">
+                        favorite
+                      </span>
+                      {loveReactionCount}
+                    </span>
+                  )}
+                  <span className="px-gutter-sm py-1 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container whitespace-nowrap">
+                    <span className="font-label text-label-md tabular-nums">
+                      {liveViewerCount} aktif
+                    </span>
+                  </span>
+                </div>
               </div>
 
-              <div className="flex flex-col gap-gutter-sm max-h-60 overflow-y-auto">
+              <div className="flex flex-col gap-gutter-sm max-h-60 overflow-y-auto pr-0.5">
                 {roomMessages.length === 0 ? (
                   <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-sm">
                     Belum ada pesan di siaran ini. Jadilah yang pertama menyapa!
@@ -1217,11 +1458,11 @@ export function PodcastScreen({
                   roomMessages.map((m) => (
                     <div key={m.id} className="flex items-start gap-gutter-sm">
                       <AvatarBadge avatarId={m.avatarId} alt={m.authorName} sizeClass="w-7 h-7 mt-0.5" />
-                      <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high px-gutter-md py-gutter-sm flex-1">
+                      <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high px-gutter-md py-gutter-sm flex-1 min-w-0">
                         <span className="font-label text-label-md text-light-primary dark:text-dark-primary">
                           {m.authorName}
                         </span>
-                        <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                        <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface break-words">
                           {m.text}
                         </p>
                       </div>
@@ -1230,7 +1471,7 @@ export function PodcastScreen({
                 )}
               </div>
 
-              <div className="flex items-center gap-gutter-sm pt-gutter-xs">
+              <div className="flex items-center gap-2 sm:gap-gutter-sm pt-gutter-xs">
                 <input
                   type="text"
                   value={chatInput}
@@ -1239,23 +1480,40 @@ export function PodcastScreen({
                     if (e.key === 'Enter') void handleSendChat(false);
                   }}
                   placeholder="Tulis komentar di siaran..."
-                  className="flex-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
+                  className="min-w-0 flex-1 min-h-[44px] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-2 text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none"
                 />
-                <button
-                  type="button"
-                  aria-label="Kirim reaksi hati"
-                  onClick={() => void handleSendChat(true)}
-                  className="w-10 h-10 rounded-full bg-accent-container text-on-accent-container flex items-center justify-center shrink-0 hover:bg-light-secondary-container transition-colors"
-                >
-                  <span className="material-symbols-outlined material-symbols-filled text-title-md" aria-hidden="true">
-                    favorite
-                  </span>
-                </button>
+                <div className="relative shrink-0">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-1/2 left-1/2 -translate-x-1/2 w-24 h-[340px] z-20 overflow-visible"
+                  >
+                    {flyingHearts.map((heart) => (
+                      <span
+                        key={heart.id}
+                        style={{ marginLeft: `${heart.offsetPx}px` }}
+                        className={`lunea-love-heart-${heart.variant} material-symbols-outlined material-symbols-filled absolute bottom-0 left-1/2 -translate-x-1/2 text-[26px] text-rose-500 dark:text-rose-400 drop-shadow-[0_2px_6px_rgba(244,63,94,0.45)] select-none`}
+                      >
+                        favorite
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Kirim reaksi hati"
+                    title="Kirim Love"
+                    onClick={() => void handleSendChat(true)}
+                    className="relative z-10 w-11 h-11 rounded-full bg-rose-500/15 dark:bg-rose-400/20 text-rose-600 dark:text-rose-300 border border-rose-500/25 flex items-center justify-center shrink-0 hover:bg-rose-500/25 active:scale-90 transition-all"
+                  >
+                    <span className="material-symbols-outlined material-symbols-filled text-title-md" aria-hidden="true">
+                      favorite
+                    </span>
+                  </button>
+                </div>
                 <button
                   type="button"
                   aria-label="Kirim pesan obrolan langsung"
                   onClick={() => void handleSendChat(false)}
-                  className="w-10 h-10 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center shrink-0 hover:bg-light-primary-container transition-colors"
+                  className="w-11 h-11 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center shrink-0 hover:bg-light-primary-container active:scale-95 transition-all"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     send
@@ -1565,7 +1823,7 @@ export function PodcastScreen({
                 {jadwalList.map((pod) => (
                   <article
                     key={pod.id}
-                    className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex items-center justify-between gap-gutter-md"
+                    className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-3.5 sm:p-gutter-md shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm"
                   >
                     <div className="flex flex-col gap-gutter-xs min-w-0">
                       <span className="inline-block self-start px-gutter-sm py-gutter-xs rounded-full bg-accent-container text-on-accent-container">
@@ -1581,7 +1839,7 @@ export function PodcastScreen({
                     <button
                       type="button"
                       onClick={() => onToggleRemind(pod.id)}
-                      className={`px-gutter-md py-gutter-sm rounded-full transition-colors shrink-0 min-h-[40px] ${
+                      className={`w-full sm:w-auto px-gutter-md py-gutter-sm rounded-full transition-colors shrink-0 min-h-[44px] whitespace-nowrap ${
                         pod.isReminded
                           ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
                           : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
@@ -1615,7 +1873,7 @@ export function PodcastScreen({
                     return (
                     <article
                       key={pod.id}
-                      className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md shadow-sm flex flex-col gap-gutter-sm"
+                      className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-3.5 sm:p-gutter-md shadow-sm flex flex-col gap-gutter-sm"
                     >
                       <div className="flex items-start justify-between gap-gutter-sm">
                         <div className="min-w-0">
@@ -1627,7 +1885,7 @@ export function PodcastScreen({
                           </p>
                         </div>
                         <span
-                          className={`inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded-full shrink-0 font-label text-label-md ${
+                          className={`inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded-full shrink-0 font-label text-label-md whitespace-nowrap ${
                             pod.isLive
                               ? 'bg-emerald-500/15 dark:bg-emerald-400/20 text-emerald-700 dark:text-emerald-300 lunea-live-badge-glow'
                               : 'bg-success-container text-on-success-container'
@@ -1647,14 +1905,14 @@ export function PodcastScreen({
 
                       {/* Inline Guest Join Invitations on Owner's Created Room Card */}
                       {podPendingRequests.length > 0 && (
-                        <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                        <div className="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-3 flex flex-col gap-gutter-xs">
                           <p className="font-label text-label-md text-light-primary dark:text-dark-primary">
                             {podPendingRequests.length} undangan tamu menunggu keputusanmu:
                           </p>
                           {podPendingRequests.map((req) => (
                             <div
                               key={req.id}
-                              className="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60"
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60"
                             >
                               <div className="flex items-center gap-gutter-xs min-w-0">
                                 <AvatarBadge avatarId={req.avatarId} alt={req.requesterName} sizeClass="w-7 h-7" />
@@ -1669,18 +1927,18 @@ export function PodcastScreen({
                                   )}
                                 </div>
                               </div>
-                              <div className="flex items-center gap-gutter-xs shrink-0">
+                              <div className="flex items-center gap-gutter-xs w-full sm:w-auto shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => void handleAcceptGuestWithCapacity(pod, req.id)}
-                                  className="min-h-[32px] px-gutter-sm py-0.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary font-label text-label-md"
+                                  className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[36px] px-gutter-sm py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary font-label text-label-md whitespace-nowrap"
                                 >
                                   Terima Tamu
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void onRespondJoinRequest(pod.id, req.id, 'Ditolak')}
-                                  className="min-h-[32px] px-gutter-sm py-0.5 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                                  className="min-h-[44px] sm:min-h-[36px] px-gutter-sm py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md whitespace-nowrap"
                                 >
                                   Tolak
                                 </button>
@@ -1695,14 +1953,14 @@ export function PodcastScreen({
                           {podApprovedGuests.map((guest) => (
                             <span
                               key={guest.id}
-                              className="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-md"
+                              className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-success-container text-on-success-container font-label text-label-md"
                             >
                               {guest.requesterName} (Tamu Aktif)
                               <button
                                 type="button"
                                 aria-label={`Turunkan ${guest.requesterName}`}
                                 onClick={() => void onRespondJoinRequest(pod.id, guest.id, 'Selesai')}
-                                className="ml-0.5 underline text-label-md"
+                                className="ml-1 underline text-label-md min-h-[28px] px-1"
                               >
                                 Turunkan
                               </button>
@@ -1711,7 +1969,7 @@ export function PodcastScreen({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-end gap-gutter-xs pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
                         <button
                           type="button"
                           onClick={() => {
@@ -1721,7 +1979,7 @@ export function PodcastScreen({
                             void audio.setPlaybackActive(true);
                             stageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                           }}
-                          className="px-gutter-md py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high font-label text-label-md min-h-[34px]"
+                          className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high font-label text-label-md whitespace-nowrap"
                         >
                           Buka Player
                         </button>
@@ -1741,7 +1999,7 @@ export function PodcastScreen({
                             }
                             void onTogglePodcastLive(pod.id, nextLive);
                           }}
-                          className="px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary font-label text-label-md min-h-[34px]"
+                          className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md py-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary font-label text-label-md whitespace-nowrap"
                         >
                           {pod.isLive ? 'Akhiri Live' : 'Mulai Live'}
                         </button>
@@ -1749,7 +2007,7 @@ export function PodcastScreen({
                           type="button"
                           aria-label={`Hapus siaran ${pod.title}`}
                           onClick={() => void onDeletePodcast(pod.id)}
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
+                          className="w-11 h-11 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40 shrink-0"
                         >
                           <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                             delete
@@ -1820,9 +2078,9 @@ export function PodcastScreen({
                   )}
 
                   {activeMusicTrack && (
-                    <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-sm flex flex-col gap-gutter-sm">
-                      <div className="flex items-center justify-between gap-gutter-sm">
-                        <div className="flex items-center gap-gutter-sm min-w-0">
+                    <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-3 flex flex-col gap-gutter-sm">
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-gutter-sm min-w-0 flex-1">
                           <ResilientImage
                             src={
                               getYouTubeThumbnailUrl(activeMusicTrack.youtubeVideoId, activeMusicTrack.youtubeUrl) ||
@@ -1844,12 +2102,12 @@ export function PodcastScreen({
                         </div>
 
                         {/* Transport Controls: Prev / Play-Pause / Next */}
-                        <div className="flex items-center gap-gutter-xs shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                           <button
                             type="button"
                             aria-label="Lagu sebelumnya"
                             onClick={() => handleStepMusicTrack(-1)}
-                            className="w-9 h-9 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center"
+                            className="w-11 h-11 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center"
                           >
                             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                               skip_previous
@@ -1859,7 +2117,7 @@ export function PodcastScreen({
                             type="button"
                             aria-label={isMusicPlaying ? 'Jeda musik siaran' : 'Putar musik siaran'}
                             onClick={() => setIsMusicPlaying((prev) => !prev)}
-                            className="w-10 h-10 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary flex items-center justify-center shadow-xs"
+                            className="w-11 h-11 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary flex items-center justify-center shadow-xs"
                           >
                             <span className="material-symbols-outlined material-symbols-filled text-title-lg" aria-hidden="true">
                               {isMusicPlaying ? 'pause' : 'play_arrow'}
@@ -1869,7 +2127,7 @@ export function PodcastScreen({
                             type="button"
                             aria-label="Lagu berikutnya"
                             onClick={() => handleStepMusicTrack(1)}
-                            className="w-9 h-9 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center"
+                            className="w-11 h-11 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center"
                           >
                             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                               skip_next
@@ -2195,12 +2453,12 @@ export function PodcastScreen({
                                 if (e.key === 'Enter') void handleAddLiveInvite(managedOwnedRoom);
                               }}
                               placeholder="Undang tamu (@nama atau alias)..."
-                              className="flex-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-1.5 text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                              className="min-w-0 flex-1 min-h-[44px] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-1.5 text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
                             />
                             <button
                               type="button"
                               onClick={() => void handleAddLiveInvite(managedOwnedRoom)}
-                              className="min-h-[40px] px-gutter-md py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md shrink-0 whitespace-nowrap"
+                              className="min-h-[44px] px-gutter-md py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md shrink-0 whitespace-nowrap"
                             >
                               Undang
                             </button>
@@ -2350,7 +2608,7 @@ export function PodcastScreen({
                 type="button"
                 aria-label="Tutup"
                 onClick={() => setShowCreateModal(false)}
-                className="w-8 h-8 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center shrink-0"
+                className="w-11 h-11 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high flex items-center justify-center shrink-0"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
               </button>
@@ -2478,12 +2736,12 @@ export function PodcastScreen({
                     }
                   }}
                   placeholder="Ketik nama atau @username tamu..."
-                  className="flex-1 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                  className="min-w-0 flex-1 min-h-[44px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
                 />
                 <button
                   type="button"
                   onClick={handleAddInviteChip}
-                  className="min-h-[36px] px-gutter-md rounded-md bg-light-secondary-container text-light-on-secondary-container font-label text-label-md"
+                  className="min-h-[44px] px-gutter-md rounded-md bg-light-secondary-container text-light-on-secondary-container font-label text-label-md shrink-0 whitespace-nowrap"
                 >
                   Undang
                 </button>

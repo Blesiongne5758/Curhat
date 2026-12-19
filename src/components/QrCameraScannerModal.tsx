@@ -26,6 +26,10 @@ export function QrCameraScannerModal({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastDetectedRef = useRef<{ value: string; time: number }>({ value: '', time: 0 });
+  const productsRef = useRef(products);
+  productsRef.current = products;
+  const onDetectedProductRef = useRef(onDetectedProduct);
+  onDetectedProductRef.current = onDetectedProduct;
 
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -38,19 +42,22 @@ export function QrCameraScannerModal({
     if (raw === lastDetectedRef.current.value && now - lastDetectedRef.current.time < 1800) {
       return;
     }
-    const productId = extractProductIdFromQrPayload(raw, products);
+    const activeProducts = productsRef.current;
+    const productId = extractProductIdFromQrPayload(raw, activeProducts);
     if (!productId) {
       setScanStatus(`QR terbaca (${raw.slice(0, 36)}), tetapi ID produk Lunea tidak dikenali.`);
       return;
     }
-    const found = products.find((p) => p.id === productId || p.id.toLowerCase() === productId.toLowerCase());
+    const found = activeProducts.find(
+      (p) => p.id === productId || p.id.toLowerCase() === productId.toLowerCase()
+    );
     if (!found) {
       setScanStatus(`Produk dengan ID "${productId}" tidak ditemukan di katalog aktif.`);
       return;
     }
     lastDetectedRef.current = { value: raw, time: now };
     setScanStatus(`Terdeteksi: ${found.name}`);
-    onDetectedProduct(found, raw);
+    onDetectedProductRef.current(found, raw);
   };
 
   useEffect(() => {
@@ -167,7 +174,7 @@ export function QrCameraScannerModal({
       if (timerId !== null) window.clearTimeout(timerId);
       stopCurrentStream();
     };
-  }, [facingMode, products]);
+  }, [facingMode]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();

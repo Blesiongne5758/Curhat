@@ -6,6 +6,12 @@ import diaryChamomileImg from '../assets/images/diary_chamomile_morning_17969981
 import diarySunsetLakeImg from '../assets/images/diary_sunset_lake_1796988753931.jpg';
 import eloraBannerWarmImg from '../assets/images/elora_anime_portrait_1796999756282.jpg';
 import eloraCompanionCatImg from '../assets/images/elora_anime_companion_1796999756017.jpg';
+import eloraLiveTalkSmallImg from '../assets/images/elora_live_talk_small_1797648433161.jpg';
+import eloraLiveTalkMidImg from '../assets/images/elora_live_talk_mid_1797648433937.jpg';
+import eloraLiveTalkOpenImg from '../assets/images/elora_live_talk_open_1797648433774.jpg';
+import eloraLiveTalkRoundImg from '../assets/images/elora_live_talk_round_1797648434023.jpg';
+import eloraLiveBlinkImg from '../assets/images/elora_live_blink_1797648434548.jpg';
+import eloraLiveHappyImg from '../assets/images/elora_live_happy_1797648435867.jpg';
 import luneaAudioStudioImg from '../assets/images/lunea_audio_studio_1796988754767.jpg';
 import luneaCrestExactImg from '../assets/images/lunea_crest_lockup_exact.jpg';
 import luneaHeartLogoExactImg from '../assets/images/lunea_heart_icon_final.jpg';
@@ -287,6 +293,16 @@ export const LUNEA_IMAGES = {
   challengeLake: diarySunsetLakeImg,
   karaokeStage: luneaAudioStudioImg,
   podcastStudio: luneaAudioStudioImg,
+} as const;
+
+export const ELORA_ANIMATION_FRAMES = {
+  idle: eloraBannerWarmImg,
+  small: eloraLiveTalkSmallImg,
+  mid: eloraLiveTalkMidImg,
+  open: eloraLiveTalkOpenImg,
+  round: eloraLiveTalkRoundImg,
+  blink: eloraLiveBlinkImg,
+  happy: eloraLiveHappyImg,
 } as const;
 
 export function getAvatarImage(avatarId: AvatarId): string | null {

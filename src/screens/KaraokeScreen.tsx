@@ -28,6 +28,8 @@ import type {
   KaraokePlaylist,
   KaraokeRoom,
   KaraokeTake,
+  RoomPresenceMember,
+  RoomPresenceSnapshot,
   ScreenId,
   UserProfile,
 } from '../types/lunea';
@@ -271,6 +273,9 @@ export function KaraokeScreen({
   const audioChunksRef = useRef<Blob[]>([]);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const ytStageSentinelRef = useRef<HTMLDivElement | null>(null);
+  const [isYtScrolledPast, setIsYtScrolledPast] = useState(false);
+  const [ytFloatDismissed, setYtFloatDismissed] = useState(false);
   const soundscapeRef = useRef<CalmingSoundscapeEngine | null>(null);
   const [activeSoundscape, setActiveSoundscape] = useState<SoundscapePresetId | null>(null);
 
@@ -310,6 +315,123 @@ export function KaraokeScreen({
       activeRoom.isActive &&
       ((isRoomHost && hasActiveDuetPartner) || amIApprovedPartner)
   );
+
+  const [karaokePresenceByRoom, setKaraokePresenceByRoom] = useState<
+    Record<string, RoomPresenceSnapshot>
+  >({});
+  const [showPublicViewerMonitor, setShowPublicViewerMonitor] = useState(true);
+  const karaokePresenceWsRef = useRef<WebSocket | null>(null);
+
+  const effectivePrivacyMode = activeRoom?.privacyMode || privacyMode;
+  const isPublicKaraokeRoom = effectivePrivacyMode === 'public';
+  const trackedPublicRoomId =
+    isPublicKaraokeRoom && activeRoom?.isActive ? activeRoom.id : null;
+  const myKaraokePresenceRole: 'host' | 'partner' | 'viewer' = isRoomHost
+    ? 'host'
+    : amIApprovedPartner
+    ? 'partner'
+    : 'viewer';
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/karaoke-rooms`;
+    let ws: WebSocket | null = null;
+    let disposed = false;
+
+    try {
+      ws = new WebSocket(wsUrl);
+      karaokePresenceWsRef.current = ws;
+      ws.onopen = () => {
+        if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(
+          JSON.stringify({
+            type: 'karaoke:presence',
+            roomId: trackedPublicRoomId,
+            userId: userUid,
+            displayName: karaokeDisplayName,
+            avatarId: user.avatarId,
+            role: myKaraokePresenceRole,
+          })
+        );
+      };
+      ws.onmessage = (event) => {
+        if (disposed) return;
+        try {
+          const msg = JSON.parse(String(event.data || '{}')) as {
+            type?: string;
+            byRoom?: Record<string, RoomPresenceSnapshot>;
+          };
+          if (msg.type === 'karaokePresence:sync' && msg.byRoom && typeof msg.byRoom === 'object') {
+            setKaraokePresenceByRoom(msg.byRoom);
+          }
+        } catch {
+          // Ignore malformed karaoke presence payloads
+        }
+      };
+    } catch {
+      // Ignore WS connection failures on static environments
+    }
+
+    return () => {
+      disposed = true;
+      if (karaokePresenceWsRef.current === ws) {
+        karaokePresenceWsRef.current = null;
+      }
+      try {
+        ws?.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+  }, [userUid]);
+
+  useEffect(() => {
+    const ws = karaokePresenceWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'karaoke:presence',
+        roomId: trackedPublicRoomId,
+        userId: userUid,
+        displayName: karaokeDisplayName,
+        avatarId: user.avatarId,
+        role: myKaraokePresenceRole,
+      })
+    );
+  }, [trackedPublicRoomId, userUid, karaokeDisplayName, user.avatarId, myKaraokePresenceRole]);
+
+  const activeKaraokePresenceMembers: RoomPresenceMember[] = useMemo(() => {
+    if (!trackedPublicRoomId) return [];
+    const snap = karaokePresenceByRoom[trackedPublicRoomId];
+    if (snap && snap.members.length > 0) return snap.members;
+    return [
+      {
+        userId: userUid,
+        displayName: karaokeDisplayName,
+        avatarId: user.avatarId,
+        role: myKaraokePresenceRole,
+        joinedAtMs: Date.now(),
+      },
+    ];
+  }, [
+    trackedPublicRoomId,
+    karaokePresenceByRoom,
+    userUid,
+    karaokeDisplayName,
+    user.avatarId,
+    myKaraokePresenceRole,
+  ]);
+
+  const activeKaraokeViewerCount = trackedPublicRoomId
+    ? Math.max(
+        karaokePresenceByRoom[trackedPublicRoomId]?.totalActive ?? 0,
+        activeKaraokePresenceMembers.length
+      )
+    : 0;
+  const activeKaraokeListenerOnlyCount = activeKaraokePresenceMembers.filter(
+    (m) => m.role === 'viewer'
+  ).length;
 
   const handleRemoteTrackSync = useCallback(
     (payload: DuetTrackSyncPayload) => {
@@ -357,10 +479,13 @@ export function KaraokeScreen({
     onRemoteTrackSync: handleRemoteTrackSync,
   });
 
+  const webrtcRef = useRef(webrtc);
+  webrtcRef.current = webrtc;
+
   // Broadcast track playback state from host to duet partner in real time
   useEffect(() => {
     if (!isRoomHost || !webrtc.peerConnected) return;
-    webrtc.sendTrackSync({
+    webrtcRef.current.sendTrackSync({
       playlistId: activePlaylist?.id,
       songTitle: activePlaylist?.name,
       isPlaying: isPlayingStage,
@@ -376,6 +501,59 @@ export function KaraokeScreen({
       )
     : null;
   const isYouTubeTrack = Boolean(ytEmbedUrl);
+  const isYtFloating = Boolean(ytEmbedUrl) && isYtScrolledPast && !ytFloatDismissed;
+
+  useEffect(() => {
+    setYtFloatDismissed(false);
+  }, [activePlaylist?.id]);
+
+  useEffect(() => {
+    if (!ytEmbedUrl || typeof window === 'undefined') {
+      setIsYtScrolledPast(false);
+      setYtFloatDismissed(false);
+      return;
+    }
+    let rafId: number | null = null;
+    const evaluateStagePosition = () => {
+      rafId = null;
+      const sentinel = ytStageSentinelRef.current;
+      if (!sentinel) return;
+      const rect = sentinel.getBoundingClientRect();
+      setIsYtScrolledPast((prev) => {
+        if (!prev && rect.bottom < 72) {
+          return true;
+        }
+        if (prev && rect.bottom > 150) {
+          setYtFloatDismissed(false);
+          return false;
+        }
+        return prev;
+      });
+    };
+
+    const handleScrollOrResize = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(evaluateStagePosition);
+    };
+
+    evaluateStagePosition();
+    window.addEventListener('scroll', handleScrollOrResize, { passive: true });
+    document.addEventListener('scroll', handleScrollOrResize, { passive: true, capture: true });
+    window.addEventListener('resize', handleScrollOrResize, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScrollOrResize);
+      document.removeEventListener('scroll', handleScrollOrResize, { capture: true });
+      window.removeEventListener('resize', handleScrollOrResize);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [ytEmbedUrl]);
+
+  const handleScrollBackToStage = useCallback(() => {
+    setYtFloatDismissed(false);
+    ytStageSentinelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
 
   const sendYouTubeCommand = useCallback((func: string, args: unknown[] = []) => {
     const win = ytIframeRef.current?.contentWindow;
@@ -383,10 +561,16 @@ export function KaraokeScreen({
     win.postMessage(JSON.stringify({ event: 'command', func, args }), 'https://www.youtube.com');
   }, []);
 
+  const lastAppliedInitialPlaylistIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!initialPlaylistId) return;
+    if (!initialPlaylistId) {
+      lastAppliedInitialPlaylistIdRef.current = null;
+      return;
+    }
+    if (lastAppliedInitialPlaylistIdRef.current === initialPlaylistId) return;
     const found = playlists.find((p) => p.id === initialPlaylistId);
     if (found) {
+      lastAppliedInitialPlaylistIdRef.current = initialPlaylistId;
       setSelectedPlaylist(found);
       setStageSeconds(0);
       setPlaylistTab(found.visibility);
@@ -504,40 +688,62 @@ export function KaraokeScreen({
     ]
   );
 
+  const finishContextRef = useRef({
+    activePlaylist,
+    setPlaybackActive: audio.setPlaybackActive,
+    buildCurrentScoreSnapshot,
+    isRecording,
+    isYouTubeTrack,
+    recSeconds,
+    stageSeconds,
+    takesCount: takes.length,
+  });
+  finishContextRef.current = {
+    activePlaylist,
+    setPlaybackActive: audio.setPlaybackActive,
+    buildCurrentScoreSnapshot,
+    isRecording,
+    isYouTubeTrack,
+    recSeconds,
+    stageSeconds,
+    takesCount: takes.length,
+  };
+
   const finishSingingWithScore = useCallback(
     (options?: { skipRecordingStop?: boolean; minSec?: number }) => {
       const now = Date.now();
       if (now - lastFinishedAtRef.current < 1200) {
         return;
       }
+      const ctx = finishContextRef.current;
       const m = sessionMetricsRef.current;
       const elapsedSec = Math.max(
         Math.round(m.elapsedMs / 1000),
-        recSeconds,
-        isYouTubeTrack ? 0 : stageSeconds
+        ctx.recSeconds,
+        ctx.isYouTubeTrack ? 0 : ctx.stageSeconds
       );
       if (typeof options?.minSec === 'number' && elapsedSec < options.minSec) {
         return;
       }
       lastFinishedAtRef.current = now;
 
-      const result = buildCurrentScoreSnapshot(Math.max(1, elapsedSec));
+      const result = ctx.buildCurrentScoreSnapshot(Math.max(1, elapsedSec));
       setFinalScoreResult(result);
       setLastCompletedScore(result);
       setIsPlayingStage(false);
       setYtIsPlaying(false);
-      void audio.setPlaybackActive(false);
+      void ctx.setPlaybackActive(false);
 
-      if (isYouTubeTrack) {
+      if (ctx.isYouTubeTrack) {
         sendYouTubeCommand('pauseVideo');
       }
 
-      if (!options?.skipRecordingStop && isRecording) {
+      if (!options?.skipRecordingStop && ctx.isRecording) {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
           const recorder = mediaRecorderRef.current;
-          const duration = formatTime(Math.max(recSeconds, 5));
-          const takeNum = takes.length + 1;
-          const playlistName = activePlaylist?.name || 'Karaoke';
+          const duration = formatTime(Math.max(ctx.recSeconds, 5));
+          const takeNum = ctx.takesCount + 1;
+          const playlistName = ctx.activePlaylist?.name || 'Karaoke';
           recorder.addEventListener(
             'stop',
             () => {
@@ -562,10 +768,10 @@ export function KaraokeScreen({
         setRecSeconds(0);
       }
 
-      if (webrtc.peerConnected) {
-        webrtc.sendTrackSync({
-          playlistId: activePlaylist?.id,
-          songTitle: activePlaylist?.name,
+      if (webrtcRef.current.peerConnected) {
+        webrtcRef.current.sendTrackSync({
+          playlistId: ctx.activePlaylist?.id,
+          songTitle: ctx.activePlaylist?.name,
           isPlaying: false,
           stageSeconds: 0,
           liveScore: result,
@@ -574,20 +780,7 @@ export function KaraokeScreen({
 
       resetSingingMetrics();
     },
-    [
-      activePlaylist?.id,
-      activePlaylist?.name,
-      audio,
-      buildCurrentScoreSnapshot,
-      isRecording,
-      isYouTubeTrack,
-      recSeconds,
-      resetSingingMetrics,
-      sendYouTubeCommand,
-      stageSeconds,
-      takes.length,
-      webrtc,
-    ]
+    [resetSingingMetrics, sendYouTubeCommand]
   );
 
   // Listen to YouTube IFrame API playback state (play, pause, ended -> auto show Live Score)
@@ -933,13 +1126,13 @@ export function KaraokeScreen({
   return (
     <div className="w-full flex flex-col">
       {/* Top Header */}
-      <header className="flex items-center justify-between px-gutter-lg md:px-gutter-xl py-gutter-md">
+      <header className="flex items-center justify-between gap-2 px-4 sm:px-gutter-lg md:px-gutter-xl py-gutter-md">
         <div className="flex items-center gap-gutter-sm min-w-0">
           <button
             type="button"
             onClick={() => onNavigate('beranda')}
             aria-label="Kembali"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low shrink-0"
+            className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low shrink-0"
           >
             <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
               arrow_back
@@ -954,12 +1147,12 @@ export function KaraokeScreen({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-gutter-sm shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-gutter-sm shrink-0">
           {!isRoomHost && activeRoom && (
             <button
               type="button"
               onClick={() => onSelectRoom(myHostedRoom?.id || null)}
-              className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+              className="min-h-[44px] inline-flex items-center gap-1 px-3 sm:px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm sm:text-label-md whitespace-nowrap"
             >
               <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                 home
@@ -980,7 +1173,7 @@ export function KaraokeScreen({
                 rightPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
               }
             }}
-            className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors ${
+            className={`w-11 h-11 rounded-full border flex items-center justify-center transition-colors shrink-0 ${
               activeMenuTab === 'mixer'
                 ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-primary'
                 : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low'
@@ -1004,7 +1197,7 @@ export function KaraokeScreen({
                   rightPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
               }}
-              className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors ${
+              className={`w-11 h-11 rounded-full border flex items-center justify-center transition-colors shrink-0 ${
                 activeMenuTab === 'pengaturan'
                   ? 'bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container border-light-primary'
                   : 'bg-light-surface-container-lowest dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low'
@@ -1018,69 +1211,167 @@ export function KaraokeScreen({
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col gap-gutter-lg px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
+      <main className="flex-1 flex flex-col gap-gutter-lg px-4 sm:px-gutter-lg md:px-gutter-xl pb-24 md:pb-gutter-xl max-w-6xl w-full">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
           {/* Left Column: Stage, Active Duet Display, Room & Duet Settings, Audio, Recorder */}
-          <div className="lg:col-span-7 flex flex-col gap-gutter-lg">
+          <div className="lg:col-span-7 flex flex-col gap-gutter-lg min-w-0">
             {/* Video Stage Player */}
             {activePlaylist && (
               <div className="flex flex-col gap-gutter-sm">
                 {ytEmbedUrl ? (
-                  <div className="rounded-xl overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant shadow-sm bg-light-surface-container-lowest dark:bg-dark-surface-container flex flex-col">
-                    <div className="px-gutter-md py-gutter-sm bg-light-inverse-surface text-light-inverse-on-surface flex flex-wrap items-center justify-between gap-gutter-sm">
-                      <div className="flex items-center gap-gutter-xs min-w-0">
-                        <span
-                          className={`material-symbols-outlined text-title-sm shrink-0 ${
-                            isRecording && !isPaused ? 'text-light-error' : 'text-accent-container'
-                          }`}
-                          aria-hidden="true"
-                        >
-                          {isRecording && !isPaused ? 'fiber_manual_record' : 'music_note'}
-                        </span>
-                        <span className="font-label text-label-md truncate">
-                          {activePlaylist.name} · YouTube
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-gutter-xs shrink-0">
-                        <span className="font-label text-label-md px-gutter-sm py-0.5 rounded-full bg-light-surface-container-lowest/15">
-                          {isRecording ? (isPaused ? 'Dijeda' : 'Merekam') : 'Siap Merekam'}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full font-label text-label-md ${
-                            (activeRoom?.privacyMode || privacyMode) === 'public'
-                              ? 'bg-success-container text-on-success-container'
-                              : 'bg-light-surface-container-lowest/15 text-light-inverse-on-surface'
-                          }`}
-                        >
-                          <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                            {(activeRoom?.privacyMode || privacyMode) === 'public' ? 'public' : 'lock'}
+                  <div ref={ytStageSentinelRef} className="relative w-full">
+                    {/* Docked inline placeholder keeps stage height intact when floating (zero CLS) */}
+                    <div
+                      aria-hidden={!isYtFloating}
+                      className={
+                        isYtFloating
+                          ? 'rounded-xl overflow-hidden border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/85 dark:bg-dark-surface-container-low/85 flex flex-col'
+                          : 'hidden'
+                      }
+                    >
+                      <div className="px-3 sm:px-gutter-md py-gutter-sm bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-between gap-2 text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        <div className="flex items-center gap-gutter-xs min-w-0 flex-1">
+                          <span className="material-symbols-outlined text-title-sm text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
+                            picture_in_picture_alt
                           </span>
-                          {(activeRoom?.privacyMode || privacyMode) === 'public' ? 'Publik' : 'Private'}
+                          <span className="font-label text-label-md truncate">
+                            {activePlaylist.name} · Mode Mengambang
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-full aspect-video flex flex-col items-center justify-center gap-2.5 px-4 py-6 text-center">
+                        <span className="material-symbols-outlined text-headline-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                          smart_display
                         </span>
+                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-xs">
+                          Pemutar YouTube mengambang aktif agar lagu tetap terlihat saat kamu scroll.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleScrollBackToStage}
+                          className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md shadow-xs"
+                        >
+                          <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                            vertical_align_top
+                          </span>
+                          <span>Kembalikan ke Panggung</span>
+                        </button>
                       </div>
                     </div>
 
-                    <div className="w-full aspect-video bg-black">
-                      <iframe
-                        ref={ytIframeRef}
-                        src={ytEmbedUrl}
-                        title={`Pemutar YouTube Karaoke: ${activePlaylist.name}`}
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                        allowFullScreen
-                        onLoad={() => {
-                          try {
-                            ytIframeRef.current?.contentWindow?.postMessage(
-                              JSON.stringify({ event: 'listening', id: 1 }),
-                              'https://www.youtube.com'
-                            );
-                          } catch {
-                            // Ignore postMessage handshake errors
-                          }
-                          sendYouTubeCommand(audio.speakerEnabled ? 'unMute' : 'mute');
-                          sendYouTubeCommand('setVolume', [audio.speakerVolume]);
-                        }}
-                        className="w-full h-full border-0"
-                      />
+                    {/* Single persistent YouTube player card (moves seamlessly between inline & floating without reloading iframe) */}
+                    <div
+                      role={isYtFloating ? 'region' : undefined}
+                      aria-label={isYtFloating ? `Pemutar mengambang: ${activePlaylist.name}` : undefined}
+                      className={
+                        isYtFloating
+                          ? 'fixed top-3 right-3 sm:top-auto sm:bottom-5 sm:right-5 z-40 w-[232px] sm:w-[320px] md:w-[348px] rounded-2xl overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container flex flex-col'
+                          : 'rounded-xl overflow-hidden border border-light-outline-variant dark:border-dark-outline-variant shadow-sm bg-light-surface-container-lowest dark:bg-dark-surface-container flex flex-col'
+                      }
+                    >
+                      {isYtFloating ? (
+                        <div className="px-2.5 py-1.5 bg-light-inverse-surface text-light-inverse-on-surface flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span
+                              className={`material-symbols-outlined text-[16px] shrink-0 ${
+                                isRecording && !isPaused ? 'text-light-error' : 'text-accent-container'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {isRecording && !isPaused ? 'fiber_manual_record' : 'music_note'}
+                            </span>
+                            <span className="font-label text-label-sm truncate">
+                              {activePlaylist.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={handleScrollBackToStage}
+                              aria-label="Kembalikan ke panggung"
+                              title="Kembalikan ke panggung"
+                              className="min-h-[36px] min-w-[36px] rounded-full hover:bg-white/15 flex items-center justify-center text-light-inverse-on-surface"
+                            >
+                              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                                vertical_align_top
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setYtFloatDismissed(true)}
+                              aria-label="Tutup pemutar mengambang"
+                              title="Tutup pemutar mengambang"
+                              className="min-h-[36px] min-w-[36px] rounded-full hover:bg-white/15 flex items-center justify-center text-light-inverse-on-surface"
+                            >
+                              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                                close
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="px-3 sm:px-gutter-md py-gutter-sm bg-light-inverse-surface text-light-inverse-on-surface flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-gutter-xs min-w-0 flex-1">
+                            <span
+                              className={`material-symbols-outlined text-title-sm shrink-0 ${
+                                isRecording && !isPaused ? 'text-light-error' : 'text-accent-container'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {isRecording && !isPaused ? 'fiber_manual_record' : 'music_note'}
+                            </span>
+                            <span className="font-label text-label-md truncate">
+                              {activePlaylist.name} · YouTube
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <span className="font-label text-label-sm sm:text-label-md px-2.5 py-0.5 rounded-full bg-light-surface-container-lowest/15 whitespace-nowrap">
+                              {isRecording ? (isPaused ? 'Dijeda' : 'Merekam') : 'Siap Merekam'}
+                            </span>
+                            {trackedPublicRoomId && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 font-label text-label-sm sm:text-label-md tabular-nums whitespace-nowrap">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                                {activeKaraokeViewerCount} aktif
+                              </span>
+                            )}
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label text-label-sm sm:text-label-md whitespace-nowrap ${
+                                isPublicKaraokeRoom
+                                  ? 'bg-success-container text-on-success-container'
+                                  : 'bg-light-surface-container-lowest/15 text-light-inverse-on-surface'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                                {isPublicKaraokeRoom ? 'public' : 'lock'}
+                              </span>
+                              {isPublicKaraokeRoom ? 'Publik' : 'Private'}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="w-full aspect-video bg-black">
+                        <iframe
+                          ref={ytIframeRef}
+                          src={ytEmbedUrl}
+                          title={`Pemutar YouTube Karaoke: ${activePlaylist.name}`}
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                          allowFullScreen
+                          onLoad={() => {
+                            try {
+                              ytIframeRef.current?.contentWindow?.postMessage(
+                                JSON.stringify({ event: 'listening', id: 1 }),
+                                'https://www.youtube.com'
+                              );
+                            } catch {
+                              // Ignore postMessage handshake errors
+                            }
+                            sendYouTubeCommand(audio.speakerEnabled ? 'unMute' : 'mute');
+                            sendYouTubeCommand('setVolume', [audio.speakerVolume]);
+                          }}
+                          className="w-full h-full border-0"
+                        />
+                      </div>
                     </div>
                   </div>
                 ) : (
@@ -1091,7 +1382,7 @@ export function KaraokeScreen({
                       fallbackIcon="mic"
                       className="w-full aspect-video object-cover opacity-90"
                     />
-                    <div className="absolute top-3 left-3 inline-flex items-center gap-gutter-xs px-gutter-sm py-1 rounded-full bg-light-inverse-surface/80 text-light-inverse-on-surface">
+                    <div className="absolute top-2.5 left-2.5 inline-flex items-center gap-gutter-xs px-2.5 py-1 rounded-full bg-light-inverse-surface/80 text-light-inverse-on-surface whitespace-nowrap">
                       <span
                         className={`material-symbols-outlined text-body-sm ${
                           isRecording && !isPaused ? 'text-light-error' : 'text-light-outline-variant'
@@ -1100,24 +1391,32 @@ export function KaraokeScreen({
                       >
                         {isRecording && !isPaused ? 'fiber_manual_record' : 'mic'}
                       </span>
-                      <span className="font-label text-label-md">
+                      <span className="font-label text-label-sm sm:text-label-md">
                         {isRecording ? (isPaused ? 'Dijeda' : 'Merekam') : 'Siap Merekam'}
                       </span>
                     </div>
 
-                    <div
-                      className={`absolute top-3 right-3 inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full ${
-                        (activeRoom?.privacyMode || privacyMode) === 'public'
-                          ? 'bg-success-container text-on-success-container'
-                          : 'bg-light-inverse-surface/80 text-light-inverse-on-surface'
-                      }`}
-                    >
-                      <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                        {(activeRoom?.privacyMode || privacyMode) === 'public' ? 'public' : 'lock'}
-                      </span>
-                      <span className="font-label text-label-md">
-                        {(activeRoom?.privacyMode || privacyMode) === 'public' ? 'Publik' : 'Private'}
-                      </span>
+                    <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                      {trackedPublicRoomId && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-inverse-surface/85 text-emerald-300 font-label text-label-sm sm:text-label-md tabular-nums whitespace-nowrap">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                          {activeKaraokeViewerCount} aktif
+                        </span>
+                      )}
+                      <div
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full whitespace-nowrap ${
+                          isPublicKaraokeRoom
+                            ? 'bg-success-container text-on-success-container'
+                            : 'bg-light-inverse-surface/80 text-light-inverse-on-surface'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                          {isPublicKaraokeRoom ? 'public' : 'lock'}
+                        </span>
+                        <span className="font-label text-label-sm sm:text-label-md">
+                          {isPublicKaraokeRoom ? 'Publik' : 'Private'}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 bg-black/20">
@@ -1145,14 +1444,14 @@ export function KaraokeScreen({
                       )}
                     </div>
 
-                    <div className="absolute bottom-0 left-0 right-0 bg-light-inverse-surface/85 px-gutter-md py-gutter-sm flex items-center gap-gutter-sm">
+                    <div className="absolute bottom-0 left-0 right-0 bg-light-inverse-surface/85 px-3 sm:px-gutter-md py-2 flex items-center gap-gutter-sm">
                       <div className="flex-1 h-1.5 rounded-full bg-light-surface-container-highest overflow-hidden">
                         <div
                           className="h-full bg-accent-container rounded-full transition-all"
                           style={{ width: `${progressPct}%` }}
                         />
                       </div>
-                      <span className="font-mono text-mono-sm text-light-inverse-on-surface tabular-nums">
+                      <span className="font-mono text-mono-sm text-light-inverse-on-surface tabular-nums whitespace-nowrap">
                         {formatTime(stageSeconds)} / {formatTime(activePlaylist.durationSec)}
                       </span>
                     </div>
@@ -1160,7 +1459,7 @@ export function KaraokeScreen({
                 )}
 
                 {/* Live Singing Score HUD & Finish Button (Single & Duet) */}
-                <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-gutter-sm shadow-xs">
+                <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-3.5 sm:px-gutter-md sm:py-gutter-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
                   <div className="flex items-center gap-gutter-sm min-w-0">
                     <div
                       className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
@@ -1173,7 +1472,7 @@ export function KaraokeScreen({
                         emoji_events
                       </span>
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-title text-body-md text-light-on-surface dark:text-dark-on-surface">
                           {liveRunningScore
@@ -1204,12 +1503,12 @@ export function KaraokeScreen({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-gutter-xs shrink-0">
+                  <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
                     {lastCompletedScore && !liveRunningScore && (
                       <button
                         type="button"
                         onClick={() => setFinalScoreResult(lastCompletedScore)}
-                        className="min-h-[40px] px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md whitespace-nowrap shrink-0"
+                        className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md py-1.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md whitespace-nowrap"
                       >
                         Lihat Skor
                       </button>
@@ -1218,7 +1517,7 @@ export function KaraokeScreen({
                       type="button"
                       onClick={() => finishSingingWithScore()}
                       disabled={!isSingingSessionActive && singingElapsedSec < 1 && stageSeconds < 1 && !isYouTubeTrack}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap shrink-0 hover:bg-light-primary-container transition-colors disabled:opacity-45"
+                      className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1.5 px-gutter-md py-1.5 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap hover:bg-light-primary-container transition-colors disabled:opacity-45"
                     >
                       <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                         verified
@@ -1236,7 +1535,7 @@ export function KaraokeScreen({
             {/* Active 2-Singer WebRTC P2P Duet Stage Display */}
             <section
               aria-label="Display Duet Aktif"
-              className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-md shadow-sm"
+              className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-3.5 sm:p-gutter-md flex flex-col gap-gutter-md shadow-sm"
             >
               <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
                 <div className="flex items-center gap-gutter-sm min-w-0">
@@ -1510,19 +1809,19 @@ export function KaraokeScreen({
                             </p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-gutter-xs shrink-0">
+                        <div className="flex items-center gap-gutter-xs w-full sm:w-auto shrink-0">
                           <button
                             type="button"
                             disabled={hasActiveDuetPartner}
                             onClick={() => void onRespondDuetRequest(activeRoom.id, req.id, 'Disetujui')}
-                            className="min-h-[44px] px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-45"
+                            className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap disabled:opacity-45"
                           >
                             {hasActiveDuetPartner ? 'Slot Penuh' : 'Setujui Duet'}
                           </button>
                           <button
                             type="button"
                             onClick={() => void onRespondDuetRequest(activeRoom.id, req.id, 'Ditolak')}
-                            className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                            className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
                           >
                             Tolak
                           </button>
@@ -1533,15 +1832,89 @@ export function KaraokeScreen({
                 </div>
               )}
 
+              {/* Real-Time Monitor Viewer & Listener Aktif (Public Karaoke) */}
+              {isPublicKaraokeRoom && (
+                <div
+                  aria-label="Monitor Penonton dan Pendengar Aktif Karaoke Publik"
+                  className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-3 flex flex-col gap-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                          Monitor Penonton &amp; Pendengar Publik ({activeKaraokeViewerCount})
+                        </p>
+                        <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                          {trackedPublicRoomId
+                            ? `${activeKaraokeListenerOnlyCount} pendengar aktif menyimak room ini`
+                            : 'Buka room publik live untuk sinkronisasi penonton langsung'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPublicViewerMonitor((prev) => !prev)}
+                      className="min-h-[36px] px-3 py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap shrink-0"
+                    >
+                      {showPublicViewerMonitor ? 'Sembunyikan' : 'Lihat Daftar'}
+                    </button>
+                  </div>
+
+                  {showPublicViewerMonitor && activeKaraokePresenceMembers.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                      {activeKaraokePresenceMembers.map((member) => {
+                        const isSelf = member.userId === userUid;
+                        const roleLabel =
+                          member.role === 'host'
+                            ? 'Host'
+                            : member.role === 'partner'
+                            ? 'Duet'
+                            : 'Pendengar';
+                        return (
+                          <div
+                            key={`${member.userId}-${member.role}`}
+                            className="rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 px-2.5 py-2 flex items-center justify-between gap-2 min-w-0"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <AvatarBadge
+                                avatarId={member.avatarId}
+                                alt={member.displayName}
+                                sizeClass="w-7 h-7"
+                              />
+                              <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                                {member.displayName}
+                                {isSelf ? ' (Kamu)' : ''}
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-label text-label-sm whitespace-nowrap shrink-0 ${
+                                member.role === 'host'
+                                  ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                                  : member.role === 'partner'
+                                  ? 'bg-success-container text-on-success-container'
+                                  : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                              }`}
+                            >
+                              {roleLabel}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* WebRTC Live Duet Controls */}
               {shouldEnableWebRtcDuet && (
-                <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-                  <div className="flex flex-wrap items-center gap-gutter-xs">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 pt-gutter-xs border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                  <div className="flex flex-wrap items-center gap-2">
                     {audio.micStatus !== 'active' && (
                       <button
                         type="button"
                         onClick={() => void audio.enableMic()}
-                        className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md"
+                        className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap"
                       >
                         <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                           mic
@@ -1554,7 +1927,7 @@ export function KaraokeScreen({
                       <button
                         type="button"
                         onClick={() => void webrtc.unlockRemoteAudio()}
-                        className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md"
+                        className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md whitespace-nowrap"
                       >
                         <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                           volume_up
@@ -1566,7 +1939,7 @@ export function KaraokeScreen({
                     <button
                       type="button"
                       onClick={webrtc.toggleRemoteMute}
-                      className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                      className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
                     >
                       <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                         {webrtc.isRemoteMuted ? 'volume_off' : 'hearing'}
@@ -1577,7 +1950,7 @@ export function KaraokeScreen({
                     <button
                       type="button"
                       onClick={webrtc.reconnectDuet}
-                      className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                      className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
                     >
                       <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                         refresh
@@ -1590,7 +1963,7 @@ export function KaraokeScreen({
                     <button
                       type="button"
                       onClick={() => void handleEndActiveDuet()}
-                      className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                      className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md whitespace-nowrap"
                     >
                       <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                         call_end
@@ -1610,7 +1983,7 @@ export function KaraokeScreen({
           </div>
 
           {/* Right Column: Categorized Menu Tabs */}
-          <div ref={rightPanelRef} className="lg:col-span-5 flex flex-col">
+          <div ref={rightPanelRef} className="lg:col-span-5 flex flex-col min-w-0">
             {(() => {
               const visibleTabs: ReadonlyArray<{
                 id: KaraokeMenuTabId;
@@ -1659,7 +2032,7 @@ export function KaraokeScreen({
                   aria-label="Menu Karaoke Room"
                   className={`grid ${
                     visibleTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-5'
-                  } gap-gutter-xs p-gutter-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container`}
+                  } gap-1 sm:gap-gutter-xs p-1.5 sm:p-gutter-xs rounded-2xl sm:rounded-full bg-light-surface-container dark:bg-dark-surface-container`}
                 >
                   {visibleTabs.map((tab) => {
                     const selected = activeMenuTab === tab.id;
@@ -1673,7 +2046,7 @@ export function KaraokeScreen({
                         aria-label={tab.badge > 0 ? `${tab.label} (${tab.badge})` : tab.label}
                         title={tab.badge > 0 ? `${tab.label} (${tab.badge})` : tab.label}
                         onClick={() => selectMenuTab(activeMenuTab === tab.id ? null : tab.id)}
-                        className={`relative min-h-[44px] py-gutter-xs px-gutter-xs rounded-full transition-colors flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 ${
+                        className={`relative min-h-[44px] py-1.5 px-1 sm:px-gutter-xs rounded-xl sm:rounded-full transition-colors flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 ${
                           selected
                             ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary shadow-xs'
                             : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface'
@@ -1705,14 +2078,14 @@ export function KaraokeScreen({
                           </span>
                         )}
                         {tab.id !== 'live' && (
-                          <span className="font-label text-label-sm sm:text-label-md whitespace-nowrap">
+                          <span className="font-label text-[11px] sm:text-label-md leading-tight whitespace-nowrap">
                             {tab.label}
                           </span>
                         )}
                         {tab.badge > 0 && (
                           <span
-                            className={`px-1.5 py-0.5 rounded-full font-label text-label-sm tabular-nums leading-none ${
-                              tab.id === 'live' ? 'absolute top-1.5 right-2.5' : ''
+                            className={`px-1.5 py-0.5 rounded-full font-label text-[10px] sm:text-label-sm tabular-nums leading-none ${
+                              tab.id === 'live' ? 'absolute top-1 right-1.5 sm:top-1.5 sm:right-2' : 'absolute top-1 right-1 sm:static'
                             } ${
                               selected
                                 ? 'bg-light-on-primary/20 text-light-on-primary dark:bg-dark-on-primary/20 dark:text-dark-on-primary'
@@ -1773,13 +2146,13 @@ export function KaraokeScreen({
                           </div>
 
                           {isRoomHost ? (
-                            <div className="flex flex-wrap items-center gap-gutter-xs pt-gutter-xs">
+                            <div className="flex flex-wrap items-center gap-2 pt-gutter-xs">
                               {!myHostedRoom ? (
                                 <button
                                   type="button"
                                   disabled={roomSaving}
                                   onClick={() => void handleSaveHostRoomSettings('public')}
-                                  className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md disabled:opacity-50"
+                                  className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap disabled:opacity-50"
                                 >
                                   <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                                     sensors
@@ -1790,7 +2163,7 @@ export function KaraokeScreen({
                                 <button
                                   type="button"
                                   onClick={() => selectMenuTab('pengaturan')}
-                                  className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                                  className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md whitespace-nowrap"
                                 >
                                   <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                                     tune
@@ -1801,7 +2174,7 @@ export function KaraokeScreen({
                               <button
                                 type="button"
                                 onClick={() => selectMenuTab('live')}
-                                className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                                className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1.5 px-gutter-md rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
                               >
                                 <span className="relative inline-flex items-center justify-center" aria-hidden="true">
                                   {publicLiveRooms.length > 0 && (
@@ -1823,14 +2196,14 @@ export function KaraokeScreen({
                           ) : activeRoom ? (
                             <div className="flex flex-col gap-gutter-sm pt-gutter-xs">
                               {amIApprovedPartner ? (
-                                <div className="flex flex-wrap items-center gap-gutter-xs">
-                                  <span className="px-gutter-sm py-1 rounded-full bg-success-container text-on-success-container font-label text-label-md">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-gutter-sm py-1.5 rounded-full bg-success-container text-on-success-container font-label text-label-md">
                                     Kamu partner duet aktif di room ini
                                   </span>
                                   <button
                                     type="button"
                                     onClick={() => void handleEndActiveDuet()}
-                                    className="min-h-[44px] px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md"
+                                    className="min-h-[44px] px-gutter-md rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md whitespace-nowrap"
                                   >
                                     Keluar Duet
                                   </button>
@@ -1851,7 +2224,7 @@ export function KaraokeScreen({
                                     onChange={(e) => setDuetNoteInput(e.target.value)}
                                     placeholder="Sapaan singkat untuk host saat ajukan duet (opsional)..."
                                     maxLength={120}
-                                    className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
+                                    className="w-full min-h-[44px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm text-body-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary"
                                   />
                                   <button
                                     type="button"
@@ -1876,11 +2249,11 @@ export function KaraokeScreen({
                                 </p>
                               )}
 
-                              <div className="flex flex-wrap items-center gap-gutter-xs">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => onSelectRoom(myHostedRoom?.id || null)}
-                                  className="min-h-[40px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md"
+                                  className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md whitespace-nowrap"
                                 >
                                   <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                                     home
@@ -1890,7 +2263,7 @@ export function KaraokeScreen({
                                 <button
                                   type="button"
                                   onClick={() => selectMenuTab('live')}
-                                  className="min-h-[40px] inline-flex items-center gap-1.5 px-gutter-md rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                                  className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1.5 px-gutter-md rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
                                 >
                                   <span className="relative inline-flex items-center justify-center" aria-hidden="true">
                                     {publicLiveRooms.length > 0 && (
@@ -2228,7 +2601,7 @@ export function KaraokeScreen({
                                 return (
                                   <div
                                     key={pl.id}
-                                    className={`w-full rounded-lg border p-gutter-md flex items-center justify-between gap-gutter-sm transition-colors ${
+                                    className={`w-full rounded-lg border p-3 sm:p-gutter-md flex items-center justify-between gap-2 transition-colors ${
                                       isCurrent
                                         ? 'bg-light-secondary-container/40 dark:bg-dark-secondary-container/40 border-light-primary dark:border-dark-primary'
                                         : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container'
@@ -2243,7 +2616,7 @@ export function KaraokeScreen({
                                         setIsPlayingStage(!hasYt);
                                         void audio.setPlaybackActive(!hasYt);
                                       }}
-                                      className="flex-1 flex items-center gap-gutter-md min-w-0 text-left"
+                                      className="flex-1 flex items-center gap-gutter-sm min-w-0 text-left min-h-[44px]"
                                     >
                                       <ResilientImage
                                         src={ytThumb || getKaraokeImage(pl.imageKey)}
@@ -2274,7 +2647,7 @@ export function KaraokeScreen({
                                                 pl.visibility === 'publik' ? 'saya' : 'publik'
                                               )
                                             }
-                                            className="w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low"
+                                            className="w-10 h-10 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low"
                                           >
                                             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                                               {pl.visibility === 'publik' ? 'public' : 'lock'}
@@ -2284,7 +2657,7 @@ export function KaraokeScreen({
                                             type="button"
                                             aria-label={`Hapus ${pl.name}`}
                                             onClick={() => void onDeletePlaylist(pl.id)}
-                                            className="w-8 h-8 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
+                                            className="w-10 h-10 rounded-full flex items-center justify-center text-light-error hover:bg-light-error-container/40"
                                           >
                                             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                                               delete
@@ -2306,7 +2679,7 @@ export function KaraokeScreen({
                                             sendYouTubeCommand(nextPlaying ? 'playVideo' : 'pauseVideo');
                                           }
                                         }}
-                                        className="w-9 h-9 rounded-full flex items-center justify-center text-light-primary dark:text-dark-primary"
+                                        className="w-11 h-11 rounded-full flex items-center justify-center text-light-primary dark:text-dark-primary"
                                       >
                                         <span className="material-symbols-outlined" aria-hidden="true">
                                           {isCurrent && isPlayingStage ? 'pause' : 'play_arrow'}
@@ -2621,16 +2994,21 @@ export function KaraokeScreen({
                                     room.invitedPartnerName.toLowerCase() === user.username.toLowerCase())
                               );
 
+                              const liveSnap = karaokePresenceByRoom[room.id];
+                              const liveViewerCountForRoom =
+                                liveSnap?.totalActive ??
+                                (isSelected && room.privacyMode === 'public' ? 1 : 0);
+
                               return (
                                 <article
                                   key={room.id}
-                                  className={`rounded-lg border p-gutter-sm flex flex-col gap-gutter-sm transition-colors ${
+                                  className={`rounded-lg border p-3.5 sm:p-gutter-sm flex flex-col gap-gutter-sm transition-colors ${
                                     isSelected
                                       ? 'bg-light-secondary-container/35 dark:bg-dark-secondary-container/35 border-light-primary dark:border-dark-primary'
                                       : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
                                   }`}
                                 >
-                                  <div className="flex items-center justify-between gap-gutter-sm">
+                                  <div className="flex items-start justify-between gap-2">
                                     <div className="flex items-center gap-gutter-sm min-w-0">
                                       <div className="relative shrink-0">
                                         <AvatarBadge avatarId={room.hostAvatarId} alt={room.hostName} sizeClass="w-10 h-10" />
@@ -2655,14 +3033,28 @@ export function KaraokeScreen({
                                           </h3>
                                         </div>
                                         <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                                          Host: {room.hostName}{isMine ? ' (Kamu)' : ''} · {room.songTitle} · {room.listenersCount} pendengar
+                                          Host: {room.hostName}{isMine ? ' (Kamu)' : ''} · {room.songTitle}
                                         </p>
                                       </div>
                                     </div>
-                                    <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                                      {room.activePartnerName ? '2/2 Duet' : '1/2 Terbuka'}
-                                    </span>
+                                    <div className="flex flex-col items-end gap-1 shrink-0">
+                                      <span className="font-label text-label-sm sm:text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
+                                        {room.activePartnerName ? '2/2 Duet' : '1/2 Terbuka'}
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 font-label text-label-sm text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                                        {liveViewerCountForRoom > 0
+                                          ? `${liveViewerCountForRoom} aktif live`
+                                          : 'Siap disimak'}
+                                      </span>
+                                    </div>
                                   </div>
+
+                                  {liveSnap && liveSnap.members.length > 0 && (
+                                    <p className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                                      Sedang aktif: {liveSnap.members.map((m) => m.displayName).join(', ')}
+                                    </p>
+                                  )}
 
                                   {room.activePartnerName && (
                                     <p className="font-body text-label-sm text-on-success-container bg-success-container/70 px-gutter-sm py-1 rounded-md">
@@ -2682,7 +3074,7 @@ export function KaraokeScreen({
                                     </p>
                                   )}
 
-                                  <div className="flex flex-wrap items-center gap-gutter-xs">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -2692,7 +3084,7 @@ export function KaraokeScreen({
                                           if (matchedPl) setSelectedPlaylist(matchedPl);
                                         }
                                       }}
-                                      className="min-h-[44px] px-gutter-md rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md"
+                                      className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md whitespace-nowrap"
                                     >
                                       {isSelected ? 'Sedang Masuk' : 'Dengarkan Room'}
                                     </button>
@@ -2703,7 +3095,7 @@ export function KaraokeScreen({
                                           <button
                                             type="button"
                                             onClick={() => void onCancelDuetRequest(room.id, reqForRoom.id)}
-                                            className="min-h-[44px] px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md"
+                                            className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md rounded-full bg-accent-container text-on-accent-container font-label text-label-md whitespace-nowrap"
                                           >
                                             Menunggu · Batalkan
                                           </button>
@@ -2711,7 +3103,7 @@ export function KaraokeScreen({
                                           <button
                                             type="button"
                                             onClick={() => onSelectRoom(room.id)}
-                                            className="min-h-[44px] px-gutter-md rounded-full bg-success-container text-on-success-container font-label text-label-md"
+                                            className="flex-1 sm:flex-initial min-h-[44px] px-gutter-md rounded-full bg-success-container text-on-success-container font-label text-label-md whitespace-nowrap"
                                           >
                                             Disetujui · Duet P2P
                                           </button>
@@ -2730,7 +3122,7 @@ export function KaraokeScreen({
                                               }
                                               void onRequestDuet(room, duetNoteInput.trim() || undefined);
                                             }}
-                                            className="min-h-[44px] inline-flex items-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md"
+                                            className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-1 px-gutter-md rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md whitespace-nowrap"
                                           >
                                             <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
                                               front_hand

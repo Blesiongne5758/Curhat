@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_CHRISTMAS_SETTINGS, LUNEA_IMAGES } from '../data/luneaAssets';
 import { MOOD_OPTIONS, getMoodOption } from '../data/moodOptions';
 import { ChristmasFestiveBanner } from '../components/ChristmasHomeDecorations';
+import { EloraLivingAvatar } from '../components/EloraLivingAvatar';
 import { GuidedCalmSessionCard } from '../components/GuidedCalmSessionCard';
 import { LuneaBrand } from '../components/LuneaBrand';
 import { RandomSpotlightBanner } from '../components/RandomSpotlightBanner';
@@ -422,7 +423,7 @@ export function BerandaScreen({
                         ? 'Elora sedang aktif berbicara dan standby mendengar, ketuk untuk menonaktifkan'
                         : 'Tekan dan tahan foto Elora selama 3 detik agar Elora aktif berbicara dan standby mendengar'
                     }
-                    className={`relative w-full aspect-square max-h-40 rounded-xl p-[3px] touch-none select-none transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E] ${
+                    className={`relative w-full max-w-[10.5rem] aspect-square rounded-xl p-[3px] touch-none select-none transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E] ${
                       companion.isSpeaking
                         ? 'lunea-elora-neon-green-frame'
                         : companion.sessionState === 'active'
@@ -470,11 +471,16 @@ export function BerandaScreen({
                     )}
 
                     <div className="relative z-10 w-full h-full rounded-[9px] overflow-hidden bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-                      <ResilientImage
-                        src={LUNEA_IMAGES.eloraBanner}
-                        alt="Ilustrasi anime Elora dengan headphone mendengarkan dengan hangat"
-                        fallbackIcon="smart_toy"
-                        className="w-full h-full object-cover object-top"
+                      <EloraLivingAvatar
+                        variant="card"
+                        isSpeaking={companion.isSpeaking}
+                        isListening={companion.sessionState === 'active' && !companion.isMicMuted}
+                        isThinking={companion.sessionState === 'connecting'}
+                        micLevel={companion.micLevel}
+                        spokenText={companion.liveOutputTranscript}
+                        voiceLevel={companion.voiceLevel}
+                        voiceFrameRef={companion.voiceFrameRef}
+                        alt="Ilustrasi animasi hidup Elora dengan headphone yang berkedip dan berbicara"
                       />
 
                       {holdProgress > 0 && companion.sessionState === 'idle' && (

@@ -1,8 +1,7 @@
 import { useState } from 'react';
-import { LUNEA_IMAGES } from '../data/luneaAssets';
 import type { EloraCompanionController } from '../types/eloraActions';
 import { primeWakeLockFromGesture } from '../lib/useWakeLock';
-import { ResilientImage } from './ResilientImage';
+import { EloraLivingAvatar } from './EloraLivingAvatar';
 
 interface EloraFloatingCompanionProps {
   companion: EloraCompanionController;
@@ -71,11 +70,16 @@ export function EloraFloatingCompanion({
             </span>
           )}
           <div className="relative z-10 w-full h-full rounded-full overflow-hidden bg-light-surface-container-low dark:bg-dark-surface-container-high">
-            <ResilientImage
-              src={LUNEA_IMAGES.eloraBanner}
+            <EloraLivingAvatar
+              variant="mini"
+              isSpeaking={companion.isSpeaking}
+              isListening={companion.sessionState === 'active' && !companion.isMicMuted}
+              isThinking={companion.sessionState === 'connecting'}
+              micLevel={companion.micLevel}
+              spokenText={companion.liveOutputTranscript}
+              voiceLevel={companion.voiceLevel}
+              voiceFrameRef={companion.voiceFrameRef}
               alt="Elora Standby"
-              fallbackIcon="smart_toy"
-              className="w-full h-full object-cover object-top"
             />
           </div>
         </button>

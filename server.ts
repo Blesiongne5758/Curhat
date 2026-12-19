@@ -3394,13 +3394,96 @@ interface ServerPodcastJoinRequest {
   createdAtMs: number;
 }
 
+interface ServerRoomPresenceEntry {
+  userId: string;
+  displayName: string;
+  avatarId: 'cat' | 'calico' | 'paw' | 'milo';
+  role: 'host' | 'guest' | 'partner' | 'viewer';
+  joinedAtMs: number;
+}
+
 const serverPodcastRoomsMap = new Map<string, ServerPodcastRoom>();
 const podcastJoinRequestsMap = new Map<string, ServerPodcastJoinRequest[]>();
 const podcastRoomClients = new Map<string, Set<WebSocket>>();
 const podcastRoomSpeakers = new Map<string, Map<string, { speaking: boolean; level: number }>>();
+const podcastRoomPresence = new Map<string, Map<WebSocket, ServerRoomPresenceEntry>>();
 
 function sanitizeRoomId(raw: string): string {
   return raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+}
+
+function sanitizeAvatarId(raw: unknown): 'cat' | 'calico' | 'paw' | 'milo' {
+  return raw === 'calico' || raw === 'paw' || raw === 'milo' ? raw : 'cat';
+}
+
+function rolePriority(role: ServerRoomPresenceEntry['role']): number {
+  if (role === 'host') return 4;
+  if (role === 'guest') return 3;
+  if (role === 'partner') return 2;
+  return 1;
+}
+
+function getPodcastPresenceSnapshot(podcastId: string): {
+  totalActive: number;
+  members: ServerRoomPresenceEntry[];
+} {
+  const map = podcastRoomPresence.get(podcastId);
+  if (!map || map.size === 0) {
+    return { totalActive: 0, members: [] };
+  }
+  const dedup = new Map<string, ServerRoomPresenceEntry>();
+  for (const entry of map.values()) {
+    const existing = dedup.get(entry.userId);
+    if (!existing || rolePriority(entry.role) >= rolePriority(existing.role)) {
+      dedup.set(entry.userId, entry);
+    }
+  }
+  const members = Array.from(dedup.values()).sort((a, b) => {
+    const diff = rolePriority(b.role) - rolePriority(a.role);
+    return diff !== 0 ? diff : a.joinedAtMs - b.joinedAtMs;
+  });
+  return { totalActive: members.length, members };
+}
+
+function getPodcastPresenceSummaryCounts(): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const podcastId of podcastRoomPresence.keys()) {
+    const snap = getPodcastPresenceSnapshot(podcastId);
+    if (snap.totalActive > 0) {
+      counts[podcastId] = snap.totalActive;
+    }
+  }
+  return counts;
+}
+
+function broadcastPodcastPresence(podcastId: string) {
+  const snapshot = getPodcastPresenceSnapshot(podcastId);
+  const clients = podcastRoomClients.get(podcastId);
+  if (clients && clients.size > 0) {
+    const payload = JSON.stringify({
+      type: 'presence:sync',
+      podcastId,
+      totalActive: snapshot.totalActive,
+      members: snapshot.members,
+    });
+    for (const client of clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+  const allClients = podcastRoomClients.get('all');
+  if (allClients && allClients.size > 0) {
+    const summaryPayload = JSON.stringify({
+      type: 'podcasts:presenceSummary',
+      counts: getPodcastPresenceSummaryCounts(),
+    });
+    for (const client of allClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(summaryPayload);
+      }
+    }
+  }
 }
 
 function getAllServerPodcasts(): ServerPodcastRoom[] {
@@ -3758,6 +3841,57 @@ const serverKaraokeRoomsMap = new Map<string, ServerKaraokeRoom>();
 const karaokeDuetRequestsMap = new Map<string, ServerKaraokeDuetRequest[]>();
 const karaokeRoomClients = new Set<WebSocket>();
 const karaokeDuetSignalingRooms = new Map<string, Map<string, DuetSignalPeer>>();
+const karaokeRoomPresence = new Map<
+  WebSocket,
+  ServerRoomPresenceEntry & { roomId: string }
+>();
+
+function getKaraokePresenceByRoom(): Record<
+  string,
+  { totalActive: number; members: ServerRoomPresenceEntry[] }
+> {
+  const grouped = new Map<string, Map<string, ServerRoomPresenceEntry>>();
+  for (const entry of karaokeRoomPresence.values()) {
+    let byUser = grouped.get(entry.roomId);
+    if (!byUser) {
+      byUser = new Map<string, ServerRoomPresenceEntry>();
+      grouped.set(entry.roomId, byUser);
+    }
+    const existing = byUser.get(entry.userId);
+    const cleanEntry: ServerRoomPresenceEntry = {
+      userId: entry.userId,
+      displayName: entry.displayName,
+      avatarId: entry.avatarId,
+      role: entry.role,
+      joinedAtMs: entry.joinedAtMs,
+    };
+    if (!existing || rolePriority(cleanEntry.role) >= rolePriority(existing.role)) {
+      byUser.set(entry.userId, cleanEntry);
+    }
+  }
+  const result: Record<string, { totalActive: number; members: ServerRoomPresenceEntry[] }> = {};
+  for (const [roomId, byUser] of grouped.entries()) {
+    const members = Array.from(byUser.values()).sort((a, b) => {
+      const diff = rolePriority(b.role) - rolePriority(a.role);
+      return diff !== 0 ? diff : a.joinedAtMs - b.joinedAtMs;
+    });
+    result[roomId] = { totalActive: members.length, members };
+  }
+  return result;
+}
+
+function broadcastKaraokePresence() {
+  if (karaokeRoomClients.size === 0) return;
+  const payload = JSON.stringify({
+    type: 'karaokePresence:sync',
+    byRoom: getKaraokePresenceByRoom(),
+  });
+  for (const client of karaokeRoomClients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(payload);
+    }
+  }
+}
 
 serverKaraokeRoomsMap.set('kar-room-seed-1', {
   id: 'kar-room-seed-1',
@@ -5218,6 +5352,13 @@ async function startServer() {
   const handlePodcastRoomConnection = (clientWs: WebSocket, urlObj: URL) => {
     const podcastId = sanitizeRoomId(urlObj.searchParams.get('podcastId') || '');
     const userId = sanitizeRoomId(urlObj.searchParams.get('userId') || '');
+    const displayName =
+      String(urlObj.searchParams.get('displayName') || 'Pendengar').trim().slice(0, 60) || 'Pendengar';
+    const avatarId = sanitizeAvatarId(urlObj.searchParams.get('avatarId'));
+    const rawRole = urlObj.searchParams.get('role');
+    const role: ServerRoomPresenceEntry['role'] =
+      rawRole === 'host' || rawRole === 'guest' ? rawRole : 'viewer';
+
     if (!podcastId) {
       clientWs.close();
       return;
@@ -5238,6 +5379,10 @@ async function startServer() {
         type: 'joinRequests:syncAll',
         items: getAllPodcastJoinRequests(),
       });
+      sendWsJson(clientWs, {
+        type: 'podcasts:presenceSummary',
+        counts: getPodcastPresenceSummaryCounts(),
+      });
     } else {
       sendWsJson(clientWs, {
         type: 'joinRequests:sync',
@@ -5256,6 +5401,22 @@ async function startServer() {
         podcastId,
         speakers,
       });
+
+      if (userId) {
+        let presenceMap = podcastRoomPresence.get(podcastId);
+        if (!presenceMap) {
+          presenceMap = new Map();
+          podcastRoomPresence.set(podcastId, presenceMap);
+        }
+        presenceMap.set(clientWs, {
+          userId,
+          displayName,
+          avatarId,
+          role,
+          joinedAtMs: Date.now(),
+        });
+        broadcastPodcastPresence(podcastId);
+      }
     }
 
     clientWs.on('message', (raw) => {
@@ -5266,6 +5427,11 @@ async function startServer() {
           userId?: string;
           speaking?: boolean;
           level?: number;
+          displayName?: string;
+          avatarId?: string;
+          role?: string;
+          reactionId?: string;
+          senderName?: string;
         };
         if (msg?.type === 'speaking:update') {
           const speakerId = sanitizeRoomId(String(msg.userId || userId || ''));
@@ -5280,6 +5446,43 @@ async function startServer() {
             level: typeof msg.level === 'number' ? Math.max(0, Math.min(100, msg.level)) : 0,
           });
           broadcastPodcastSpeakers(podcastId);
+        } else if (msg?.type === 'presence:identify') {
+          const memberId = sanitizeRoomId(String(msg.userId || userId || ''));
+          if (!memberId) return;
+          let presenceMap = podcastRoomPresence.get(podcastId);
+          if (!presenceMap) {
+            presenceMap = new Map();
+            podcastRoomPresence.set(podcastId, presenceMap);
+          }
+          const existing = presenceMap.get(clientWs);
+          const nextRole: ServerRoomPresenceEntry['role'] =
+            msg.role === 'host' || msg.role === 'guest' ? msg.role : 'viewer';
+          presenceMap.set(clientWs, {
+            userId: memberId,
+            displayName:
+              String(msg.displayName || existing?.displayName || displayName).trim().slice(0, 60) ||
+              'Pendengar',
+            avatarId: msg.avatarId ? sanitizeAvatarId(msg.avatarId) : existing?.avatarId || avatarId,
+            role: nextRole,
+            joinedAtMs: existing?.joinedAtMs ?? Date.now(),
+          });
+          broadcastPodcastPresence(podcastId);
+        } else if (msg?.type === 'reaction:love') {
+          const clients = podcastRoomClients.get(podcastId);
+          if (!clients || clients.size === 0) return;
+          const payload = JSON.stringify({
+            type: 'reaction:love',
+            podcastId,
+            reactionId: sanitizeRoomId(String(msg.reactionId || '')) || `love-${Date.now()}`,
+            userId: sanitizeRoomId(String(msg.userId || userId || '')),
+            senderName: String(msg.senderName || displayName).trim().slice(0, 60) || 'Pendengar',
+            createdAtMs: Date.now(),
+          });
+          for (const client of clients) {
+            if (client.readyState === WebSocket.OPEN) {
+              client.send(payload);
+            }
+          }
         }
       } catch {
         // Ignore malformed podcast ws payloads
@@ -5288,16 +5491,26 @@ async function startServer() {
 
     const cleanup = () => {
       set?.delete(clientWs);
-      if (userId && podcastId !== 'all') {
-        const roomMap = podcastRoomSpeakers.get(podcastId);
-        if (roomMap && roomMap.has(userId)) {
-          roomMap.delete(userId);
-          broadcastPodcastSpeakers(podcastId);
+      if (podcastId !== 'all') {
+        const presenceMap = podcastRoomPresence.get(podcastId);
+        if (presenceMap && presenceMap.delete(clientWs)) {
+          if (presenceMap.size === 0) {
+            podcastRoomPresence.delete(podcastId);
+          }
+          broadcastPodcastPresence(podcastId);
+        }
+        if (userId) {
+          const roomMap = podcastRoomSpeakers.get(podcastId);
+          if (roomMap && roomMap.has(userId)) {
+            roomMap.delete(userId);
+            broadcastPodcastSpeakers(podcastId);
+          }
         }
       }
       if (set && set.size === 0) {
         podcastRoomClients.delete(podcastId);
         podcastRoomSpeakers.delete(podcastId);
+        podcastRoomPresence.delete(podcastId);
       }
     };
 
@@ -5315,9 +5528,54 @@ async function startServer() {
       type: 'karaokeDuetRequests:syncAll',
       items: getAllKaraokeDuetRequests(),
     });
+    sendWsJson(clientWs, {
+      type: 'karaokePresence:sync',
+      byRoom: getKaraokePresenceByRoom(),
+    });
+
+    clientWs.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          roomId?: string | null;
+          userId?: string;
+          displayName?: string;
+          avatarId?: string;
+          role?: string;
+        };
+        if (msg?.type === 'karaoke:presence') {
+          const cleanRoomId = msg.roomId ? sanitizeRoomId(String(msg.roomId)) : '';
+          const cleanUserId = msg.userId ? sanitizeRoomId(String(msg.userId)) : '';
+          if (!cleanRoomId || !cleanUserId) {
+            if (karaokeRoomPresence.delete(clientWs)) {
+              broadcastKaraokePresence();
+            }
+            return;
+          }
+          const existing = karaokeRoomPresence.get(clientWs);
+          const nextRole: ServerRoomPresenceEntry['role'] =
+            msg.role === 'host' || msg.role === 'partner' ? msg.role : 'viewer';
+          karaokeRoomPresence.set(clientWs, {
+            roomId: cleanRoomId,
+            userId: cleanUserId,
+            displayName: String(msg.displayName || 'Pendengar').trim().slice(0, 60) || 'Pendengar',
+            avatarId: sanitizeAvatarId(msg.avatarId),
+            role: nextRole,
+            joinedAtMs:
+              existing && existing.roomId === cleanRoomId ? existing.joinedAtMs : Date.now(),
+          });
+          broadcastKaraokePresence();
+        }
+      } catch {
+        // Ignore malformed karaoke presence payloads
+      }
+    });
 
     const cleanup = () => {
       karaokeRoomClients.delete(clientWs);
+      if (karaokeRoomPresence.delete(clientWs)) {
+        broadcastKaraokePresence();
+      }
     };
 
     clientWs.on('close', cleanup);

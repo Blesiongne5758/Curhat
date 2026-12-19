@@ -509,3 +509,19 @@ export interface FavoriteLocationPost {
   isMine?: boolean;
   createdAtLabel: string;
 }
+
+export type RoomPresenceRole = 'host' | 'guest' | 'partner' | 'viewer';
+
+export interface RoomPresenceMember {
+  userId: string;
+  displayName: string;
+  avatarId: AvatarId;
+  role: RoomPresenceRole;
+  joinedAtMs: number;
+}
+
+export interface RoomPresenceSnapshot {
+  totalActive: number;
+  members: RoomPresenceMember[];
+}
+

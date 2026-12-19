@@ -498,6 +498,16 @@
   will-change: box-shadow;
 }
 
+.lunea-elora-mouth-mask {
+  -webkit-mask-image: radial-gradient(ellipse 11.4% 7.4% at 49.5% 52.8%, #000 62%, transparent 100%);
+  mask-image: radial-gradient(ellipse 11.4% 7.4% at 49.5% 52.8%, #000 62%, transparent 100%);
+}
+
+.lunea-elora-eyes-mask {
+  -webkit-mask-image: radial-gradient(ellipse 18.8% 6.2% at 50% 36.2%, #000 64%, transparent 100%);
+  mask-image: radial-gradient(ellipse 18.8% 6.2% at 50% 36.2%, #000 64%, transparent 100%);
+}
+
 /* Podcast active speaker glowing box animations */
 @keyframes lunea-speaker-frame-pulse {
   0%, 100% {
@@ -596,6 +606,78 @@
 
 .lunea-score-reveal {
   animation: lunea-score-pop 280ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform, opacity;
+}
+
+@keyframes lunea-love-float-a {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.55) rotate(-8deg);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(-6px, -28px, 0) scale(1.12) rotate(6deg);
+  }
+  52% {
+    opacity: 0.94;
+    transform: translate3d(12px, -135px, 0) scale(1) rotate(-7deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-8px, -265px, 0) scale(0.84) rotate(8deg);
+  }
+}
+
+@keyframes lunea-love-float-b {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.55) rotate(8deg);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(8px, -32px, 0) scale(1.14) rotate(-6deg);
+  }
+  56% {
+    opacity: 0.92;
+    transform: translate3d(-14px, -148px, 0) scale(1.02) rotate(7deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(10px, -285px, 0) scale(0.8) rotate(-8deg);
+  }
+}
+
+@keyframes lunea-love-float-c {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.5) rotate(0deg);
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(0, -34px, 0) scale(1.16) rotate(4deg);
+  }
+  55% {
+    opacity: 0.95;
+    transform: translate3d(9px, -155px, 0) scale(1.04) rotate(-6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-4px, -295px, 0) scale(0.78) rotate(5deg);
+  }
+}
+
+.lunea-love-heart-0 {
+  animation: lunea-love-float-a 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.lunea-love-heart-1 {
+  animation: lunea-love-float-b 1.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.lunea-love-heart-2 {
+  animation: lunea-love-float-c 1.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
